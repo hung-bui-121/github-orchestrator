@@ -5,7 +5,7 @@ import os
 import platform
 import re
 
-from . import account, config, ghtool, gitrepo, remotes, text
+from . import account, changes, config, ghtool, gitrepo, remotes, replay, text
 from .core import OrcError, read_text, warning, write_bytes
 from .treesync import fetch_branch
 
@@ -205,12 +205,23 @@ def _ensure_no_other_work(root, base_branches, base):
         return
     started_from = gitrepo.branch_meta(root, branch)["base"] if branch else None
     origin = gitrepo.commit_id(root, gitrepo.origin_ref(started_from)) if started_from else base
+    if _has_landed(root, branch, origin):
+        return  # like the base branch: files that are left over belong to no unfinished work
     committed = gitrepo.git(["diff", "--name-only", "--no-renames", "-z", origin + "...HEAD"], root).out
     files = sorted(set(gitrepo.split_z(committed) + gitrepo.status(root)["paths"]) - set(_our_paths()))
     if files:
         raise OrcError("not_on_base_branch", "Thư mục đang có thay đổi của một việc khác%s. Hãy chuyển về %s rồi thiết lập "
                        "dự án." % (" (nhánh %s)" % branch if branch else "", base_branches[0]), branch=branch,
                        base=base_branches[0], files=files)
+
+
+def _has_landed(root, branch, origin):
+    """The plugin pushed this branch and the base branch has all of it since, for example through a squashed pull request."""
+    head = gitrepo.commit_id(root)
+    if not branch or gitrepo.branch_meta(root, branch)["pushed"] != head:
+        return False
+    merged = replay.merge_in_memory(root, origin, head)
+    return not merged.conflicts and merged.tree == replay.tree_of(root, origin)
 
 
 def _new_config(root, args, checks):

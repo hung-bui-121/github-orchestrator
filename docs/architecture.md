@@ -119,7 +119,7 @@ warning `config_unknown_key`.
 | docs | `documentation` | `docs/` | `docs` |
 | chore | `chore` | `chore/` | `chore` (also `refactor`, `test`, `perf`, `build`, `ci`) |
 
-Branch `<prefix><issue>-<slug>`, subject `<type>: #<issue> <title>`, PR title = subject. Without an issue both drop the
+Branch `<prefix><issue>-<slug>`, subject `<type>: #<issue> <title>`, PR title = subject. A title never closes another issue: `closes #7` becomes `closes issue #7`. Without an issue both drop the
 number. Vietnamese letters fold to ASCII in slugs. AI attribution lines are stripped from every message and PR body.
 Status labels: `status:ready`, `status:in-progress`, `status:in-review`, `status:blocked`; an issue has at most one.
 

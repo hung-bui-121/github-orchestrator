@@ -22,6 +22,14 @@ class NamesTest(unittest.TestCase):
             text.branch_name("chore", None, "!!!")
         self.assertEqual(caught.exception.code, "title_without_letters")
 
+    def test_subject_closes_no_other_issue(self):
+        for title, expected in (("Sửa app, closes #7", "Sửa app, closes issue #7"), ("Fixes: a/b#7", "Fixes: issue a/b#7"),
+                                ("resolved GH-7", "resolved issue GH-7"), ("fix #7, #8", "fix issue #7, #8"),
+                                ("closed https://github.com/a/b/issues/7", "closed issue https://github.com/a/b/issues/7"),
+                                ("prefix #7", "prefix #7"), ("Sửa như #7", "Sửa như #7"), ("fix 7 lỗi", "fix 7 lỗi")):
+            self.assertEqual(text.subject("bug", 3, title), "fix: #3 " + expected)
+        self.assertEqual(text.subject("bug", None, "#7 bị lỗi"), "fix: issue #7 bị lỗi")
+
     def test_subjects(self):
         self.assertEqual(text.subject("feature", 12, " Thêm\n nút "), "feat: #12 Thêm nút")
         self.assertEqual(text.subject("bug", 3, "Sửa"), "fix: #3 Sửa")

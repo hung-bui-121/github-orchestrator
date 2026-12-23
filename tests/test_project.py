@@ -144,6 +144,17 @@ class SetupTest(helpers.RepoTestCase):
         self.write("app.txt", "x\n")
         self.ok("project", "setup")
 
+    def test_on_a_branch_whose_pull_request_was_merged(self):
+        self.git("checkout", "--quiet", "-b", "feature/1-x")
+        self.commit({"app.txt": "x\n"})
+        gitrepo.set_branch_meta(self.repo, "feature/1-x", base="main", kind="feature", pushed=gitrepo.commit_id(self.repo))
+        self.write("riêng.txt", "x\n")
+        self.fails("not_on_base_branch", "project", "setup")
+        self.push_upstream({"app.txt": "x\n", "other.txt": "y\n"})  # squashed, so it is another commit
+        self.ok("project", "setup")
+        self.commit({"app.txt": "more\n"})
+        self.fails("not_on_base_branch", "project", "setup")
+
     def test_existing_files_keep_their_content_and_format(self):
         original = '{\r\n\t"checks": ["make"],\r\n\t"note": "giữ",\r\n\t"delivery": {"auto_merge": true}\r\n}\r\n'
         self.write(config.CONFIG_PATH, original)

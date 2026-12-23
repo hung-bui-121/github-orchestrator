@@ -81,6 +81,17 @@ def branch_name(kind, issue, title):
     return KINDS[kind].branch_prefix + "-".join(part for part in (str(issue) if issue else "", slug) if part)
 
 
+# "closes #7", "Fixes: owner/repo#7", "resolved https://github.com/o/r/issues/7": GitHub closes that issue when such a
+# commit reaches the default branch.
+_CLOSING_RE = re.compile(r"\b(close[sd]?|fix(?:es|ed)?|resolve[sd]?)(\s*:\s*|\s+)"
+                         r"(?=(?:[\w.-]+/[\w.-]+)?#\d|GH-\d|https?://github\.com/\S+/(?:issues|pull)/\d)", re.IGNORECASE)
+
+
+def without_closing_words(title):
+    """A title only describes work. A word in between keeps the link, but the issue it mentions stays open."""
+    return _CLOSING_RE.sub(r"\1\2issue ", title)
+
+
 def subject(kind, issue, title, commit_type=None):
     """Commit subject and PR title: 'feat: #12 Thêm nút'. `commit_type` must belong to the kind."""
     allowed = KINDS[kind].commit_types
@@ -88,8 +99,10 @@ def subject(kind, issue, title, commit_type=None):
     if commit_type not in allowed:
         raise OrcError("invalid_commit_type", "Loại commit '%s' không dùng được cho việc loại %s (chỉ: %s)."
                        % (commit_type, kind, ", ".join(allowed)), allowed=list(allowed))
-    number = "#%d " % issue if issue else ""
-    return "%s: %s%s" % (commit_type, number, clean_title(title))
+    title = without_closing_words(clean_title(title))
+    if issue:
+        return "%s: #%d %s" % (commit_type, issue, title)
+    return without_closing_words("%s: %s" % (commit_type, title))  # "fix: #7 ..." would close issue 7
 
 
 # Exactly the lines an AI assistant appends. A human co-author named Claude, or a sentence that mentions Claude, is
