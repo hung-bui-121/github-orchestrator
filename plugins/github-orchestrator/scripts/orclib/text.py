@@ -1,0 +1,114 @@
+"""Pure naming rules: issue kinds, labels, branch names, commit subjects, AI attribution removal."""
+
+import collections
+import re
+import unicodedata
+
+from .core import OrcError
+
+SLUG_MAX_LENGTH = 50
+
+Kind = collections.namedtuple("Kind", "label branch_prefix commit_types color description")
+
+# The first commit type of a kind is its default.
+KINDS = {
+    "feature": Kind("enhancement", "feature/", ("feat",), "a2eeef", "Tính năng mới hoặc cải tiến"),
+    "bug": Kind("bug", "bugfix/", ("fix",), "d73a4a", "Lỗi cần sửa"),
+    "docs": Kind("documentation", "docs/", ("docs",), "0075ca", "Tài liệu"),
+    "chore": Kind("chore", "chore/", ("chore", "refactor", "test", "perf", "build", "ci"), "cfd3d7",
+                  "Việc khác: dọn dẹp, cấu hình, công cụ"),
+}
+
+STATUS_PREFIX = "status:"
+# name -> (color, description)
+STATUSES = {
+    "ready": ("0e8a16", "Sẵn sàng để làm"),
+    "in-progress": ("fbca04", "Đang làm"),
+    "in-review": ("1d76db", "Đang chờ review"),
+    "blocked": ("b60205", "Đang bị chặn"),
+}
+
+
+def status_label(status):
+    return STATUS_PREFIX + status
+
+
+def required_labels():
+    """{label: (color, description)} this plugin needs in the repository."""
+    labels = {kind.label: (kind.color, kind.description) for kind in KINDS.values()}
+    labels.update({status_label(name): value for name, value in STATUSES.items()})
+    return labels
+
+
+def kind_of(labels):
+    """Kind of an issue from its label names, or None."""
+    present = {label.lower() for label in labels}
+    return next((name for name, kind in KINDS.items() if kind.label in present), None)
+
+
+def status_of(labels):
+    """Status of an issue from its label names, or None."""
+    present = {label.lower() for label in labels}
+    return next((name for name in STATUSES if status_label(name) in present), None)
+
+
+def slugify(text, max_length=SLUG_MAX_LENGTH):
+    """Vietnamese-aware ASCII slug, cut at a word boundary: 'Sửa lỗi Đặc biệt!' -> 'sua-loi-dac-biet'."""
+    text = (text or "").replace("đ", "d").replace("Đ", "D")
+    letters = "".join(char for char in unicodedata.normalize("NFD", text) if not unicodedata.combining(char))
+    slug = re.sub(r"[^a-z0-9]+", "-", letters.encode("ascii", "ignore").decode("ascii").lower()).strip("-")
+    if len(slug) <= max_length:
+        return slug
+    cut = slug[:max_length]
+    if slug[max_length] != "-" and "-" in cut:
+        cut = cut[:cut.rfind("-")]
+    return cut.strip("-")
+
+
+def clean_title(title):
+    """The title on one line. Raises `empty_title`."""
+    result = " ".join((title or "").split())
+    if not result:
+        raise OrcError("empty_title", "Tiêu đề đang trống.")
+    return result
+
+
+def branch_name(kind, issue, title):
+    """'feature/12-them-nut'; without an issue 'chore/don-dep'."""
+    slug = slugify(clean_title(title))
+    if issue is None and not slug:
+        raise OrcError("title_without_letters", "Tiêu đề cần có chữ cái hoặc số để đặt tên nhánh.", title=title)
+    return KINDS[kind].branch_prefix + "-".join(part for part in (str(issue) if issue else "", slug) if part)
+
+
+def subject(kind, issue, title, commit_type=None):
+    """Commit subject and PR title: 'feat: #12 Thêm nút'. `commit_type` must belong to the kind."""
+    allowed = KINDS[kind].commit_types
+    commit_type = commit_type or allowed[0]
+    if commit_type not in allowed:
+        raise OrcError("invalid_commit_type", "Loại commit '%s' không dùng được cho việc loại %s (chỉ: %s)."
+                       % (commit_type, kind, ", ".join(allowed)), allowed=list(allowed))
+    number = "#%d " % issue if issue else ""
+    return "%s: %s%s" % (commit_type, number, clean_title(title))
+
+
+# Exactly the lines an AI assistant appends. A human co-author named Claude, or a sentence that mentions Claude, is
+# never matched.
+_AI_LINES = (
+    re.compile(r"^\s*co-authored-by\s*:.*<[^>]*@anthropic\.com>\s*$", re.IGNORECASE),
+    re.compile(r"^\s*co-authored-by\s*:\s*claude(\s+(code|opus|sonnet|haiku|fable|\d[\w.]*))*\s*(<[^>]*>)?\s*$",
+               re.IGNORECASE),
+    re.compile(r"^\s*(?:[^\w\s]+\s*)?generated\s+(with|by)\s+\[?claude(\s+code)?\]?(\(https?://[^)]*\))?\.?\s*$",
+               re.IGNORECASE),
+    re.compile(r"^\s*claude-session\s*:", re.IGNORECASE),
+    re.compile(r"^\s*https?://claude\.ai/code/session[\w/-]*\s*$", re.IGNORECASE),
+)
+
+
+def strip_ai_attribution(text):
+    """Remove AI attribution lines and the blank lines left at the end. Returns (text, removed)."""
+    lines = (text or "").splitlines()
+    kept = [line for line in lines if not any(pattern.search(line) for pattern in _AI_LINES)]
+    if len(kept) == len(lines):
+        return text or "", False
+    return "\n".join(kept).rstrip(), True

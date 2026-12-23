@@ -1,0 +1,174 @@
+"""`orc.py inbox ...`: the question page as seen by Claude and by the plugin's hooks."""
+import atexit
+import json
+import os
+import sys
+import time
+import uuid
+
+from .. import gitrepo
+from ..core import OrcError, read_text, warning
+from . import client
+from .hub import describe
+from .sessions import Sessions
+from .store import ANSWERED, OPEN, Store
+
+SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # set by Claude Code, the same value that hooks receive
+PID_ENV = "CLAUDE_PID"  # the Claude Code process, from v2.1.214 on: proof that a session is still there
+
+
+def state_dir():
+    return os.path.join(gitrepo.shared_dir(gitrepo.repo_root()), "inbox")
+
+
+def register(group_name, parser):
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
+
+    def add(name, func, description, session=False):
+        command = commands.add_parser(name, help=description, description=description)
+        command.set_defaults(func=func)
+        if session:
+            command.add_argument("--session", default=os.environ.get(SESSION_ENV, ""),
+                                 help="Claude Code session id (default: $%s)" % SESSION_ENV)
+        return command
+
+    add("start", start, "start the question page, or reuse the running one", session=True)
+    ask_parser = add("ask", ask, "put questions on the page", session=True)
+    ask_parser.add_argument("--file", required=True, help='JSON file: {"questions": [...]}')
+    add("wait", wait, "block until the user has answered; run it in the background", session=True)
+    list_parser = add("list", list_questions, "all questions and their answers", session=True)
+    list_parser.add_argument("--earlier", action="store_true",
+                             help="only what earlier sessions left behind: open, or answered but never read")
+    resolve_parser = add("resolve", resolve, "close a question without the page")
+    resolve_parser.add_argument("id", type=int)
+    how = resolve_parser.add_mutually_exclusive_group(required=True)
+    how.add_argument("--answer-file", help="UTF-8 file with what the user answered in chat")
+    how.add_argument("--answer", help="the same for simple text without shell characters")
+    how.add_argument("--outdated", action="store_true", help="nobody needs the answer any more")
+    add("notify", notify, "hook: reads the hook's JSON on stdin and updates the permission reminder")
+    add("session-end", session_end, "hook: reads the hook's JSON on stdin and unregisters the session")
+    add("stop", stop, "stop the server")
+
+
+def _pid():
+    value = os.environ.get(PID_ENV, "")
+    return int(value) if value.isdigit() else None
+
+
+def _show(inbox, ticket):
+    """Open the page when the server gave out a ticket because nobody is looking at one."""
+    if not ticket or client.open_browser(inbox.page_url(ticket)):
+        return []
+    inbox.call("page-failed", {})
+    return [warning("browser_not_opened", "Không tự mở được trình duyệt. Hãy tự mở địa chỉ này trên máy đang chạy "
+                                          "Claude Code trong vòng 10 phút (chỉ mở được một lần).",
+                    url=inbox.page_url(ticket))]
+
+
+def start(args):
+    inbox, started = client.ensure(state_dir())
+    state = inbox.call("register", {"session": args.session, "pid": _pid(), "open_page": True})
+    warnings = _show(inbox, state["page_ticket"])
+    if started and state["recovered_from"]:
+        warnings.append(warning("store_recovered", "File câu hỏi cũ bị hỏng nên đã được cất riêng, trang bắt đầu lại "
+                                                   "từ đầu.", path=state["recovered_from"]))
+    return {"started": started,
+            "opened_page": bool(state["page_ticket"]) and not _has(warnings, "browser_not_opened"),
+            "open": state["open"], "undelivered": state["undelivered"], "earlier_open": state["earlier_open"],
+            "earlier_undelivered": state["earlier_undelivered"], "warnings": warnings}
+
+
+def _has(warnings, code):
+    return any(item["code"] == code for item in warnings)
+
+
+def ask(args):
+    try:
+        data = json.loads(read_text(args.file))
+    except ValueError as error:
+        raise OrcError("question_file_invalid", "File câu hỏi không phải JSON hợp lệ.", path=args.file,
+                       details=str(error))
+    if not isinstance(data, dict):
+        raise OrcError("question_file_invalid", "File câu hỏi phải là một object có `questions`.", path=args.file)
+    inbox = client.require(state_dir())
+    result = inbox.call("ask", {"session": args.session, "pid": _pid(), "questions": data.get("questions")})
+    warnings = _show(inbox, result["page_ticket"])
+    return {"ids": result["ids"], "open": result["open"],
+            "opened_page": bool(result["page_ticket"]) and not warnings, "warnings": warnings}
+
+
+def wait(args):
+    inbox, result = client.wait(state_dir(), args.session, _pid(), uuid.uuid4().hex)
+    if result["answers"]:
+        # Only after the answers are printed: printing them twice is better than losing one.
+        atexit.register(_confirm, inbox, [answer["id"] for answer in result["answers"]])
+    return result
+
+
+def _confirm(inbox, ids):
+    try:
+        sys.stdout.flush()
+        inbox.call("delivered", {"ids": ids})
+    except (OSError, ValueError, OrcError):
+        pass  # not confirmed: the next `wait` returns them again
+
+
+def list_questions(args):
+    directory = state_dir()
+    inbox = client.running(directory)
+    if inbox:
+        questions = inbox.call("questions", {"session": args.session})["questions"]
+    else:
+        store = Store(directory)
+        sessions = Sessions(store.sessions, time.monotonic, quiet_seconds=0)
+        sessions.reap()
+        questions = describe(store.questions, args.session, sessions, store.now())
+    if args.earlier:
+        questions = [q for q in questions if q["from_earlier_session"]
+                     and (q["status"] == OPEN or (q["status"] == ANSWERED and not q["delivered"]))]
+    return {"running": inbox is not None, "questions": questions}
+
+
+def resolve(args):
+    inbox = client.require(state_dir())
+    if args.outdated:
+        inbox.call("discard", {"id": args.id})
+    else:
+        answer = read_text(args.answer_file) if args.answer_file else args.answer
+        inbox.call("resolve", {"id": args.id, "answer": answer})
+    return {"id": args.id}
+
+
+def stop(args):
+    return {"was_running": client.stop(state_dir())}
+
+
+# --- hooks -----------------------------------------------------------------------------------------------------------
+
+def _hook_input():
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+        return data["hook_event_name"], data["session_id"], data.get("cwd") or ""
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise OrcError("hook_input_invalid", "Lệnh này chỉ dành cho hook của Claude Code.")
+
+
+def _from_hook(path, body):
+    inbox = client.connect(state_dir())
+    if inbox:
+        inbox.call(path, body)
+    return {"running": inbox is not None}
+
+
+def notify(args):
+    """Notification: Claude waits for a permission. Any other event means that the user is back."""
+    event, session, cwd = _hook_input()
+    if event == "Notification":
+        folder = cwd.replace("\\", "/").rstrip("/").rpartition("/")[2]
+        return _from_hook("notify", {"session": session, "folder": folder})
+    return _from_hook("clear", {"session": session})
+
+
+def session_end(args):
+    _, session, _ = _hook_input()
+    return _from_hook("session-end", {"session": session, "pid": _pid()})

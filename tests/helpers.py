@@ -1,0 +1,417 @@
+"""Shared test tools: a real git repository with a local "GitHub" remote, and a fake gh.
+
+    class SomethingTest(helpers.RepoTestCase):
+        def test_it(self):
+            self.github.add_issue(1, title="Thêm nút", labels=["enhancement"])
+            result = self.ok("work", "begin", "--issue", "1")
+
+`self.repo` is the user's clone, `self.other` (created on first use) a colleague's clone of the same remote. Commands
+run inside this process, so patching module constants works. Git is a real child process; the fake gh answers inside
+this process, except when git asks it for a password.
+"""
+
+import atexit
+import contextlib
+import functools
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS_DIR = os.path.join(os.path.dirname(TESTS_DIR), "plugins", "github-orchestrator", "scripts")
+FAKE_GH = os.path.join(TESTS_DIR, "fake_gh.py")
+for folder in (SCRIPTS_DIR, TESTS_DIR):
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+
+import fake_gh  # noqa: E402
+from orclib import account, cli, ghtool, gitrepo, text  # noqa: E402
+
+REPOSITORY = "acme/demo"
+ORIGIN_URL = "https://github.com/%s.git" % REPOSITORY
+TOKEN_VARIABLES = ("GH_TOKEN", "GITHUB_TOKEN")
+GLOBAL_CONFIG = """[user]
+\tname = Test User
+\temail = test@example.com
+[init]
+\tdefaultBranch = main
+[core]
+\tautocrlf = false
+\tfsync = none
+[maintenance]
+\tauto = false
+"""
+TEMPLATE_ENV = "ORC_TEST_TEMPLATE"  # a folder made by `build_template`, shared by the modules that run.py starts
+REPO_FOLDER = "dự án"
+COLLEAGUE_FOLDER = "colleague"
+REMOTE_FOLDER = "remote.git"
+
+
+def remove_tree(path):
+    """shutil.rmtree that also deletes git's read-only object files on Windows."""
+    def retry_writable(function, target, _error):
+        os.chmod(target, stat.S_IWRITE)
+        function(target)
+    shutil.rmtree(path, onerror=retry_writable)
+
+
+def write_file(root, path, content):
+    target = os.path.join(root, *path.split("/"))
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="utf-8", newline="") as handle:
+        handle.write(content)
+
+
+def read_file(root, path):
+    with open(os.path.join(root, *path.split("/")), encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def token_of(login):
+    return "gho_secret_%s" % login
+
+
+class FakeGitHub(object):
+    """What the fake gh answers. `edit()` changes the raw state, see fake_gh.py."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def reset(self):
+        self._save({
+            "version": "2.108.0", "failures": [],
+            "accounts": {"alice": {"token": token_of("alice"), "active": True, "valid": True}},
+            "repos": {REPOSITORY: {"permissions": {"alice": "WRITE"}, "default_branch": "main", "milestones": [],
+                                   "labels": list(text.required_labels()), "issues": {}}}})
+
+    def _save(self, state):
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, ensure_ascii=False)
+
+    def state(self):
+        with open(self.path, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    @contextlib.contextmanager
+    def edit(self):
+        """`with github.edit() as state:` - changes to `state` are saved."""
+        state = self.state()
+        yield state
+        self._save(state)
+
+    @contextlib.contextmanager
+    def edit_repo(self):
+        with self.edit() as state:
+            yield state["repos"][REPOSITORY]
+
+    def add_account(self, login, permission=None, active=False, valid=True):
+        """A second logged-in account; without `permission` it cannot see the repository."""
+        with self.edit() as state:
+            state["accounts"][login] = {"token": token_of(login), "active": active, "valid": valid}
+            if permission:
+                state["repos"][REPOSITORY]["permissions"][login] = permission
+
+    def set_permission(self, permission, login="alice"):
+        with self.edit_repo() as repo:
+            repo["permissions"][login] = permission
+
+    def add_issue(self, number, blocked_by=(), **values):
+        """`values` are the keyword arguments of fake_gh.new_issue."""
+        with self.edit_repo() as repo:
+            issue = fake_gh.new_issue(number, **values)
+            nodes = [fake_gh.related(repo["issues"][str(item)]) for item in blocked_by]
+            issue["blockedBy"] = {"nodes": nodes, "totalCount": len(nodes)}
+            repo["issues"][str(number)] = issue
+
+    def issue(self, number):
+        return self.state()["repos"][REPOSITORY]["issues"][str(number)]
+
+    def labels_of(self, number):
+        return [label["name"] for label in self.issue(number)["labels"]]
+
+    def assignees_of(self, number):
+        return [person["login"] for person in self.issue(number)["assignees"]]
+
+    def fail(self, command, stderr, code=1, having=()):
+        """Make gh calls that start with `command` (and contain the arguments `having`) fail."""
+        with self.edit() as state:
+            state["failures"].append({"command": command, "stderr": stderr, "code": code, "with": list(having)})
+
+    def calls(self, command=""):
+        """[{"args", "login", "stdin"}] of the gh calls made so far that start with `command`."""
+        if not os.path.exists(self.path + ".calls"):
+            return []
+        with open(self.path + ".calls", encoding="utf-8") as handle:
+            entries = [json.loads(line) for line in handle]
+        return [entry for entry in entries if " ".join(entry["args"]).startswith(command)]
+
+
+def run_git(args, cwd):
+    """Output of a git command, without the final newline."""
+    process = subprocess.run(["git", "-c", "core.quotepath=false"] + list(args), cwd=cwd, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if process.returncode != 0:
+        raise AssertionError("git %s failed: %s" % (" ".join(args), process.stderr.decode("utf-8", "replace")))
+    return process.stdout.decode("utf-8").rstrip("\n")
+
+
+def head_of(cwd):
+    """`git rev-parse HEAD`, read from the files when the branch was just written."""
+    try:
+        head = read_file(cwd, ".git/HEAD").strip()
+        return read_file(cwd, ".git/" + head[len("ref: "):]).strip() if head.startswith("ref: ") else head
+    except OSError:  # a submodule, a linked worktree or a packed ref
+        return run_git(["rev-parse", "HEAD"], cwd)
+
+
+def commit_directly(remote, branch, files, message):
+    """Add a commit to a branch of a bare repository, with one git process. For `files` see `push_upstream`."""
+    stream = [b"feature done", b"commit refs/heads/%s" % branch.encode(), b"mark :1",
+              b"committer Colleague <colleague@example.com> now", _data(message),
+              b"from refs/heads/%s^0" % branch.encode()]
+    for path, content in files.items():
+        name = path.encode("utf-8")
+        if content is None:
+            stream.append(b"D " + name)
+        elif isinstance(content, tuple):
+            stream.append(b"M %s %s " % tuple(part.encode() for part in content) + name)
+        else:
+            stream += [b"M 100644 inline " + name, _data(content)]
+    stream += [b"get-mark :1", b"done", b""]
+    process = subprocess.run(["git", "-c", "fastimport.unpackLimit=0", "-c", "core.ignorecase=false", "fast-import",
+                              "--quiet", "--date-format=now"], cwd=remote, input=b"\n".join(stream), stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+    if process.returncode != 0:
+        raise AssertionError("git fast-import failed: " + process.stderr.decode("utf-8", "replace"))
+    return process.stdout.decode().strip()
+
+
+def _data(text):
+    content = text.encode("utf-8")
+    return b"data %d\n" % len(content) + content
+
+
+def build_template(folder):
+    """The repositories every test starts with: the bare remote, the user's clone and a colleague's clone."""
+    write_file(folder, "gitconfig", GLOBAL_CONFIG)
+    remote, repo = os.path.join(folder, REMOTE_FOLDER), os.path.join(folder, REPO_FOLDER)
+    with mock.patch.dict(os.environ, git_environment(folder)):
+        run_git(["init", "--quiet", "--bare", "--template=", remote], folder)
+        run_git(["init", "--quiet", "--template=", repo], folder)
+        # origin is a github.com address for the plugin, and the local bare repository for git.
+        with open(os.path.join(repo, ".git", "config"), "a", encoding="utf-8") as handle:
+            handle.write('[remote "origin"]\n\turl = %s\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n'
+                         '[url "%s"]\n\tinsteadOf = %s\n' % (ORIGIN_URL, remote.replace("\\", "/"), ORIGIN_URL))
+        write_file(repo, "README.md", "one\ntwo\nthree\nfour\nfive\n")
+        run_git(["add", "-A"], repo)
+        run_git(["commit", "--quiet", "-m", "Initial"], repo)
+        run_git(["push", "--quiet", "origin", "main"], repo)
+        run_git(["clone", "--quiet", "--template=", remote.replace("\\", "/"), COLLEAGUE_FOLDER], folder)
+
+
+def git_environment(folder):
+    return {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.path.join(folder, "gitconfig")}
+
+
+@functools.lru_cache(maxsize=None)
+def template_folder():
+    if os.environ.get(TEMPLATE_ENV):
+        return os.environ[TEMPLATE_ENV]
+    folder = os.path.realpath(tempfile.mkdtemp(prefix="orc-template-"))
+    atexit.register(remove_tree, folder)
+    build_template(folder)
+    return folder
+
+
+def copy_template(name, folder):
+    """One repository of the template, connected to the remote in `folder`."""
+    source, target = template_folder(), os.path.join(folder, name)
+    shutil.copytree(os.path.join(source, name), target)
+    config = os.path.join(target, "config" if name == REMOTE_FOLDER else ".git/config")
+    with open(config, encoding="utf-8", newline="") as handle:
+        content = handle.read()
+    with open(config, "w", encoding="utf-8", newline="") as handle:
+        handle.write(content.replace(source.replace("\\", "/"), folder.replace("\\", "/")))
+    if name != REMOTE_FOLDER:
+        refresh_index(target)
+    return target
+
+
+def refresh_index(repo):
+    """Copied files have other time stamps than the index says."""
+    subprocess.run(["git", "update-index", "-q", "--refresh"], cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+
+
+def run_gh_here(command, env=None, input=b"", **options):
+    """`subprocess.run` for ghtool: starting Python for every single gh call would take most of the time of a test."""
+    if command[1:2] != [FAKE_GH]:
+        return subprocess.run(command, env=env, **(dict(options, input=input) if input else options))
+    code, out, err = fake_gh.answer(command[2:], env, input)
+    return subprocess.CompletedProcess(command, code, out, err)
+
+
+_settings_read = {}
+
+
+def run_git_here(command, cwd=None, env=None, **options):
+    """`subprocess.run` for gitrepo. A third of all git processes only read the same settings again; such an answer is
+    remembered for as long as the content of the configuration files stays the same."""
+    key = _settings_key(command, cwd, env)
+    if key is None:
+        return subprocess.run(command, cwd=cwd, env=env, **options)
+    if key not in _settings_read:
+        _settings_read[key] = subprocess.run(command, cwd=cwd, env=env, **options)
+    return _settings_read[key]
+
+
+def _settings_key(command, cwd, env):
+    """Everything the answer depends on, or None when the command does more than read settings."""
+    args = command[3:]
+    if args[:2] != ["remote", "get-url"] and not (args[:1] == ["config"] and any(arg.startswith("--get") for arg in args)):
+        return None
+    local, worktree = (os.path.join(cwd, ".git", name) for name in ("config", "config.worktree"))
+    if not os.path.isfile(local) or os.path.exists(worktree):
+        return None
+    contents = []
+    for path in (local, (env or os.environ).get("GIT_CONFIG_GLOBAL", "")):
+        with open(path, "rb") as handle:
+            contents.append(handle.read())
+    if any(b"[include" in content.lower() for content in contents):
+        return None
+    git_variables = tuple(sorted(item for item in (env or os.environ).items() if item[0].startswith("GIT_")))
+    return tuple(command), cwd, tuple(contents), git_variables
+
+
+@functools.lru_cache(maxsize=None)
+def process_folder():
+    folder = os.path.realpath(tempfile.mkdtemp(prefix="orc-test-"))
+    atexit.register(remove_tree, folder)
+    return folder
+
+
+class RepoTestCase(unittest.TestCase):
+    maxDiff = None
+    _prepared = {}  # {class: (folder with a copy of everything, attributes)}, see `prepare`
+
+    def prepare(self):
+        """The first steps of every test of the class. They run once; the other tests start with a copy of the result, at
+        the same place. Attributes that are set here must not change later."""
+
+    def setUp(self):
+        self.folder = os.path.join(process_folder(), "test")
+        self.remote = os.path.join(self.folder, REMOTE_FOLDER)
+        self.repo = os.path.join(self.folder, REPO_FOLDER)
+        self.github = FakeGitHub(os.path.join(self.folder, "github.json"))
+        self.addCleanup(remove_tree, self.folder)
+        self.addCleanup(os.chdir, os.getcwd())
+        gh, git = (types.SimpleNamespace(run=run, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL)
+                   for run in (run_gh_here, run_git_here))
+        env = dict(git_environment(self.folder), ORC_GH=FAKE_GH, ORC_FAKE_GH_STATE=self.github.path)
+        for patcher in (mock.patch.dict(os.environ, env), mock.patch.object(ghtool, "subprocess", gh),
+                        mock.patch.object(gitrepo, "subprocess", git)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name in TOKEN_VARIABLES:
+            os.environ.pop(name, None)
+        self._create_folder()
+        os.chdir(self.repo)
+
+    def _create_folder(self):
+        kind = type(self)
+        if kind in self._prepared:
+            saved, attributes = self._prepared[kind]
+            shutil.copytree(saved, self.folder)
+            for repo in (REPO_FOLDER, COLLEAGUE_FOLDER):
+                if os.path.isdir(os.path.join(self.folder, repo)):
+                    refresh_index(os.path.join(self.folder, repo))
+            vars(self).update(attributes)
+            return
+        write_file(self.folder, "gitconfig", GLOBAL_CONFIG)
+        self.github.reset()
+        copy_template(REMOTE_FOLDER, self.folder)
+        copy_template(REPO_FOLDER, self.folder)
+        if kind.prepare is RepoTestCase.prepare:
+            return
+        before = dict(vars(self))
+        os.chdir(self.repo)
+        self.prepare()
+        saved = os.path.join(process_folder(), "prepared-%d" % len(self._prepared))
+        shutil.copytree(self.folder, saved)
+        self._prepared[kind] = saved, {key: value for key, value in vars(self).items() if key not in before}
+
+    @property
+    def other(self):
+        path = os.path.join(self.folder, COLLEAGUE_FOLDER)
+        return path if os.path.isdir(path) else copy_template(COLLEAGUE_FOLDER, self.folder)
+
+    # --- git ---
+
+    def git(self, *args, **options):
+        """Output of a git command in `self.repo` (or `cwd`), without the final newline."""
+        return run_git(args, options.get("cwd", self.repo))
+
+    def commit(self, files, message="Change", cwd=None):
+        """Write {path: content} (None deletes) and commit them. Returns the commit id."""
+        cwd = cwd or self.repo
+        for path, content in files.items():
+            if content is None:
+                os.remove(os.path.join(cwd, *path.split("/")))
+            else:
+                write_file(cwd, path, content)
+        self.git("add", "-A", "--", *files, cwd=cwd)
+        self.git("commit", "--quiet", "-m", message, cwd=cwd)
+        return head_of(cwd)
+
+    def push_upstream(self, files, message="Upstream change", branch="main"):
+        """A colleague changes the remote; `self.repo` does not know it yet. Returns the commit id.
+
+        files: {path: content, or None to delete it, or (mode, object id)}. `self.other` does not know the commit."""
+        return commit_directly(self.remote, branch, files, message)
+
+    def write(self, path, content):
+        write_file(self.repo, path, content)
+
+    def read(self, path):
+        return read_file(self.repo, path)
+
+    def state(self):
+        """HEAD, branches, stash and uncommitted changes: equal before and after when nothing was touched."""
+        return {"status": self.git("status", "--porcelain=v2", "--branch", "-uall"), "diff": self.git("diff", "HEAD"),
+                "refs": self.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/stash")}
+
+    # --- orc.py ---
+
+    def orc(self, *args):
+        """(exit code, printed JSON) of one command. Fails when a token is printed."""
+        account.forget()
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with mock.patch.object(sys, "stdout", stdout):
+            try:
+                code = cli.main([str(arg) for arg in args])
+            except SystemExit as exc:
+                code = exc.code
+        printed = stdout.buffer.getvalue().decode("utf-8")
+        self.assertNotIn("gho_secret", printed)
+        return code, json.loads(printed)
+
+    def ok(self, *args):
+        code, result = self.orc(*args)
+        self.assertEqual((code, result["ok"]), (0, True), result)
+        return result
+
+    def fails(self, error, *args):
+        code, result = self.orc(*args)
+        self.assertNotEqual(code, 0, result)
+        self.assertEqual(result.get("error"), error, result)
+        return result
+
+    def warning_codes(self, result):
+        return [item["code"] for item in result["warnings"]]

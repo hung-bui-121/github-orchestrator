@@ -1,0 +1,209 @@
+"""Command group `work`: start a branch for an issue, bring it up to date, show where the folder stands."""
+
+from . import account, branching, changes, config, gitrepo, issues, options, resolving, reviewstate, text
+from .core import OrcError, warning
+
+
+def register(_group_name, parser):
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    command = commands.add_parser("begin")
+    source = command.add_mutually_exclusive_group(required=True)
+    source.add_argument("--issue", type=issues.issue_number)
+    source.add_argument("--kind", choices=list(text.KINDS), help="work without an issue, needs --title")
+    options.add_title(command)
+    command.add_argument("--take", action="store_true", help="work on an issue assigned to somebody else")
+    command.add_argument("--ignore-blocked", action="store_true", help="start although the issue waits for others")
+    command.add_argument("--carry", action="store_true",
+                         help="take the uncommitted files of a branch along whose commits are all on GitHub")
+    command.add_argument("--continue", action="store_true", dest="go_on",
+                         help="fetch the issue's branch from GitHub and go on with it")
+    command.add_argument("--keep-source", action="store_true",
+                         help="start from the commit the folder is on instead of the newest base")
+    command.set_defaults(func=begin)
+
+    command = commands.add_parser("sync")
+    options.add_paths(command, "--resolved", "--resolved-from", "the conflicting files, already edited to the agreed content")
+    command.set_defaults(func=sync)
+    commands.add_parser("status").set_defaults(func=show_status)
+
+
+# --- begin ------------------------------------------------------------------------------------------------------------
+
+
+def begin(args):
+    if args.issue and (args.title or args.title_file):
+        raise OrcError("usage_error", "--title chỉ dùng cùng với --kind; việc có issue lấy tiêu đề của issue.")
+    if args.go_on and not args.issue:
+        raise OrcError("usage_error", "--continue chỉ dùng cùng với --issue.")
+    root = gitrepo.repo_root()
+    gitrepo.ensure_git_version()
+    gitrepo.ensure_ready(root)
+    account.require_write(root)
+    settings, warnings = config.load(root)
+    issue = None
+    if args.issue:
+        issue, issue_warnings = _claimable_issue(root, args.issue, args.take, args.ignore_blocked)
+        kind, title = issue["kind"], issue["title"]
+        warnings += issue_warnings
+    else:
+        kind, title = args.kind, _title_without_issue(args, settings)
+
+    place = branching.switch(root, settings["base_branch"], kind, title, args)
+    branch = place["branch"]
+    gitrepo.set_branch_meta(root, branch, issue=args.issue, kind=kind)
+    meta = gitrepo.branch_meta(root, branch)
+    if not issue:
+        set_title(root, branch, title)
+    if issue:
+        warnings += _claim(root, issue)
+    warnings += ignored_warning(place.pop("now_ignored"))
+    if not meta["created"]:
+        warnings.append(warning("branch_not_created_here", "Nhánh %s không do plugin tạo trên máy này, có thể có việc của người "
+                                "khác. Chỉ thêm commit vào nhánh, không bao giờ viết lại lịch sử của nó." % branch,
+                                branch=branch))
+    return dict(place, base=meta["base"], issue=args.issue, kind=kind, title=title, may_rewrite=meta["created"],
+                warnings=warnings)
+
+
+def ignored_warning(files):
+    if not files:
+        return []
+    return [warning("files_now_ignored", "Theo .gitignore của source mới nhất, các file mới này sẽ bị bỏ qua. Chúng vẫn được "
+                    "giữ trong việc đang làm.", files=files)]
+
+
+def _title_without_issue(args, settings):
+    if args.kind not in settings["issue"]["optional_for"]:
+        raise OrcError("issue_required", "Dự án yêu cầu có issue cho loại việc này. Hãy tạo hoặc chọn một issue trước.",
+                       kind=args.kind, optional_for=settings["issue"]["optional_for"])
+    return text.clean_title(options.title_of(args))
+
+
+def _claimable_issue(root, number, take, ignore_blocked):
+    """(issue, warnings), or an error when the issue should not be worked on by this account."""
+    issue = issues.fetch_issue(root, number)
+    if issue["state"] != "open":
+        raise OrcError("issue_closed", "Issue #%d đã đóng." % number, number=number, url=issue["url"])
+    if issue["assignees"] and not _is_mine(root, issue) and not take:
+        raise OrcError("issue_assigned_to_others", "Issue #%d đang do %s làm."
+                       % (number, ", ".join(issue["assignees"])), number=number, assignees=issue["assignees"])
+    if not issue["kind"]:
+        raise OrcError("issue_kind_missing", "Issue #%d chưa được phân loại (tính năng, lỗi, tài liệu hay việc khác)."
+                       % number, number=number, kinds={name: kind.label for name, kind in text.KINDS.items()})
+    blockers = [item for item in issue["blocked_by"] if item["state"] == "open"]
+    if not blockers:
+        return issue, []
+    message = "Issue #%d đang phải chờ issue khác xong: %s." % (number, ", ".join("#%d" % item["number"] for item in blockers))
+    if not ignore_blocked:
+        raise OrcError("issue_blocked", message, number=number, blocked_by=blockers)
+    return issue, [warning("issue_blocked", message, blocked_by=blockers)]
+
+
+def _is_mine(root, issue):
+    return account.resolve(root).login.lower() in [person.lower() for person in issue["assignees"]]
+
+
+def _claim(root, issue):
+    """Assign the user and mark the issue as in progress. The branch exists already, so failures are warnings."""
+    warnings = []
+    login = account.resolve(root).login
+    steps = [("status_update_failed", "Chưa đổi được trạng thái issue sang đang làm.",
+              lambda: issues.set_status(root, issue["number"], "in-progress", issue["labels"]))]
+    if not _is_mine(root, issue):
+        steps.insert(0, ("assign_failed", "Chưa gán được issue cho %s." % login,
+                         lambda: issues.assign(root, issue["number"], login)))
+    for code, message, run in steps:
+        try:
+            run()
+        except OrcError as exc:
+            warnings.append(warning(code, message, cause=exc.code, cause_message=exc.message,
+                                    details=exc.details.get("details")))
+    return warnings
+
+
+# --- title ------------------------------------------------------------------------------------------------------------
+
+
+def set_title(root, branch, title):
+    """For work without an issue. Kept in git's own branch description, which disappears together with the branch."""
+    gitrepo.git(["config", "--local", "branch.%s.description" % branch, title], root)
+
+
+def subject_of(root, branch, meta, title, commit_type):
+    """Commit subject and PR title. Without a chosen title: the issue's title, or the one given to `begin`."""
+    if not title and meta["issue"]:
+        title = issues.fetch_issue(root, meta["issue"])["title"]
+    elif not title:
+        title = gitrepo.git(["config", "--local", "--get", "branch.%s.description" % branch], root, check=False).out
+    return text.strip_ai_attribution(text.subject(meta["kind"], meta["issue"], title, commit_type))[0]
+
+
+# --- sync and status --------------------------------------------------------------------------------------------------
+
+
+def current_work(root):
+    """(branch, meta) of the issue branch this folder is on. Raises `not_on_work_branch`."""
+    branch = gitrepo.current_branch(root)
+    meta = gitrepo.branch_meta(root, branch) if branch else {}
+    if not meta.get("base") or not meta.get("kind"):
+        gitrepo.ensure_ready(root)  # in the middle of a rebase the folder is on no branch, and that is what matters
+        raise OrcError("not_on_work_branch", "Thư mục chưa ở nhánh làm việc nào. Hãy bắt đầu một việc trước.",
+                       branch=branch)
+    return branch, meta
+
+
+def bring_up_to_date(root, branch, meta):
+    """`treesync.sync` for the current work; a conflict raises `sync_conflict` and changes nothing."""
+    meta = _note_pushed(root, branch, meta)
+    result = gitrepo.sync(root, meta["base"], keep_history=not meta["created"])
+    if result["conflicts"]:
+        gitrepo.set_branch_meta(root, branch, conflict=result["new_base"])
+        raise OrcError("sync_conflict", "Source mới nhất đụng với thay đổi của bạn. Chưa có gì bị thay đổi.",
+                       branch=branch, base=meta["base"], files=result["conflicts"], file_folder_conflicts=result["clashes"])
+    return result
+
+
+def _note_pushed(root, branch, meta):
+    """Notice commits that GitHub has on this branch and that came in some other way, for example with `git pull`. Returns
+    the branch meta."""
+    known = gitrepo.commit_id(root, gitrepo.origin_ref(branch))
+    if not known or known == meta["pushed"] or not changes.is_ancestor(root, known, "HEAD"):
+        return meta
+    branching.note_remote_commit(root, branch, known)
+    return gitrepo.branch_meta(root, branch)
+
+
+def sync(args):
+    root = gitrepo.repo_root()
+    branch, meta = current_work(root)
+    files = options.paths_of(args.resolved, args.resolved_from)
+    if files:
+        meta = _note_pushed(root, branch, meta)
+        result = resolving.resolve(root, meta["base"], files, not meta["created"], meta["conflict"])
+        if result["flattened"]:
+            reviewstate.forget_review(root, branch)
+    else:
+        result = bring_up_to_date(root, branch, meta)
+    return dict(result, branch=branch, base=meta["base"], warnings=ignored_warning(result.pop("now_ignored")))
+
+
+def show_status(_args):
+    """Local information only, so it also works without a network."""
+    root = gitrepo.repo_root()
+    branch = gitrepo.current_branch(root)
+    meta = gitrepo.branch_meta(root, branch) if branch else {}
+    status = gitrepo.status(root)
+    result = {"root": root, "tmp_dir": gitrepo.tmp_dir(root), "branch": branch, "base": meta.get("base"),
+              "issue": meta.get("issue"), "kind": meta.get("kind"), "pushed": meta.get("pushed"),
+              "may_rewrite": meta.get("created"),
+              "linked_worktree": gitrepo.is_linked_worktree(root), "changed_files": status["paths"],
+              "unmerged_files": status["unmerged"], "operations": gitrepo.operations_in_progress(root),
+              "ahead": None, "behind": None, "review": None}
+    base = gitrepo.origin_ref(meta["base"]) if meta.get("base") else None
+    if base and gitrepo.commit_id(root, base) and gitrepo.commit_id(root):
+        counts = gitrepo.git(["rev-list", "--left-right", "--count", base + "...HEAD"], root).out.split()
+        result["behind"], result["ahead"] = int(counts[0]), int(counts[1])
+        if not result["unmerged_files"] and not result["operations"]:
+            result["review"] = reviewstate.describe(root, branch, meta["base"])
+    return result

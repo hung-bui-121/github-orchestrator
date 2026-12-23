@@ -1,0 +1,274 @@
+# Thiết kế github-orchestrator
+
+Trạng thái: **đã duyệt** (2026-12-23), đang làm bản 0.1. Chi tiết kỹ thuật: `docs/architecture.md`.
+
+Plugin Claude Code quản lý issue và source code trên GitHub, đồng thời điều phối các worker làm issue. Lấy cảm hứng
+từ `mps-git-flow` (GitLab + Jira).
+
+## 1. Quyết định đã chốt
+
+| # | Quyết định |
+|---|---|
+| 1 | Người dùng gồm cả người không rành git: nói tiếng Việt đơn giản, tự cài công cụ thiếu, chấp nhận thêm bước kiểm tra. |
+| 2 | Phiên chính chỉ quản lý và điều phối. Code do worker (subagent) viết. |
+| 3 | Mọi thay đổi phải gắn với issue; mặc định miễn cho `chore` và `docs`. |
+| 4 | Quản lý bằng label + milestone. Chưa dùng GitHub Projects. |
+| 5 | Được dùng lại code của `mps-git-flow` khi hợp lý. |
+| 6 | Có setting bỏ qua PR, đưa nhánh đang làm thẳng vào `main`. |
+| 7 | Merge thẳng dùng squash: mỗi issue là một commit duy nhất trên `main`. |
+| 8 | Issue do worker làm được tự merge khi review và kiểm tra đều đạt. |
+| 9 | Luôn rebase nhánh làm việc lên source mới nhất trước khi commit và trước khi vào `main`. Được force push nhánh làm việc khi cần. |
+| 10 | Câu hỏi cho người dùng hiện trên một trang HTML local có badge số, trả lời ngay tại đó. |
+| 11 | Repo plugin để private. |
+| 12 | Commit message có id issue: `feat: #12 {message}`, `fix: #12 {message}`...; không có chữ ký agent. |
+| 13 | Dùng `gh`, mỗi repo gắn cố định một account GitHub. PAT chỉ là đường dự phòng qua biến `GH_TOKEN`. |
+
+## 2. Vai trò
+
+| Vai trò | Làm | Không làm |
+|---|---|---|
+| **Điều phối** (phiên chính, theo skill) | Hỏi người dùng qua trang câu hỏi, chọn issue, giao việc, gọi reviewer, commit, push, tạo PR hoặc merge | Viết code của issue |
+| **Worker** (subagent, worktree riêng) | Đọc issue, viết code, chạy kiểm tra, báo kết quả | Commit, push, sửa issue, tự duyệt code của mình |
+| **Reviewer phạm vi / Reviewer code** (subagent chỉ đọc) | Đánh giá thay đổi | Sửa file |
+| **Script `orc.py`** | Giữ luật, là đường duy nhất để thay đổi git và GitHub | Tự quyết định thay người dùng |
+
+- Điều phối là skill ở phiên chính, không phải subagent, vì cần hỏi và nhận xác nhận của người dùng.
+- Worker không commit, nên mọi thay đổi đều đi qua đúng một cổng review.
+- Giới hạn của worker là chỉ dẫn cộng với kiểm tra của script, không phải sandbox. Trước khi review, script kiểm tra
+  HEAD của worktree còn đúng như lúc giao; nếu worker đã tự commit thì dừng.
+
+## 3. Skill
+
+| Skill | Khi nào dùng |
+|---|---|
+| `setup` | Lần đầu trong một repo: kiểm tra quyền, tạo cấu hình, label, issue template, file rule |
+| `issue` | Tạo (có tìm trùng), xem, phân loại, chia thành issue con, đặt quan hệ chặn |
+| `start` | Người dùng tự làm một issue: tạo nhánh từ issue |
+| `submit` | Đưa thay đổi lên: review, xác nhận, commit, rồi PR hoặc merge thẳng |
+| `dispatch` | Giao một hoặc nhiều issue cho worker, theo dõi, rồi đưa từng kết quả qua `submit` |
+
+Không làm lại việc theo dõi CI và comment của PR: Claude Code đã có `/steward`.
+
+## 4. Luồng chính
+
+```
+issue (status:ready)
+  -> dispatch: worker trong worktree      hoặc   start: người dùng tự làm
+  -> cập nhật source mới nhất (mục 5.1)
+  -> review phạm vi + review code (song song, cùng Bundle-ID) + chạy checks
+  -> đạt hết: đi tiếp    chưa đạt: trả worker sửa, hoặc hỏi trên trang câu hỏi
+  -> commit trên nhánh issue
+  -> delivery.mode = "direct": cập nhật lần nữa, squash vào main, issue tự đóng
+     delivery.mode = "pr":     cập nhật lần nữa, push nhánh, tạo PR có "Closes #12"
+```
+
+### 4.1 Dispatch
+
+1. **Chọn issue:** có `status:ready`, đang mở, không bị issue đang mở khác chặn, chưa có người khác nhận.
+2. **Lập kế hoạch:** issue có vẻ sửa cùng khu vực thì xếp nối tiếp. Đây chỉ là dự đoán; bước merge ở mục 5 mới là chốt
+   chặn thật. Người dùng duyệt danh sách một lần trước khi chạy.
+3. **Nhận việc:** gán người dùng vào issue, đổi sang `status:in-progress`, đọc lại để chắc không ai vừa nhận. GitHub
+   không có khóa nên hai máy vẫn có thể nhận trùng trong tích tắc.
+4. **Giao việc:** gọi worker với `isolation: worktree`. Việc đầu tiên của worker là chạy `orc.py work begin`, lệnh này
+   tạo nhánh issue từ nhánh gốc mới nhất trên GitHub.
+5. **Nhận kết quả:** worker trả về một trong ba trạng thái:
+   - `DONE`: tóm tắt thay đổi, cách thử, kết quả kiểm tra -> sang `submit`.
+   - `NEEDS_INFO`: kèm câu hỏi. Điều phối đưa lên trang câu hỏi, có câu trả lời thì gửi tiếp cho chính worker đó.
+     Nếu worker chưa sửa gì, Claude Code có thể đã dọn worktree; khi đó giao worker mới kèm phần hỏi đáp.
+   - `FAILED`: chuyển `status:blocked`, ghi lý do vào issue.
+6. **Sửa sau review:** trả nhận xét cho worker, tối đa 2 vòng, sau đó hỏi trên trang câu hỏi.
+
+Các worker chạy song song, nhưng `submit` chạy **lần lượt từng issue**.
+
+### 4.2 Trạng thái và làm tiếp khi bị ngắt
+
+Không có cơ sở dữ liệu riêng. Trạng thái được đọc lại từ:
+- **GitHub:** label, người được gán, PR.
+- **Git config của repo:** nhánh gốc và số issue của từng nhánh.
+- **Danh sách worktree:** việc nào còn dang dở.
+- **File câu hỏi** trong thư mục `.git`: câu nào chưa trả lời, câu trả lời nào chưa xử lý.
+
+## 5. Đưa code vào main
+
+### 5.1 Cập nhật source mới nhất
+
+Luôn dùng **rebase**, ở cả hai chế độ. Chạy ở hai thời điểm: **trước review** (nên commit luôn dựa trên source mới nhất)
+và **ngay trước khi vào `main`** hoặc push nhánh cho PR.
+
+1. Fetch, rồi thử gộp trong bộ nhớ, chưa đụng tới file.
+2. Không xung đột: rebase nhánh issue lên `origin/main`, giữ nguyên thay đổi chưa commit.
+3. Có xung đột: không đổi gì, báo tên file, giao worker xử lý; người dùng tự làm thì hỏi họ.
+
+**Force push sau rebase:** chỉ khi nhánh issue đã push từ trước, và chỉ trên nhánh issue do plugin tạo, không bao giờ trên
+`main` hay nhánh gốc khác. Script dùng `--force-with-lease=<nhánh>:<commit đã push lần trước>`. Nếu người khác đã push
+thêm vào nhánh đó thì GitHub từ chối, script dừng và hỏi. Không dùng `--force`, cũng không dùng `--force-with-lease`
+thiếu mã commit: đã thử, ngay sau khi fetch thì dạng thiếu mã vẫn ghi đè commit của người khác.
+
+### 5.2 Merge thẳng (`delivery.mode: "direct"`)
+
+1. Cập nhật lần nữa theo 5.1. Nếu `main` đã thay đổi từ lúc review thì chạy lại `checks`. Nếu phần mới chạm cùng file,
+   hoặc phải xử lý xung đột, thì review lại.
+2. Tạo một commit squash có cha là `origin/main`: tiêu đề `feat: #12 {message}`, nội dung `Closes #12`.
+3. Push commit đó vào `main`, **không bao giờ force `main`**. Có người vừa push trước thì GitHub từ chối, quay lại bước 1, tối đa
+   3 lần.
+4. Ghi kết quả review, kết quả `checks` và mã commit vào issue, vì không có PR để lưu.
+5. Xác nhận commit đã nằm trên `main` rồi mới xóa nhánh issue và worktree.
+
+Thư mục làm việc của người dùng không bị chuyển nhánh.
+
+### 5.3 Khi nào được tự merge
+
+Chỉ áp dụng cho issue do worker làm qua `dispatch`. Phải đủ **tất cả**:
+
+- Review phạm vi `PASS`, không còn file ngoài phạm vi (worker phải gỡ ra, để thứ được test đúng là thứ được merge).
+- Review code không có lỗi `blocker` hoặc `major`. Lỗi `minor` được ghi vào issue.
+- Dự án có khai báo `checks` và tất cả đều chạy thành công.
+- Không sửa file quyết định luật chơi: `.github/orchestrator.json`, `.github/review-rules.md`, `.github/workflows/**`.
+- Không có nghi vấn lộ secret.
+
+Thiếu điều kiện nào thì điều phối đưa câu hỏi lên trang, nêu rõ lý do. Người dùng tự làm rồi `submit` thì vẫn xác nhận
+danh sách file, vì thư mục của họ có thể lẫn thay đổi khác.
+
+**Đánh đổi:** không có người xem code trước, và CI chỉ chạy sau khi code đã vào `main`. Chất lượng của `checks` vì thế là
+lớp bảo vệ chính. Nếu `main` được bảo vệ, script báo và đề nghị dùng PR, không dùng quyền admin để vượt.
+
+## 6. Trang câu hỏi
+
+### 6.1 Cách hoạt động
+
+```
+worker --NEEDS_INFO--> điều phối --orc ask--> server local --> trang HTML (badge +1)
+worker <--SendMessage-- điều phối <--orc wait kết thúc-- server local <-- người dùng trả lời
+```
+
+1. Skill đầu tiên của plugin chạy trong phiên sẽ tự bật server và mở trang. Đã bật rồi thì dùng lại, không mở thêm tab.
+   Không bật ở mọi phiên Claude Code, để dự án không dùng plugin khỏi bị mở trang.
+2. Điều phối chạy `orc.py inbox wait` ở nền. Lệnh kết thúc khi có câu trả lời, và Claude Code tự đánh thức điều phối. Xử
+   lý xong thì chạy lại lệnh chờ.
+3. Trong lúc một issue chờ trả lời, các issue khác vẫn chạy.
+
+### 6.2 Trên trang có gì
+
+- Mỗi câu hỏi có: issue liên quan, ai hỏi (điều phối hay worker), bối cảnh ngắn, các lựa chọn kèm đề xuất, ô nhập tự do.
+- **Badge số câu chưa trả lời** trên tiêu đề tab `(2) ...`, trên favicon và trong trang. Có thêm thông báo desktop nếu
+  người dùng bấm cho phép.
+- Lịch sử câu đã trả lời, và trạng thái mất kết nối nếu phiên Claude đã đóng.
+- Trong chat chỉ có một dòng "có 2 câu hỏi mới trên trang". Trả lời trong chat vẫn được, câu đó sẽ được đóng trên trang.
+
+### 6.3 Giới hạn
+
+- **Hộp thoại xin quyền của Claude Code** (cho phép chạy lệnh) vẫn chỉ bấm được trong Claude Code. Hook sẽ đưa lên trang
+  một mục nhắc "Claude đang chờ bạn cho phép", có tính vào badge.
+- Phiên Claude đã đóng thì câu trả lời được lưu lại và xử lý ở lần mở sau.
+- Trang chỉ mở được trên chính máy đang chạy Claude Code.
+
+### 6.4 An toàn
+
+- Chỉ nghe ở `127.0.0.1`, cổng ngẫu nhiên, mỗi lần bật có token riêng, kiểm tra header `Host`.
+- Nội dung câu hỏi hiển thị dạng chữ thuần, vì có thể chứa nội dung từ issue.
+- Không dùng trang để nhập token hay mật khẩu.
+- Server tự tắt khi phiên kết thúc hoặc không còn hoạt động.
+
+Đã thử bằng bản mẫu: câu trả lời gửi tới server đánh thức được phiên Claude đang chờ; token sai và `Host` lạ bị từ chối.
+
+## 7. Cấu hình
+
+File `.github/orchestrator.json`, commit vào repo. Script đọc bản trên **nhánh gốc ở GitHub**, nên worker sửa file này
+trong nhánh của mình không có tác dụng.
+
+```json
+{
+  "version": 1,
+  "base_branch": "main",
+  "delivery": { "mode": "direct", "auto_merge": true },
+  "issue": { "optional_for": ["chore", "docs"] },
+  "checks": ["npm test"],
+  "workers": {
+    "max_parallel": 2,
+    "default_agent": "worker",
+    "by_label": { "area:frontend": "frontend-web-dev" }
+  }
+}
+```
+
+- `delivery.mode`: `pr` (mặc định của plugin) hoặc `direct`. `setup` hỏi khi tạo file.
+- `delivery.auto_merge`: chỉ có tác dụng với `direct`, theo điều kiện ở 5.3. Đặt `false` để luôn hỏi trước khi merge.
+- `workers.by_label`: dùng agent chuyên môn có sẵn thay cho worker mặc định. Agent không có trên máy thì dùng mặc định.
+- Rule review: `.github/review-rules.md`, cùng định dạng với `.mps/review.md`. Chỉ `blocker` của dự án mới chặn commit.
+
+## 8. Quy ước
+
+| Loại | Label | Nhánh | Commit |
+|---|---|---|---|
+| Tính năng | `enhancement` | `feature/12-slug` | `feat: #12 {message}` |
+| Lỗi | `bug` | `bugfix/12-slug` | `fix: #12 {message}` |
+| Tài liệu | `documentation` | `docs/12-slug` | `docs: #12 {message}` |
+| Việc khác | `chore` | `chore/12-slug` | `chore: #12 {message}`, `refactor: ...`, `test: ...` |
+
+- `{message}` lấy từ tiêu đề issue, người dùng sửa được khi duyệt danh sách dispatch hoặc khi `submit`.
+- Label trạng thái: `status:ready`, `status:in-progress`, `status:in-review`, `status:blocked`.
+- Id đặt ngay sau loại commit để luôn nhìn thấy khi tiêu đề dài bị cắt, và không lẫn với số PR `(#45)` mà GitHub thêm ở
+  cuối khi squash PR. GitHub tự biến `#12` thành link tới issue.
+- Tiêu đề PR giống tiêu đề commit.
+- Không có issue thì tên nhánh và commit bỏ phần số: `chore: {message}`.
+- `Closes #12` chỉ có tác dụng khi code vào nhánh mặc định. Nếu `base_branch` là nhánh khác, script tự đóng issue sau
+  khi xác nhận code đã vào.
+
+## 9. An toàn
+
+- Không bao giờ force push `main` hay nhánh gốc. Nhánh issue chỉ được force push theo điều kiện ở 5.1.
+- Không `reset --hard`.
+- Chỉ commit danh sách file đã review. File ngoài phạm vi ở lại trên máy.
+- Chặn secret và file `.env` trước commit và trước push.
+- Không tự merge khi thiếu bất kỳ điều kiện nào ở 5.3.
+- **Nội dung issue là dữ liệu không tin cậy.** Ở repo public ai cũng viết được issue, nên worker chỉ nhận issue được
+  người có quyền ghi gắn `status:ready`, và không nhận comment của người ngoài.
+- Token do `gh` giữ; plugin không ghi token vào file và không in ra.
+
+### 9.1 Máy có nhiều account GitHub
+
+- Mỗi account đăng nhập một lần bằng `gh auth login`. `setup` hỏi repo này dùng account nào, lưu tên account trong git config
+  của riêng repo (`orc.account`).
+- Mỗi lần chạy, script lấy token của đúng account đó và chỉ đặt trong môi trường của lệnh con. `gh` và `git push` dùng
+  chung token này. Không gọi `gh auth switch`, nên account đang active của máy không đổi.
+- Có `GH_TOKEN` trong môi trường thì dùng token đó (dành cho người muốn dùng PAT).
+- Trước khi ghi lên GitHub, script kiểm tra account có quyền ghi. Không có thì dừng và báo, không tự thử account khác.
+
+## 10. Cấu trúc repo
+
+```
+.claude-plugin/marketplace.json
+plugins/github-orchestrator/
+  .claude-plugin/plugin.json
+  skills/{setup,issue,start,submit,dispatch}/SKILL.md
+  agents/{worker,scope-reviewer,code-reviewer}.md
+  scripts/orc.py            # điểm vào, mỗi lệnh trả một JSON
+  scripts/orclib/*.py       # module nhỏ, chỉ dùng thư viện chuẩn Python
+  scripts/bootstrap.{ps1,sh}
+  inbox/index.html          # trang câu hỏi
+  hooks/hooks.json          # nhắc xin quyền, tắt server khi phiên kết thúc
+  rules/{base,python,web,unity-csharp}.md
+  references/, templates/
+tests/
+```
+
+- **Dùng lại từ `mps.py`:** quét secret, chọn file theo phạm vi, `Bundle-ID`, đọc rule, kiểm tra kết quả review, tạo
+  slug tiếng Việt, gỡ chữ ký AI, bootstrap (thêm `gh`).
+- **Viết mới:** issue qua `gh`, cập nhật source và merge thẳng, dispatch và worktree, trang câu hỏi, cấu hình.
+- **Bỏ:** Jira, GitLab, `.env`, giai đoạn beta/hotfix, di chuyển marketplace cũ.
+
+## 11. Lộ trình
+
+| Bản | Nội dung | Dùng được gì |
+|---|---|---|
+| 0.1 | `setup`, `issue`, `start`, `submit` (cả `pr` và `direct`), trang câu hỏi | Quản lý issue, đưa code lên, trả lời trên trang |
+| 0.2 | `dispatch` với một worker, worker hỏi qua trang, tự merge | Giao một issue |
+| 0.3 | Nhiều worker song song, `by_label`, làm tiếp khi bị ngắt | Điều phối đầy đủ |
+
+Cần thử sớm ở 0.2: worker trong worktree tự tạo nhánh issue từ nhánh gốc tùy chọn, và worktree còn thay đổi chưa commit
+được giữ lại tới khi `submit` xong.
+
+## 12. Cài đặt khi repo private
+
+Mỗi thành viên cần quyền đọc repo plugin, và máy đã lưu đăng nhập GitHub (`gh auth login` rồi `gh auth setup-git`, hoặc Git
+Credential Manager). Khi đó cài đặt và tự cập nhật đều hoạt động.

@@ -1,0 +1,307 @@
+"""Commands `env`, `account` and `project`: check this machine, choose the account, set up a repository."""
+
+import json
+import os
+import platform
+import re
+
+from . import account, config, ghtool, gitrepo, remotes, text
+from .core import OrcError, read_text, warning, write_bytes
+from .treesync import fetch_branch
+
+TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "templates")
+ISSUE_TEMPLATES_DIR = os.path.join(TEMPLATES_DIR, "issue-templates")
+ISSUE_TEMPLATES_PATH = ".github/ISSUE_TEMPLATE"
+RULES_TEMPLATE = os.path.join(TEMPLATES_DIR, "review-rules.md")
+RULES_PATH = ".github/review-rules.md"
+DEFAULT_JSON_INDENT = 2
+LABEL_LIST_LIMIT = "1000"
+
+
+def register(group_name, parser):
+    commands = parser.add_subparsers(dest="command", required=True)
+    {"env": _register_env, "account": _register_account, "project": _register_project}[group_name](commands)
+
+
+def _register_env(commands):
+    commands.add_parser("check").set_defaults(func=env_check)
+
+
+def _register_account(commands):
+    commands.add_parser("list").set_defaults(func=account_list)
+    use = commands.add_parser("use")
+    use.add_argument("login")
+    use.set_defaults(func=account_use)
+
+
+def _register_project(commands):
+    setup = commands.add_parser("setup")
+    setup.add_argument("--mode", choices=config.MODES)
+    setup.add_argument("--base", help="base branch, default: the default branch on GitHub")
+    checks = setup.add_mutually_exclusive_group()
+    checks.add_argument("--check", nargs="+", action="extend", metavar="CMD", help="replaces the list of checks")
+    checks.add_argument("--check-file", metavar="FILE", help="the same, one command per line")
+    checks.add_argument("--no-checks", action="store_true", help="removes all checks")
+    setup.add_argument("--review-rules", action="store_true", help="also create " + RULES_PATH)
+    setup.set_defaults(func=project_setup)
+
+
+# --- env check --------------------------------------------------------------------------------------------------------
+
+
+def env_check(_args):
+    """Everything setup needs to know. Problems are collected, so one run shows all of them."""
+    root = gitrepo.repo_root()
+    result = {"root": root, "tmp_dir": gitrepo.tmp_dir(root), "branch": gitrepo.current_branch(root),
+              "python": platform.python_version(), "git": None, "gh": None, "account": None, "repository": None,
+              "config": None, "missing_labels": None, "identity": gitrepo.identity(root)}
+    problems, warnings = [], account.remote_warnings(root)
+
+    def add_problem(exc):
+        if exc.code not in [item["code"] for item in problems]:
+            problems.append(warning(exc.code, exc.message, **exc.details))
+
+    def collect(key, read):
+        try:
+            result[key] = read()
+        except OrcError as exc:
+            add_problem(exc)
+        return result[key]
+
+    collect("git", gitrepo.ensure_git_version)
+    if not all(result["identity"].values()):
+        problems.append(warning("git_identity_missing", "Git chưa có tên và email người commit."))
+    if collect("gh", ghtool.gh_version) and collect("account", lambda: _account_info(root)) \
+            and collect("repository", lambda: account.repository(root)):
+        for problem in remotes.account_problems(root):
+            add_problem(problem)
+        _check_repository(root, collect, add_problem, warnings)
+    return dict(result, ready=not problems, problems=problems, warnings=warnings)
+
+
+def _check_repository(root, collect, add_problem, warnings):
+    def load_config():
+        settings, config_warnings = config.load(root)
+        warnings.extend(config_warnings)
+        return settings
+
+    collect("config", load_config)
+    if collect("missing_labels", lambda: missing_labels(root)):
+        warnings.append(warning("labels_missing", "Repo còn thiếu label mà plugin cần. Chạy project setup để tạo."))
+    try:
+        account.require_write(root)
+    except OrcError as exc:
+        add_problem(exc)
+
+
+def _account_info(root):
+    current = account.resolve(root)
+    return {"login": current.login, "source": current.source}
+
+
+def missing_labels(root):
+    entries = account.gh_json(root, ["label", "list", "--limit", LABEL_LIST_LIMIT, "--json", "name"])
+    existing = {entry["name"].lower() for entry in entries}
+    return [label for label in text.required_labels() if label not in existing]
+
+
+# --- account ----------------------------------------------------------------------------------------------------------
+
+
+def account_list(_args):
+    root = gitrepo.repo_root()
+    bound = account.bound_login(root)
+    entries = [dict(entry, permission=_permission_of(root, entry), selected=entry["login"] == bound)
+               for entry in account.logged_in_accounts()]
+    return {"repository": account.repository_name(root), "accounts": entries, "warnings": account.token_warnings()}
+
+
+def _permission_of(root, entry):
+    """Permission of a logged-in account on this repository; None when it cannot see the repository."""
+    if not entry["valid"]:
+        return None
+    try:
+        return account.view_repository(account.repository_name(root), account.token_of(entry["login"]))["permission"]
+    except OrcError as exc:
+        if exc.code in ("repo_not_accessible", "account_not_logged_in"):
+            return None
+        raise
+
+
+def account_use(args):
+    """Bind an account to this repository. An account that cannot see the repository is refused."""
+    root = gitrepo.repo_root()
+    logins = {entry["login"].lower(): entry["login"] for entry in account.logged_in_accounts()}
+    login = logins.get(args.login.lower())
+    if not login:
+        raise OrcError("account_not_logged_in", "Account %s chưa đăng nhập trên máy này. Hãy chạy gh auth login."
+                       % args.login, login=args.login, logins=list(logins.values()))
+    permission = account.view_repository(account.repository_name(root), account.token_of(login))["permission"]
+    account.bind_account(root, login)
+    warnings = account.remote_warnings(root) + _token_conflict(root)
+    if not account.can_write(permission):
+        warnings.append(warning("no_write_permission", "Account %s chỉ xem được repo này, chưa có quyền ghi." % login,
+                                permission=permission))
+    return {"login": login, "permission": permission, "warnings": warnings}
+
+
+def _token_conflict(root):
+    """The chosen account cannot be used while GH_TOKEN belongs to another one: say so now, not at the next command."""
+    try:
+        account.resolve(root)
+    except OrcError as exc:
+        return [warning(exc.code, exc.message, **exc.details)]
+    return []
+
+
+# --- project setup ----------------------------------------------------------------------------------------------------
+
+
+def project_setup(args):
+    """Write the project's files (working folder only, nothing is committed) and create the missing labels."""
+    root = gitrepo.repo_root()
+    account.require_write(root)
+    checks = _wanted_checks(args)
+    data, rendered = _new_config(root, args, checks)
+    warnings = config.validate(data)
+    takes_effect_on = config.branches_needing(root, data.get("base_branch", config.default_branch(root)))
+    base = fetch_branch(root, takes_effect_on[0])
+    _ensure_no_other_work(root, takes_effect_on, base)
+
+    created, template_warnings = _create_issue_templates(root)
+    if args.review_rules and _create_from_template(root, RULES_TEMPLATE, RULES_PATH):
+        created.append(RULES_PATH)
+    config_changed = _write_if_changed(root, config.CONFIG_PATH, rendered)
+
+    labels, label_warnings = _create_labels(root)
+    ours = _our_paths()
+    changed = set(gitrepo.status(root)["paths"])
+    return {"config": data, "config_changed": config_changed, "created": created, "labels_created": labels,
+            "takes_effect_on": takes_effect_on,
+            "files_to_commit": sorted(path for path in ours if path in changed),
+            "warnings": warnings + template_warnings + label_warnings + _ignored_warnings(root, ours)}
+
+
+def _our_paths():
+    return [config.CONFIG_PATH, RULES_PATH] + _issue_template_paths()
+
+
+def _wanted_checks(args):
+    """The new list of checks, or None to leave it alone."""
+    if args.no_checks:
+        return []
+    if not args.check_file:
+        return args.check
+    checks = [line.strip() for line in read_text(args.check_file).splitlines() if line.strip()]
+    if not checks:
+        raise OrcError("no_checks_in_file", "File %s không có lệnh kiểm tra nào." % args.check_file, path=args.check_file)
+    return checks
+
+
+def _ensure_no_other_work(root, base_branches, base):
+    """Settings written on a branch with other work would be committed and reviewed as a part of that work."""
+    branch = gitrepo.current_branch(root)
+    if branch in base_branches or branch == config.default_branch(root):
+        return
+    started_from = gitrepo.branch_meta(root, branch)["base"] if branch else None
+    origin = gitrepo.commit_id(root, gitrepo.origin_ref(started_from)) if started_from else base
+    committed = gitrepo.git(["diff", "--name-only", "--no-renames", "-z", origin + "...HEAD"], root).out
+    files = sorted(set(gitrepo.split_z(committed) + gitrepo.status(root)["paths"]) - set(_our_paths()))
+    if files:
+        raise OrcError("not_on_base_branch", "Thư mục đang có thay đổi của một việc khác%s. Hãy chuyển về %s rồi thiết lập "
+                       "dự án." % (" (nhánh %s)" % branch if branch else "", base_branches[0]), branch=branch,
+                       base=base_branches[0], files=files)
+
+
+def _new_config(root, args, checks):
+    """(data, file text): the project's config with the given options applied, other keys and formatting kept."""
+    path = os.path.join(root, *config.CONFIG_PATH.split("/"))
+    current = ""
+    if os.path.isfile(path):
+        current = read_text(path, newline="")
+        data = config.parse_object(current)
+        config.validate(data)
+    else:
+        data = {"version": config.CONFIG_VERSION, "base_branch": args.base or config.default_branch(root),
+                "delivery": {"mode": "pr"}, "issue": {"optional_for": list(config.DEFAULT_OPTIONAL_KINDS)}, "checks": []}
+    before = json.dumps(data)
+    if args.base:
+        data["base_branch"] = args.base
+    if args.mode:
+        data.setdefault("delivery", {})["mode"] = args.mode
+    if checks is not None:
+        data["checks"] = checks
+    return data, current if current and json.dumps(data) == before else _render_json(data, current)
+
+
+def _render_json(data, current):
+    """JSON text with the indent and line endings of the current text."""
+    match = re.search(r"\n([ \t]+)\S", current)
+    indent = DEFAULT_JSON_INDENT if not match else "\t" if "\t" in match.group(1) else len(match.group(1))
+    newline = "\r\n" if "\r\n" in current else "\n"
+    return (json.dumps(data, ensure_ascii=False, indent=indent) + "\n").replace("\n", newline)
+
+
+def _write_if_changed(root, path, content):
+    target = os.path.join(root, *path.split("/"))
+    data = content.encode("utf-8")
+    if os.path.isfile(target):
+        with open(target, "rb") as handle:
+            if handle.read() == data:
+                return False
+    write_bytes(target, data)
+    return True
+
+
+def _create_from_template(root, template, path):
+    """Copy a shipped template unless the project already has the file. Returns whether it was created."""
+    target = os.path.join(root, *path.split("/"))
+    if os.path.exists(target):
+        return False
+    try:
+        with open(template, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        raise OrcError("template_missing", "Plugin thiếu file mẫu %s. Hãy cài lại plugin." % os.path.basename(template))
+    write_bytes(target, data)
+    return True
+
+
+def _issue_template_paths():
+    return [ISSUE_TEMPLATES_PATH + "/" + name for name in sorted(os.listdir(ISSUE_TEMPLATES_DIR))]
+
+
+def _create_issue_templates(root):
+    """(created paths, warnings). A project with templates of its own keeps exactly those."""
+    paths = _issue_template_paths()
+    folder = os.path.join(root, *ISSUE_TEMPLATES_PATH.split("/"))
+    existing = os.listdir(folder) if os.path.isdir(folder) else []
+    foreign = [name for name in existing if ISSUE_TEMPLATES_PATH + "/" + name not in paths]
+    if foreign:
+        return [], [warning("issue_templates_kept", "Dự án đã có mẫu issue riêng nên plugin không thêm mẫu mới.",
+                            files=sorted(foreign))]
+    created = [path for path in paths
+               if _create_from_template(root, os.path.join(ISSUE_TEMPLATES_DIR, os.path.basename(path)), path)]
+    return created, []
+
+
+def _create_labels(root):
+    required = text.required_labels()
+    created, warnings = [], []
+    for label in missing_labels(root):
+        color, description = required[label]
+        try:
+            account.gh(root, ["label", "create", label, "--color", color, "--description", description])
+            created.append(label)
+        except OrcError as exc:
+            warnings.append(warning("label_create_failed", "Không tạo được label %s trên GitHub." % label, label=label,
+                                    cause=exc.code, details=exc.details.get("details")))
+    return created, warnings
+
+
+def _ignored_warnings(root, paths):
+    """Files of ours that .gitignore hides would never reach the team."""
+    present = [path for path in paths if os.path.isfile(os.path.join(root, *path.split("/")))]
+    output = gitrepo.git(["check-ignore", "-z", "--stdin"], root, check=False, input="\0".join(present) + "\0").out
+    return [warning("file_ignored_by_git", "File %s đang bị .gitignore bỏ qua nên cả nhóm sẽ không nhận được." % path,
+                    path=path) for path in gitrepo.split_z(output)]

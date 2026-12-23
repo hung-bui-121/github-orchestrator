@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Câu hỏi từ Claude</title>
+<link rel="icon" id="favicon" href="data:,">
+<style>
+:root {
+  --page: #f4f6f5;
+  --surface: #ffffff;
+  --ink: #1b2320;
+  --muted: #586560;
+  --line: #d5dcd8;
+  --control: #7c8a84;
+  --accent: #1c6650;
+  --on-accent: #ffffff;
+  --accent-soft: #e6f1ec;
+  --notice: #fdf3da;
+  --notice-line: #dfc27a;
+  --notice-ink: #5a4100;
+  --error: #a12a20;
+  --radius: 0.5rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #141816;
+    --surface: #1d2320;
+    --ink: #e4eae7;
+    --muted: #9daaa4;
+    --line: #343d39;
+    --control: #7f8d87;
+    --accent: #7cc9ae;
+    --on-accent: #10201a;
+    --accent-soft: #22352e;
+    --notice: #332a14;
+    --notice-line: #6e5a26;
+    --notice-ink: #f0dba4;
+    --error: #f0a097;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 1rem/1.55 "Segoe UI", system-ui, -apple-system, Roboto, "Noto Sans", sans-serif;
+  overflow-wrap: anywhere;
+}
+.layout { max-width: 46rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+h1, h2, p, dl, dd, ul, ol { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+h1 { font-size: 1.375rem; line-height: 1.3; }
+h2 { font-size: 1.125rem; line-height: 1.45; }
+h1:focus, h2:focus, .done:focus { outline: none; }
+button, textarea, input { font: inherit; color: inherit; }
+:focus-visible { outline: 0.1875rem solid var(--accent); outline-offset: 0.125rem; }
+.muted { color: var(--muted); }
+.small { font-size: 0.875rem; }
+.keep-lines { white-space: pre-wrap; }
+
+.top { display: flex; flex-wrap: wrap; gap: 0.75rem 1.5rem; justify-content: space-between; align-items: flex-start; }
+.top-side { display: grid; gap: 0.375rem; justify-items: start; }
+.connection { display: flex; align-items: center; gap: 0.5rem; }
+.dot { flex: none; width: 0.625rem; height: 0.625rem; border-radius: 50%; border: 0.125rem solid var(--muted); }
+.connection[data-state="connected"] .dot { background: var(--accent); border-color: var(--accent); }
+.count { display: flex; align-items: center; gap: 0.625rem; margin-top: 1.25rem; font-weight: 600; }
+.badge {
+  min-width: 1.75rem; padding: 0 0.5rem; border-radius: 1rem; text-align: center; line-height: 1.75rem;
+  background: var(--accent); color: var(--on-accent); font-variant-numeric: tabular-nums;
+}
+.safety { margin-top: 0.75rem; }
+
+.button {
+  min-height: 2.5rem; padding: 0.4375rem 1rem; border: 0.0625rem solid var(--control); border-radius: var(--radius);
+  background: var(--surface); cursor: pointer;
+}
+.button:hover { border-color: var(--accent); }
+.button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.button.primary:hover { filter: brightness(1.08); }
+.button:disabled { opacity: 0.55; cursor: default; filter: none; }
+
+.stack { display: grid; gap: 1rem; margin-top: 1rem; }
+.stack:empty { display: none; }
+.panel { background: var(--surface); border: 0.0625rem solid var(--line); border-radius: var(--radius); padding: 1.125rem; }
+.notice {
+  display: flex; flex-wrap: wrap; gap: 0.75rem 1rem; align-items: center; justify-content: space-between;
+  padding: 0.875rem 1.125rem; border: 0.0625rem solid var(--notice-line); border-radius: var(--radius);
+  background: var(--notice); color: var(--notice-ink);
+}
+.notice > div { flex: 1 1 16rem; }
+.banner { margin-top: 1rem; }
+
+.meta { display: flex; flex-wrap: wrap; gap: 0.125rem 0.75rem; margin-bottom: 0.375rem; }
+.context { margin-top: 0.5rem; }
+.controls { min-width: 0; margin: 0; padding: 0; border: 0; }
+.choices { min-width: 0; margin: 1rem 0 0; padding: 0; border: 0; }
+.choices legend, .field label { padding: 0; font-size: 0.875rem; color: var(--muted); }
+.option {
+  display: grid; grid-template-columns: auto 1fr; gap: 0 0.75rem; margin-top: 0.5rem; padding: 0.625rem 0.75rem;
+  border: 0.0625rem solid var(--line); border-radius: var(--radius); cursor: pointer;
+}
+.option:hover { border-color: var(--control); }
+.option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.option:has(input:focus-visible) { outline: 0.1875rem solid var(--accent); outline-offset: 0.125rem; }
+.option input { width: 1.125rem; height: 1.125rem; margin: 0.1875rem 0 0; accent-color: var(--accent); }
+.option input:focus-visible { outline: none; }
+.option .description { display: block; }
+.recommended { margin-left: 0.25rem; font-size: 0.875rem; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.field { margin-top: 1rem; }
+.field textarea {
+  display: block; width: 100%; min-height: 5rem; margin-top: 0.375rem; padding: 0.5rem 0.75rem; resize: vertical;
+  border: 0.0625rem solid var(--control); border-radius: var(--radius); background: var(--surface);
+}
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 1rem; }
+.error { color: var(--error); font-weight: 600; }
+.draft { margin-top: 0.5rem; padding-left: 0.75rem; border-left: 0.125rem solid var(--line); }
+.done strong { display: block; color: var(--accent); }
+.done .button { margin-top: 0.75rem; }
+
+.history { margin-top: 2.5rem; border-top: 0.0625rem solid var(--line); padding-top: 1rem; }
+.history summary { cursor: pointer; font-weight: 600; }
+.history li { padding: 1rem 0; border-bottom: 0.0625rem solid var(--line); }
+.history li:last-child { border-bottom: 0; }
+.history .answer { margin-top: 0.25rem; font-weight: 600; }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+@media (max-width: 30rem) {
+  .actions .button.primary { width: 100%; }
+}
+</style>
+</head>
+<body>
+<div class="layout">
+  <header>
+    <div class="top">
+      <div>
+        <h1 id="page-title" tabindex="-1">Câu hỏi từ Claude</h1>
+        <p id="project" class="muted"></p>
+      </div>
+      <div class="top-side">
+        <p id="connection" class="connection small muted" data-state="connecting"><span class="dot"></span><span
+          id="connection-text">Đang kết nối…</span></p>
+        <button id="allow-notifications" class="button small" type="button" hidden>Bật thông báo trên máy tính</button>
+        <p id="notification-note" class="small muted" role="status" hidden></p>
+      </div>
+    </div>
+    <p id="count" class="count" hidden><span id="badge" class="badge"></span><span id="count-text"></span></p>
+    <p class="safety small muted">Đừng nhập mật khẩu hay token vào trang này.</p>
+  </header>
+
+  <div id="banner" class="notice banner" role="alert" hidden>
+    <div><strong id="banner-title"></strong><p id="banner-text"></p></div>
+    <button id="banner-action" class="button" type="button" hidden>Dùng thẻ này</button>
+  </div>
+
+  <main>
+    <ul id="attention" class="stack" aria-label="Việc cần làm trong Claude Code"></ul>
+    <div id="questions" class="stack"></div>
+    <section id="empty" class="panel stack" hidden>
+      <div>
+        <h2>Hiện không có câu hỏi nào</h2>
+        <p class="muted">Bạn cứ để trang này mở. Khi Claude cần hỏi, câu hỏi sẽ hiện ở đây và thẻ trình duyệt sẽ có số
+          đếm.</p>
+      </div>
+    </section>
+    <details id="history" class="history" hidden>
+      <summary id="history-title"></summary>
+      <ol id="history-list"></ol>
+    </details>
+  </main>
+  <p id="announcer" class="sr-only" role="status"></p>
+</div>
+<script>
+"use strict";
+
+const BASE_TITLE = "Câu hỏi từ Claude";
+const RETRY_MS = 1500;
+const ALARM_AFTER_MS = 5000; // a server that is being replaced is back sooner than this
+const TOKEN_KEY = "token";
+const SEND_TIMEOUT_MS = 15000;
+const DONE_VISIBLE_MS = 6000;
+const MAX_ANSWER = 10000;
+const NOTIFICATION_TEXT_LENGTH = 140;
+const FAVICON_SIZE = 64;
+const OTHER = "other";
+const ASKERS = { orchestrator: "Điều phối", worker: "Worker" };
+
+const CLOSED_TEXT = { resolved: "Đã trả lời trong khung chat", outdated: "Không còn cần trả lời" };
+
+const CONNECTION_TEXT = {
+  connecting: "Đang kết nối…",
+  connected: "Đã kết nối",
+  reconnecting: "Đang kết nối lại…",
+  lost: "Mất kết nối",
+  stopped: "Đã ngắt kết nối",
+  paused: "Tạm dừng",
+  forbidden: "Không kết nối được",
+};
+const KEEP_TEXT = "Nội dung bạn đang gõ dở vẫn còn trên trang này để sao chép.";
+const BANNERS = {
+  lost: ["Trang này đã mất kết nối với Claude Code",
+    "Lúc này không gửi được câu trả lời. Hãy quay lại Claude Code để tiếp tục; khi cần, một trang mới sẽ được mở. " +
+    KEEP_TEXT],
+  stopped: ["Phiên Claude Code của trang này đã kết thúc",
+    "Bạn có thể đóng trang này. Hãy quay lại Claude Code để tiếp tục; khi cần, một trang mới sẽ được mở. " + KEEP_TEXT],
+  paused: ["Trang này đang tạm dừng",
+    "Bạn đang mở trang câu hỏi ở nhiều thẻ. Hãy dùng thẻ mới nhất, hoặc bấm nút bên cạnh để dùng thẻ này."],
+  forbidden: ["Đường dẫn này đã cũ hoặc đã được dùng",
+    "Hãy đóng trang này và quay lại Claude Code; trang mới sẽ được mở khi Claude cần hỏi bạn."],
+};
+
+const $ = (id) => document.getElementById(id);
+const cards = new Map();       // question id -> card, in the order shown
+let token = "";
+let connection = "connecting";
+let snapshot = null;           // last state received from the server
+let shownHistory = "";
+let shownAttention = "";
+let shownFavicon = "";
+
+/* ---------- small helpers ---------- */
+
+/** Builds an element. All data goes through text nodes, never through markup. */
+function el(tag, props, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((child) => child !== null));
+  return node;
+}
+
+function askerLabel(question) {
+  return ASKERS[question.asked_by] || question.asked_by;
+}
+
+function metaLine(question, seconds) {
+  const line = el("p", { className: "meta small muted" });
+  if (question.issue) line.append(el("span", { textContent: "Issue #" + question.issue }));
+  line.append(el("span", { textContent: askerLabel(question) + " hỏi" }));
+  const when = new Date(seconds * 1000);
+  const sameDay = when.toDateString() === new Date().toDateString();
+  const format = sameDay ? { hour: "2-digit", minute: "2-digit" }
+    : { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" };
+  line.append(el("time", { dateTime: when.toISOString(), textContent: when.toLocaleString("vi-VN", format) }));
+  return line;
+}
+
+function answerText(answer) {
+  return [answer.choices.join(", "), answer.text].filter(Boolean).join("\n");
+}
+
+function shorten(text, length) {
+  return text.length > length ? text.slice(0, length - 1) + "…" : text;
+}
+
+function announce(text) {
+  $("announcer").textContent = text;
+}
+
+/** Session storage may be switched off; then a reload loses what it holds, nothing worse. */
+const storage = {
+  get(key) {
+    try { return sessionStorage.getItem(key); } catch { return null; }
+  },
+  set(key, value) {
+    try { sessionStorage.setItem(key, value); } catch { /* see above */ }
+  },
+  remove(key) {
+    try { sessionStorage.removeItem(key); } catch { /* see above */ }
+  },
+};
+
+/** After removing something that had the focus, continue at the next thing to do. */
+function focusNext() {
+  const next = [...cards.values()].find((card) => card.phase === "open");
+  (next ? next.heading : $("page-title")).focus();
+}
+
+const drafts = { // survive a reload of the tab
+  key: (id) => "draft:" + id,
+  load: (id) => JSON.parse(storage.get(drafts.key(id))),
+  save: (id, draft) => storage.set(drafts.key(id), JSON.stringify(draft)),
+  drop: (id) => storage.remove(drafts.key(id)),
+};
+
+/* ---------- server ---------- */
+
+async function post(path, body) {
+  const response = await fetch("/api/" + path, {
+    method: "POST",
+    headers: { "X-Orc-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+  });
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.message), { code: data.error });
+  return data;
+}
+
+/** The address holds a code that works once. Trade it for the token, which stays in this tab only. */
+async function signIn() {
+  const ticket = location.hash.slice(1);
+  if (ticket) {
+    try {
+      storage.set(TOKEN_KEY, (await post("sign-in", { ticket })).token);
+    } catch (reason) {
+      if (reason.code !== "forbidden") throw reason;
+    }
+    history.replaceState(null, "", location.pathname);
+  }
+  token = storage.get(TOKEN_KEY) || "";
+}
+
+/** Reads one stream to its end. Returns why it ended: "stopped", "paused", "forbidden" or "lost". */
+async function readStream() {
+  try {
+    if (!token) await signIn();
+    if (!token) return "forbidden";
+    const response = await fetch("/api/stream", { headers: { "X-Orc-Token": token } });
+    if (response.status === 403) return "forbidden";
+    if (!response.ok) return "lost";
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return "lost";
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines.filter(Boolean)) {
+        const message = JSON.parse(line);
+        if (message.type !== "state") return message.type;
+        if (snapshot && message.build !== snapshot.build && !document.querySelector(".draft")) {
+          location.reload(); // the plugin was updated; token and drafts are kept for the new page
+        }
+        setConnection("connected");
+        applyState(message);
+      }
+    }
+  } catch {
+    return "lost";
+  }
+}
+
+async function stayConnected() {
+  let lostAt = 0;
+  for (;;) {
+    const reason = await readStream();
+    if (reason !== "lost") return setConnection(reason);
+    if (connection === "connected" || !lostAt) lostAt = Date.now();
+    setConnection(Date.now() - lostAt < ALARM_AFTER_MS ? "reconnecting" : "lost");
+    await new Promise((resolve) => setTimeout(resolve, connection === "lost" ? RETRY_MS : RETRY_MS / 5));
+  }
+}
+
+function setConnection(state) {
+  if (connection === state) return;
+  connection = state;
+  $("connection").dataset.state = state;
+  $("connection-text").textContent = CONNECTION_TEXT[state];
+  const [title, text] = BANNERS[state] || ["", ""];
+  $("banner-title").textContent = title;
+  $("banner-text").textContent = text;
+  $("banner-action").hidden = state !== "paused";
+  $("banner").hidden = !title;
+  for (const card of cards.values()) card.refresh();
+  showCount();
+}
+
+/* ---------- badge ---------- */
+
+function showCount() {
+  const questions = [...cards.values()].filter((card) => card.phase !== "done").length;
+  const attention = snapshot ? snapshot.attention.length : 0;
+  const total = questions + attention;
+  const offline = Boolean(BANNERS[connection]);
+  $("count").hidden = total === 0;
+  $("badge").textContent = total;
+  $("count-text").textContent = attention ? "việc đang chờ bạn" : "câu hỏi đang chờ bạn trả lời";
+  $("attention").hidden = offline; // only the server knows whether Claude still waits
+  $("empty").hidden = !snapshot || questions > 0 || offline;
+  const name = snapshot && snapshot.project ? BASE_TITLE + " · " + snapshot.project : BASE_TITLE;
+  document.title = offline ? CONNECTION_TEXT[connection] + " · " + name : (total ? `(${total}) ` : "") + name;
+  drawFavicon(offline ? "!" : total > 9 ? "9+" : total ? String(total) : "", offline);
+}
+
+function drawFavicon(text, offline) {
+  const key = text + offline;
+  if (key === shownFavicon) return;
+  shownFavicon = key;
+  const canvas = el("canvas", { width: FAVICON_SIZE, height: FAVICON_SIZE });
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  // Fixed colours: the tab strip does not follow the page's theme. Red for a count, grey when offline.
+  context.fillStyle = offline ? "#6b7671" : text ? "#c0392b" : "#1c6650";
+  context.beginPath();
+  context.arc(FAVICON_SIZE / 2, FAVICON_SIZE / 2, FAVICON_SIZE / 2, 0, Math.PI * 2);
+  context.fill();
+  context.fillStyle = "#ffffff";
+  context.font = `bold ${text.length > 1 ? 36 : 46}px "Segoe UI", system-ui, sans-serif`;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText(text || "?", FAVICON_SIZE / 2, FAVICON_SIZE / 2 + 3);
+  $("favicon").href = canvas.toDataURL("image/png");
+}
+
+/* ---------- one question ---------- */
+
+function createCard(question) {
+  const name = "question-" + question.id;
+  const heading = el("h2", { id: name, className: "keep-lines", tabIndex: -1, textContent: question.text });
+  const inputs = [];
+  const choices = el("fieldset", { className: "choices" }, el("legend", {
+    textContent: question.multi ? "Có thể chọn nhiều câu trả lời" : "Chọn một câu trả lời",
+  }));
+
+  function addOption(value, label, description, recommended) {
+    const input = el("input", { type: question.multi ? "checkbox" : "radio", name, value });
+    const text = el("span", {}, el("span", { textContent: label }),
+      ...(recommended ? [" ", el("span", { className: "recommended", textContent: "Đề xuất" })] : []),
+      description ? el("span", { className: "description small muted keep-lines", textContent: description }) : null);
+    inputs.push(input);
+    choices.append(el("label", { className: "option" }, input, text));
+  }
+
+  question.options.forEach((option, index) => {
+    addOption(String(index), option.label, option.description, option.recommended);
+  });
+  // A radio button cannot be cleared again, so "none of these" has to be a choice of its own.
+  const hasOther = question.options.length > 0 && !question.multi && question.allow_text;
+  if (hasOther) addOption(OTHER, "Ý khác, tôi sẽ viết bên dưới", "", false);
+
+  const textarea = el("textarea", { id: name + "-text", rows: 3, maxLength: MAX_ANSWER });
+  const field = el("div", { className: "field" }, el("label", {
+    htmlFor: textarea.id,
+    textContent: question.options.length ? "Viết thêm (không bắt buộc)" : "Câu trả lời của bạn",
+  }), textarea);
+
+  const send = el("button", { type: "submit", className: "button primary", textContent: "Gửi câu trả lời" });
+  const offlineHint = el("p", { className: "small muted", textContent: "Đang mất kết nối nên chưa gửi được.",
+    hidden: true });
+  const error = el("p", { className: "error", id: name + "-error" });
+  error.setAttribute("role", "alert");
+  const controls = el("fieldset", { className: "controls" }, question.options.length ? choices : null,
+    question.allow_text ? field : null, el("div", { className: "actions" }, send, offlineHint, error));
+  const form = el("form", { noValidate: true }, controls);
+  form.setAttribute("aria-labelledby", name);
+  const root = el("article", { className: "panel" }, metaLine(question, question.created_at), heading,
+    question.context ? el("p", { className: "context muted keep-lines", textContent: question.context }) : null, form);
+  root.setAttribute("aria-labelledby", name);
+
+  const card = { question, root, heading, phase: "open", refresh, finish };
+
+  function read() {
+    const checked = inputs.filter((input) => input.checked).map((input) => input.value);
+    return { checked, text: textarea.value };
+  }
+
+  function restore(draft) {
+    if (!draft) return;
+    for (const input of inputs) input.checked = draft.checked.includes(input.value);
+    textarea.value = draft.text;
+  }
+
+  function problem({ checked, text }) {
+    if (checked.includes(OTHER) && !text.trim()) return "Bạn đã chọn “Ý khác”, hãy viết câu trả lời ở ô bên dưới.";
+    if (checked.length || text.trim()) return "";
+    if (!question.options.length) return "Hãy viết câu trả lời trước khi gửi.";
+    return question.allow_text ? "Hãy chọn câu trả lời hoặc viết ý của bạn trước khi gửi."
+      : "Hãy chọn câu trả lời trước khi gửi.";
+  }
+
+  function refresh() {
+    if (card.phase === "done") return;
+    const sending = card.phase === "sending";
+    controls.disabled = sending;
+    send.disabled = connection !== "connected";
+    send.textContent = sending ? "Đang gửi…" : "Gửi câu trả lời";
+    offlineHint.hidden = connection === "connected";
+  }
+
+  async function submit() {
+    const draft = read();
+    error.textContent = "";
+    const missing = problem(draft);
+    if (missing) {
+      error.textContent = missing;
+      (draft.checked.includes(OTHER) || !inputs.length ? textarea : inputs[0]).focus();
+      return;
+    }
+    card.phase = "sending";
+    refresh();
+    let failure = null;
+    try {
+      const choices = draft.checked.filter((value) => value !== OTHER).map(Number);
+      await post("answer", { id: question.id, choices, text: draft.text });
+    } catch (reason) {
+      failure = reason;
+    }
+    if (card.phase === "done") return; // the stream was faster than the reply
+    if (!failure) return finish("sent");
+    card.phase = "open";
+    if (failure.code === "already_answered") return finish("elsewhere");
+    if (failure.code === "no_longer_needed") return finish("outdated");
+    refresh();
+    error.textContent = failure.code ? failure.message + " Nội dung của bạn vẫn còn ở đây."
+      : "Chưa gửi được. Nội dung của bạn vẫn còn ở đây, hãy bấm gửi lại.";
+    send.focus();
+  }
+
+  /** how: "sent" from this page, "chat" or "elsewhere" when somebody was faster, "outdated" when not needed. */
+  function finish(how) {
+    const hadFocus = root.contains(document.activeElement) || (how === "sent" && document.activeElement === document.body);
+    const unsent = how === "sent" ? "" : read().text.trim();
+    card.phase = "done";
+    drafts.drop(question.id);
+    const title = { sent: "Đã gửi câu trả lời", chat: "Câu này đã được trả lời trong khung chat",
+      elsewhere: "Câu này đã được trả lời ở nơi khác", outdated: "Câu này không còn cần trả lời" }[how];
+    const note = el("div", { className: "done", tabIndex: -1 }, el("strong", { textContent: title }),
+      el("p", { className: "muted keep-lines", textContent: shorten(question.text, 200) }));
+    if (unsent) {
+      // Never throw away what the user typed, even though it can no longer be sent.
+      const close = el("button", { type: "button", className: "button", textContent: "Bỏ nội dung này" });
+      close.addEventListener("click", () => removeCard(card));
+      note.append(el("p", { className: "small", textContent: "Phần bạn đang viết chưa được gửi:" }),
+        el("p", { className: "draft keep-lines", textContent: unsent }), close);
+    } else {
+      setTimeout(removeCard, DONE_VISIBLE_MS, card);
+    }
+    root.removeAttribute("aria-labelledby");
+    root.replaceChildren(note);
+    if (hadFocus) note.focus();
+    else announce(title);
+    showCount();
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (card.phase === "open" && connection === "connected") submit();
+  });
+  form.addEventListener("input", () => {
+    error.textContent = "";
+    drafts.save(question.id, read());
+  });
+  restore(drafts.load(question.id));
+  refresh();
+  return card;
+}
+
+function removeCard(card) {
+  const hadFocus = card.root.contains(document.activeElement);
+  card.root.remove();
+  cards.delete(card.question.id);
+  if (hadFocus) focusNext();
+}
+
+/* ---------- state from the server ---------- */
+
+function applyState(state) {
+  const first = snapshot === null;
+  const knownAttention = new Set(first ? [] : snapshot.attention.map((item) => item.id));
+  snapshot = state;
+  $("project").textContent = state.project ? "Dự án " + state.project : "";
+
+  const added = state.questions.filter((question) => !cards.has(question.id));
+  for (const question of added) {
+    const card = createCard(question);
+    cards.set(question.id, card);
+    $("questions").append(card.root);
+  }
+  const open = new Set(state.questions.map((question) => question.id));
+  for (const card of [...cards.values()]) {
+    if (card.phase === "done" || open.has(card.question.id)) continue;
+    const closed = state.history.find((entry) => entry.id === card.question.id);
+    const how = { resolved: "chat", outdated: "outdated" }[closed && closed.status];
+    card.finish(how || (card.phase === "sending" ? "sent" : "elsewhere"));
+  }
+
+  showAttention(state.attention);
+  showHistory(state.history);
+  showCount();
+  if (first) return;
+  if (added.length) {
+    const title = added.length === 1 ? "Có câu hỏi mới" : `Có ${added.length} câu hỏi mới`;
+    announce(title);
+    notify(title, added[0].text);
+  }
+  if (state.attention.some((item) => !knownAttention.has(item.id))) {
+    notify("Claude đang chờ bạn cho phép", "Hãy mở Claude Code để trả lời.");
+  }
+}
+
+function showAttention(items) {
+  const key = JSON.stringify(items);
+  if (key === shownAttention) return;
+  shownAttention = key;
+  const list = $("attention");
+  const hadFocus = list.contains(document.activeElement);
+  list.replaceChildren(...items.map((item) => {
+    const dismiss = el("button", { type: "button", className: "button", textContent: "Đã xem" });
+    dismiss.addEventListener("click", () => {
+      post("dismiss", { id: item.id }).catch(() => announce("Chưa ẩn được lời nhắc, hãy thử lại."));
+    });
+    const place = item.folder ? `Thư mục ${item.folder}. ` : "";
+    return el("li", { className: "notice" }, el("div", {},
+      el("strong", { textContent: "Claude đang chờ bạn cho phép trong Claude Code" }),
+      el("p", { className: "small", textContent: place + "Việc cho phép chỉ bấm được trong cửa sổ Claude Code." })),
+    dismiss);
+  }));
+  if (hadFocus) focusNext();
+}
+
+function showHistory(entries) {
+  const key = JSON.stringify(entries);
+  if (key === shownHistory) return;
+  shownHistory = key;
+  $("history").hidden = !entries.length;
+  $("history-title").textContent = `Đã xong (${entries.length})`;
+  $("history-list").replaceChildren(...entries.map((entry) => el("li", {}, metaLine(entry, entry.closed_at),
+    el("p", { className: "keep-lines", textContent: entry.text }),
+    entry.answer ? el("p", { className: "answer keep-lines", textContent: answerText(entry.answer) }) : null,
+    el("p", {
+      className: "small muted",
+      textContent: CLOSED_TEXT[entry.status] || (entry.delivered ? "Claude đã nhận" : "Đang chờ Claude nhận"),
+    }))));
+}
+
+/* ---------- desktop notifications ---------- */
+
+function notify(title, body) {
+  if (!("Notification" in window) || Notification.permission !== "granted" || document.hasFocus()) return;
+  const notification = new Notification(title, { body: shorten(body, NOTIFICATION_TEXT_LENGTH), tag: title });
+  notification.addEventListener("click", () => {
+    window.focus();
+    notification.close();
+  });
+}
+
+function showNotificationState(justAnswered) {
+  const state = "Notification" in window ? Notification.permission : "unsupported";
+  $("allow-notifications").hidden = state !== "default";
+  $("notification-note").hidden = !(state === "denied" || (justAnswered && state === "granted"));
+  $("notification-note").textContent = state === "denied" ? "Trình duyệt đang chặn thông báo của trang này."
+    : "Đã bật thông báo.";
+}
+
+$("allow-notifications").addEventListener("click", async () => {
+  await Notification.requestPermission();
+  showNotificationState(true);
+});
+$("banner-action").addEventListener("click", () => {
+  setConnection("connecting");
+  stayConnected();
+});
+
+showNotificationState(false);
+showCount();
+stayConnected();
+</script>
+</body>
+</html>

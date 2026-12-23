@@ -1,0 +1,257 @@
+"""Which GitHub account this repository uses, and the only two ways to reach GitHub: `gh` and `git_network`.
+
+The token reaches gh through the environment of that one process. Git, and with it the project's hooks, never gets it: git
+asks a credential helper, which asks gh.
+"""
+
+import collections
+import json
+import os
+import shlex
+
+from .core import OrcError, register_secret, warning
+from .ghtool import GH_VARIABLES_REMOVED, HOST, child_env, gh_command, gh_error, match_error, run_gh
+from .gitrepo import git
+from .remotes import account_problems, repository_name, uses_ssh
+
+ACCOUNT_KEY = "orc.account"
+WRITE_PERMISSIONS = ("WRITE", "MAINTAIN", "ADMIN")
+TOKEN_VARIABLE = "GH_TOKEN"
+TOKEN_USER = "x-access-token"  # GitHub's user name for any token
+CREDENTIAL_URL = "https://" + HOST
+
+Account = collections.namedtuple("Account", "login source token")
+
+_accounts = {}
+_repositories = {}
+_checked_remotes = set()
+
+
+# --- running gh -------------------------------------------------------------------------------------------------------
+
+
+def gh(root, args, input=None, check=True):
+    """Run gh as this repository's account, on this repository. `input` is sent to stdin."""
+    result = _gh_once(root, args, input)
+    if _token_was_renewed(root, args, result):
+        result = _gh_once(root, args, input)
+    if check and result.code != 0:
+        raise gh_error(args, result)
+    return result
+
+
+def _gh_once(root, args, input):
+    env = child_env(resolve(root).token)
+    env["GH_REPO"] = repository_name(root)
+    return run_gh(args, env, root, input)
+
+
+def _token_was_renewed(root, args, result):
+    """Another gh may have renewed the stored token while this command was busy; GitHub then refuses the old one."""
+    current = resolve(root)
+    if result.code == 0 or current.source == "env" or gh_error(args, result).code != "gh_auth_failed":
+        return False
+    _accounts[root] = current._replace(token=token_of(current.login))
+    return _accounts[root].token != current.token
+
+
+def gh_json(root, args):
+    return json.loads(gh(root, args).out)
+
+
+# --- accounts ---------------------------------------------------------------------------------------------------------
+
+
+def logged_in_accounts():
+    """[{"login", "active", "valid"}] of the accounts gh knows, ignoring tokens from the environment."""
+    result = run_gh(["auth", "status", "--hostname", HOST, "--json", "hosts"], child_env())
+    if result.code != 0:
+        raise gh_error(["auth", "status"], result)
+    entries = json.loads(result.out).get("hosts", {}).get(HOST) or []
+    return [{"login": entry["login"], "active": entry.get("active", False), "valid": entry.get("state") == "success"}
+            for entry in entries if entry.get("login")]
+
+
+def bound_login(root):
+    """The account chosen for this repository with `account use`, or None."""
+    return git(["config", "--local", "--get", ACCOUNT_KEY], root, check=False).out.strip() or None
+
+
+def bind_account(root, login):
+    git(["config", "--local", ACCOUNT_KEY, login], root)
+    forget()
+
+
+def forget():
+    """Drop what this process remembers about accounts and permissions."""
+    _accounts.clear()
+    _repositories.clear()
+    _checked_remotes.clear()
+
+
+def resolve(root):
+    """The Account used for this repository (see "Accounts" in docs/architecture.md)."""
+    if root not in _accounts:
+        _accounts[root] = _resolve(root)
+    return _accounts[root]
+
+
+def _resolve(root):
+    login = bound_login(root)
+    token = os.environ.get(TOKEN_VARIABLE)
+    if token:
+        register_secret(token)
+        return Account(_login_from_environment(token, login), "env", token)
+    if login:
+        return Account(login, "repo", token_of(login))
+    accounts = logged_in_accounts()
+    if not accounts:
+        raise OrcError("gh_not_logged_in", "Chưa đăng nhập GitHub trên máy này. Hãy chạy gh auth login.")
+    if len(accounts) > 1:
+        raise OrcError("account_choice_required", "Máy có nhiều account GitHub. Cần chọn account dùng cho repo này.",
+                       logins=[entry["login"] for entry in accounts])
+    return Account(accounts[0]["login"], "only", token_of(accounts[0]["login"]))
+
+
+def token_of(login):
+    result = run_gh(["auth", "token", "--hostname", HOST, "--user", login], child_env())
+    token = result.out.strip()
+    if result.code != 0 or not token:
+        raise OrcError("account_not_logged_in", "Account %s chưa đăng nhập trên máy này. Hãy chạy gh auth login bằng "
+                       "account đó, hoặc chọn account khác." % login, login=login)
+    register_secret(token)
+    return token
+
+
+def _login_from_environment(token, bound):
+    args = ["api", "user", "--jq", ".login"]
+    result = run_gh(args, child_env(token))
+    if result.code != 0:
+        raise gh_error(args, result)
+    login = result.out.strip()
+    if bound and bound.lower() != login.lower():
+        raise OrcError("account_conflict", "Repo này đã chọn account %s, nhưng biến %s trên máy là của account %s. Hãy bỏ "
+                       "biến đó, hoặc chọn lại account cho repo." % (bound, TOKEN_VARIABLE, login), bound_login=bound,
+                       environment_login=login)
+    return login
+
+
+def token_warnings():
+    """`token_from_environment` when GH_TOKEN decides which account is used."""
+    if not os.environ.get(TOKEN_VARIABLE):
+        return []
+    return [warning("token_from_environment", "Biến %s đang được đặt trên máy, nên plugin dùng account của token đó."
+                    % TOKEN_VARIABLE)]
+
+
+# --- repository on GitHub ---------------------------------------------------------------------------------------------
+
+
+_REPOSITORY_FIELDS = "nameWithOwner,url,defaultBranchRef,viewerPermission"
+
+
+def repository(root):
+    """{"name", "url", "default_branch" (None when empty), "permission"} as seen by this repository's account."""
+    if root not in _repositories:
+        args = ["repo", "view", repository_name(root), "--json", _REPOSITORY_FIELDS]
+        _repositories[root] = _repository_info(gh_json(root, args))
+    return _repositories[root]
+
+
+def view_repository(name, token):
+    """The same for the owner of `token`."""
+    args = ["repo", "view", name, "--json", _REPOSITORY_FIELDS]
+    result = run_gh(args, child_env(token))
+    if result.code != 0:
+        raise gh_error(args, result)
+    return _repository_info(json.loads(result.out))
+
+
+def _repository_info(data):
+    return {"name": data["nameWithOwner"], "url": data["url"], "permission": data.get("viewerPermission") or "NONE",
+            "default_branch": (data.get("defaultBranchRef") or {}).get("name") or None}
+
+
+def can_write(permission):
+    return permission in WRITE_PERMISSIONS
+
+
+def require_write(root):
+    """Stop unless git and gh both act as an account that may write to the repository. Returns the permission."""
+    ensure_git_uses_account(root)
+    permission = repository(root)["permission"]
+    if not can_write(permission):
+        login = resolve(root).login
+        raise OrcError("no_write_permission", "Account %s không có quyền ghi vào repo %s. Hãy xin quyền, hoặc chọn "
+                       "account khác." % (login, repository_name(root)), login=login, permission=permission)
+    return permission
+
+
+# --- git over the network ---------------------------------------------------------------------------------------------
+
+
+def ensure_git_uses_account(root):
+    """Stop when git would use other credentials, or push somewhere else, whatever account was chosen."""
+    if root in _checked_remotes:
+        return
+    problems = account_problems(root)
+    if problems:
+        raise problems[0]
+    _checked_remotes.add(root)
+
+
+def git_network(root, args, check=True, env=None):
+    """Run a git command that may contact GitHub (fetch, push, ls-remote, LFS) with this repository's account."""
+    ensure_git_uses_account(root)
+    # Empty first: it drops the machine's own helpers, which may hold another account.
+    config = ["-c", "credential.helper=", "-c", "credential.%s.helper=%s" % (CREDENTIAL_URL, _credential_helper(root))]
+    # GIT_ASKPASS="" also disables the SSH_ASKPASS and GUI password dialogs.
+    result = git(config + list(args), root, check=False, env=dict(env or {}, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS=""))
+    if check and result.code != 0:
+        raise git_network_error(result)
+    return result
+
+
+def _credential_helper(root):
+    """Shell snippet that gives git the token when it asks. It runs in the sh that comes with git."""
+    current = resolve(root)
+    if current.source == "env":
+        read_token = 'token="$%s"' % TOKEN_VARIABLE
+    else:
+        command = [part.replace("\\", "/") for part in gh_command()] + ["auth", "token", "--hostname", HOST, "--user",
+                                                                        current.login]
+        read_token = "unset %s; token=$(%s) || return 1" % (" ".join(GH_VARIABLES_REMOVED),
+                                                            " ".join(shlex.quote(part) for part in command))
+    answer = "printf 'username=%s\\npassword=%%s\\n' \"$token\"" % TOKEN_USER
+    return '!f() { test "$1" = get || return 0; %s; %s; }; f' % (read_token, answer)
+
+
+_GIT_ERRORS = (
+    (("gh006", "gh013", "protected branch", "repository rule violations"), "push_protected",
+     "GitHub không cho đẩy thẳng lên nhánh này vì nhánh được bảo vệ."),
+    (("stale info", "non-fast-forward", "fetch first", "[rejected]", "cannot lock ref"), "push_rejected",
+     "GitHub từ chối vì nhánh này vừa có thay đổi mới."),
+    (("repository not found",), "repo_not_accessible",
+     "Account này không thấy repo trên GitHub. Hãy kiểm tra account hoặc xin quyền."),
+    (("authentication failed", "could not read username", "could not read password", "terminal prompts disabled",
+      "returned error: 401", "returned error: 403", "permission denied", "permission to", "invalid username"),
+     "git_auth_failed", "GitHub không chấp nhận đăng nhập khi tải hoặc đẩy source."),
+    (("could not resolve host", "failed to connect", "timed out", "connection refused", "connection reset",
+      "unable to access", "could not connect"), "network_unreachable",
+     "Không kết nối được tới GitHub. Hãy kiểm tra mạng."),
+)
+
+
+def git_network_error(result):
+    """OrcError for a failed `git_network` call."""
+    code, message = match_error(_GIT_ERRORS, result.err, ("git_network_failed", "Không tải hoặc đẩy được source với "
+                                                                                 "GitHub."))
+    return OrcError(code, message, details=result.err.strip())
+
+
+def remote_warnings(root):
+    """What the user should know about the account in use: `token_from_environment`, `ssh_remote_account`."""
+    if not uses_ssh(root):
+        return token_warnings()
+    return token_warnings() + [warning("ssh_remote_account", "Dự án này tải hoặc đẩy source bằng khóa SSH, nên có thể dùng "
+                                       "account khác với account đã chọn cho issue và pull request.")]

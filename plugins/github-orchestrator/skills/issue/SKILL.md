@@ -1,0 +1,48 @@
+---
+name: issue
+description: >-
+  Manage GitHub issues with the github-orchestrator plugin: create an issue (after looking for duplicates), read, list,
+  classify, edit, split into sub-issues, set what blocks what, comment, change status, close. Use when the user reports a
+  bug, describes a feature or task to record, or asks what there is to do. Vietnamese triggers - "tạo issue", "báo lỗi",
+  "ghi lại việc này", "xem danh sách issue", "còn việc gì", "chia nhỏ issue", "đóng issue", "issue này đang chờ issue kia".
+---
+
+# Manage issues
+
+`ROOT` = `${CLAUDE_PLUGIN_ROOT}`. Read `ROOT/references/common.md` and do its steps 1-3 first.
+
+## Create
+
+1. Understand the request. Look into the code when that makes the issue clearer (where the bug is, what is affected). Ask only
+   what changes the result.
+2. `issue search --text-file=<file with two or three key words>`; try a second wording. Show likely duplicates and ask whether to use one of
+   them instead.
+3. Draft it in the user's language:
+   - Title: one line saying what will be different. It becomes the commit message, so no `feat:` prefix and no issue number.
+   - Kind: `feature`, `bug`, `docs` or `chore`. Unclear: ask.
+   - Body: follow the project's template in `.github/ISSUE_TEMPLATE/`, otherwise `ROOT/templates/issue-templates/`. Results must
+     be checkable. For a bug: steps, expected, actual. Write only what the user said or what you verified; mark guesses.
+4. Confirm title, kind and body on the question page. Skip this only when the user already gave the exact text.
+5. Write the body to a file in `tmp_dir`, then `issue create --kind=... --title-file=... --body-file=... [--parent=N]
+   [--blocked-by N ...] [--milestone="..."] [--ready]`. Use `--ready` only when somebody could start without asking anything.
+   `relations_failed`: the issue exists; set the relation with `issue edit`, never create it again. After any other failure,
+   check `issue search` before retrying.
+
+## Split
+
+For work that needs more than about one reviewable change: propose sub-issues, each useful and testable alone, and the order
+between them. After confirmation create them with `--parent=<N>` and `--blocked-by`. Keep the original issue open as the parent.
+
+## Read and plan
+
+- `issue list [--status=ready] [--kind=...] [--mine] [--milestone="..."]`, `issue get N`. Summarise in a short table: number, title,
+  kind, status, who, what it waits for. Mention `list_truncated`.
+- "What should I do next": ready issues, not assigned to others, not blocked. Suggest one and say why.
+
+## Change
+
+`issue edit N`, `issue status N --to=ready|in-progress|in-review|blocked|none`, `issue comment N --body-file=...`,
+`issue close N --reason=completed|not-planned`. Confirm before closing an issue, changing someone else's assignment or replacing a
+body. Work that was submitted closes its issue by itself.
+
+To start working on an issue, use the start skill.

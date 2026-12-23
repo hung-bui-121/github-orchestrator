@@ -1,0 +1,183 @@
+import json
+import os
+import unittest
+from unittest import mock
+
+import helpers
+from orclib import config, ghtool, gitrepo, project, text
+from orclib.core import OrcError
+
+TEMPLATES = [".github/ISSUE_TEMPLATE/%s.md" % name for name in ("bug", "chore", "feature")]
+
+
+class EnvCheckTest(helpers.RepoTestCase):
+    def codes(self, result):
+        return [item["code"] for item in result["problems"]]
+
+    def test_ready(self):
+        result = self.ok("env", "check")
+        self.assertEqual((result["ready"], result["problems"]), (True, []))
+        self.assertEqual(result["account"], {"login": "alice", "source": "only"})
+        self.assertEqual(result["repository"]["permission"], "WRITE")
+        self.assertEqual((result["missing_labels"], self.warning_codes(result)), ([], ["not_configured"]))
+        self.assertTrue(os.path.isdir(result["tmp_dir"]))
+
+    def test_several_problems_in_one_run(self):
+        self.github.set_permission("READ")
+        self.push_upstream({config.CONFIG_PATH: "{"})
+        with self.github.edit_repo() as repo:
+            repo["labels"].remove("chore")
+        helpers.write_file(self.folder, "gitconfig", "")
+        result = self.ok("env", "check")
+        self.assertFalse(result["ready"])
+        self.assertEqual(self.codes(result), ["git_identity_missing", "config_invalid", "no_write_permission"])
+        self.assertEqual((result["missing_labels"], self.warning_codes(result)), (["chore"], ["labels_missing"]))
+
+    def test_problems_before_github_can_be_reached(self):
+        self.github.add_account("bob")
+        self.assertEqual(self.codes(self.ok("env", "check")), ["account_choice_required"])
+        with mock.patch.object(ghtool, "_find_gh", side_effect=OrcError("gh_not_installed", "")):
+            self.assertEqual(self.codes(self.ok("env", "check")), ["gh_not_installed"])
+
+    def test_remotes(self):
+        self.git("config", "--unset", "url.%s.insteadOf" % self.remote.replace("\\", "/"))
+        self.git("remote", "set-url", "origin", "git@github.com:acme/demo.git")
+        with mock.patch.object(project.config, "load", return_value=({}, [])):  # would need the network
+            self.assertEqual(self.warning_codes(self.ok("env", "check")), ["ssh_remote_account"])
+        self.git("remote", "set-url", "origin", "https://gitlab.com/acme/demo.git")
+        self.assertEqual(self.codes(self.ok("env", "check")), ["not_github_remote"])
+        self.git("remote", "remove", "origin")
+        self.assertEqual(self.codes(self.ok("env", "check")), ["no_origin_remote"])
+
+    def test_outside_a_repository(self):
+        os.chdir(self.folder)
+        self.fails("not_git_repo", "env", "check")
+
+
+class AccountTest(helpers.RepoTestCase):
+    def test_list_shows_what_each_account_may_do(self):
+        self.github.add_account("bob", "ADMIN")
+        self.github.add_account("carol")
+        self.github.add_account("dave", "WRITE", valid=False)
+        self.ok("account", "use", "bob")
+        accounts = {item["login"]: (item["permission"], item["selected"]) for item in self.ok("account", "list")["accounts"]}
+        self.assertEqual(accounts, {"alice": ("WRITE", False), "bob": ("ADMIN", True), "carol": (None, False),
+                                    "dave": (None, False)})
+
+    def test_use(self):
+        self.github.add_account("bob", "READ")
+        self.github.add_account("carol")
+        result = self.ok("account", "use", "BOB")
+        self.assertEqual((result["login"], result["permission"], self.warning_codes(result)),
+                         ("bob", "READ", ["no_write_permission"]))
+        self.assertEqual(self.git("config", "orc.account"), "bob")
+        self.fails("repo_not_accessible", "account", "use", "carol")
+        self.fails("account_not_logged_in", "account", "use", "nobody")
+        self.assertEqual(self.git("config", "orc.account"), "bob")
+
+    def test_environment_token_is_mentioned(self):
+        self.github.add_account("bob", "WRITE")
+        with mock.patch.dict(os.environ, {"GH_TOKEN": helpers.token_of("bob")}):
+            for command in (("account", "list"), ("account", "use", "bob")):
+                self.assertEqual(self.warning_codes(self.ok(*command)), ["token_from_environment"])
+            self.assertEqual(self.warning_codes(self.ok("env", "check")), ["token_from_environment", "not_configured"])
+            result = self.ok("account", "use", "alice")
+            self.assertEqual(self.warning_codes(result), ["token_from_environment", "account_conflict"])
+            problem, = self.ok("env", "check")["problems"]
+        self.assertEqual((problem["code"], problem["bound_login"], problem["environment_login"]),
+                         ("account_conflict", "alice", "bob"))
+
+
+class SetupTest(helpers.RepoTestCase):
+    def test_new_project(self):
+        with self.github.edit_repo() as repo:
+            repo["labels"] = ["bug", "Enhancement", "documentation"]
+        head = self.git("rev-parse", "HEAD")
+        result = self.ok("project", "setup", "--mode", "direct", "--check", "npm test", "npm run lint", "--review-rules")
+        self.assertEqual(result["files_to_commit"], sorted(TEMPLATES + [config.CONFIG_PATH, project.RULES_PATH]))
+        self.assertEqual(json.loads(self.read(config.CONFIG_PATH)),
+                         {"version": 1, "base_branch": "main", "delivery": {"mode": "direct"},
+                          "issue": {"optional_for": ["chore", "docs"]}, "checks": ["npm test", "npm run lint"]})
+        self.assertEqual(result["labels_created"], ["chore"] + [text.status_label(name) for name in text.STATUSES])
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+        for kind in ("feature", "bug", "chore"):
+            self.assertIn("labels: %s\n" % text.KINDS[kind].label, self.read(".github/ISSUE_TEMPLATE/%s.md" % kind))
+
+        again = self.ok("project", "setup", "--review-rules")
+        self.assertEqual((again["created"], again["config_changed"], again["labels_created"]), ([], False, []))
+        self.assertEqual(again["files_to_commit"], result["files_to_commit"])
+
+    def test_checks_from_a_file_and_no_checks(self):
+        helpers.write_file(self.folder, "checks.txt", 'npm test -- --grep "a b"\r\n\r\n  echo $HOME && true\r\n')
+        result = self.ok("project", "setup", "--check-file", self.folder + "/checks.txt")
+        self.assertEqual(result["config"]["checks"], ['npm test -- --grep "a b"', "echo $HOME && true"])
+        self.assertEqual(self.ok("project", "setup")["config"]["checks"], result["config"]["checks"])
+        self.assertEqual(self.ok("project", "setup", "--no-checks")["config"]["checks"], [])
+        helpers.write_file(self.folder, "checks.txt", "\n")
+        self.fails("no_checks_in_file", "project", "setup", "--check-file", self.folder + "/checks.txt")
+        self.fails("usage_error", "project", "setup", "--no-checks", "--check", "x")
+
+    def test_where_the_settings_take_effect(self):
+        self.git("push", "--quiet", "origin", "main:develop")
+        self.assertEqual(self.ok("project", "setup")["takes_effect_on"], ["main"])
+        self.assertEqual(self.ok("project", "setup", "--base", "develop")["takes_effect_on"], ["develop", "main"])
+        self.push_upstream({config.CONFIG_PATH: '{"base_branch": "develop"}'})
+        self.assertEqual(self.ok("project", "setup", "--mode", "direct")["takes_effect_on"], ["develop"])
+        self.assertEqual(self.ok("project", "setup", "--base", "main")["takes_effect_on"], ["main"])
+        self.push_upstream({config.CONFIG_PATH: "{"})
+        self.assertEqual(self.ok("project", "setup", "--base", "develop")["takes_effect_on"], ["develop", "main"])
+
+    def test_not_on_a_branch_with_other_work(self):
+        self.git("checkout", "--quiet", "-b", "chore/thiet-lap")
+        gitrepo.set_branch_meta(self.repo, "chore/thiet-lap", base="main", kind="chore")
+        self.ok("project", "setup")
+        self.ok("project", "setup", "--mode", "direct")  # its own files are no other work
+        self.write("app.txt", "x\n")
+        result = self.fails("not_on_base_branch", "project", "setup", "--mode", "pr")
+        self.assertEqual((result["branch"], result["base"], result["files"]), ("chore/thiet-lap", "main", ["app.txt"]))
+        self.assertIn('"direct"', self.read(config.CONFIG_PATH))
+        self.commit({"app.txt": "x\n"})
+        self.fails("not_on_base_branch", "project", "setup", "--mode", "pr")
+        self.git("stash", "--quiet", "--include-untracked")
+        self.git("checkout", "--quiet", "main")
+        self.write("app.txt", "x\n")
+        self.ok("project", "setup")
+
+    def test_existing_files_keep_their_content_and_format(self):
+        original = '{\r\n\t"checks": ["make"],\r\n\t"note": "giữ",\r\n\t"delivery": {"auto_merge": true}\r\n}\r\n'
+        self.write(config.CONFIG_PATH, original)
+        self.write(project.RULES_PATH, "của dự án\n")
+        self.write(".github/ISSUE_TEMPLATE/custom.yml", "name: x\n")
+        result = self.ok("project", "setup", "--review-rules")
+        self.assertEqual(self.read(config.CONFIG_PATH), original)
+        self.assertEqual(self.warning_codes(result), ["config_unknown_key", "issue_templates_kept"])
+        self.ok("project", "setup", "--mode", "pr")
+        content = self.read(config.CONFIG_PATH)
+        self.assertEqual(list(json.loads(content)), ["checks", "note", "delivery"])
+        self.assertEqual(json.loads(content)["delivery"], {"auto_merge": True, "mode": "pr"})
+        self.assertIn('\r\n\t"note": "giữ",\r\n', content)
+        self.assertEqual(self.read(project.RULES_PATH), "của dự án\n")
+        self.assertEqual(os.listdir(os.path.join(self.repo, ".github", "ISSUE_TEMPLATE")), ["custom.yml"])
+
+    def test_refused_before_anything_is_written(self):
+        self.fails("base_not_found", "project", "setup", "--base", "develop")
+        self.github.set_permission("READ")
+        self.fails("no_write_permission", "project", "setup")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".github")))
+        self.github.set_permission("ADMIN")
+        self.write(config.CONFIG_PATH, "{")
+        self.fails("config_invalid", "project", "setup")
+        self.assertEqual(self.git("status", "--porcelain", "-uall"), "?? " + config.CONFIG_PATH)
+
+    def test_problems_that_do_not_stop_setup(self):
+        with self.github.edit_repo() as repo:
+            repo["labels"].remove("chore")
+        self.github.fail("label create", "HTTP 403: Must have admin rights")
+        self.write(".gitignore", ".github/\n")
+        result = self.ok("project", "setup")
+        self.assertEqual(self.warning_codes(result), ["label_create_failed"] + ["file_ignored_by_git"] * 4)
+
+
+if __name__ == "__main__":
+    unittest.main()
