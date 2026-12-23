@@ -46,7 +46,8 @@ chat. How:
    `{"questions": [{"text": "...", "context": "...", "issue": 12, "asked_by": "orchestrator",
    "options": [{"label": "...", "description": "...", "recommended": true}], "multi": false, "allow_text": true}]}`
    One decision per question. `context` holds what the user needs to decide without reading the chat. At most one
-   recommended option.
+   recommended option. `fields` (a form), `files` (drop zone for images and videos) and `show` (pictures inside the question) exist too; the bug skill
+   shows how.
 2. `inbox ask --file=<file>`.
 3. `inbox wait` as a BACKGROUND command. It ends when an answer arrives, which wakes you up. Do not poll and do not sleep.
 4. Say one short line in the chat ("Có 2 câu hỏi mới trên trang câu hỏi") and go on with work that does not depend on the

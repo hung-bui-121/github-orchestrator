@@ -11,7 +11,8 @@ sys.path.insert(0, os.path.abspath(SCRIPTS))
 
 from orclib.core import OrcError  # noqa: E402
 from orclib.inboxlib import store as store_module  # noqa: E402
-from orclib.inboxlib.store import Store, validate_questions  # noqa: E402
+from orclib.inboxlib.store import Store  # noqa: E402
+from orclib.inboxlib.validation import validate_questions  # noqa: E402
 
 CHOICE = {"text": "Chọn gì?", "options": [{"label": "A", "recommended": True}, {"label": "B"}]}
 

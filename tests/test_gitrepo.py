@@ -58,10 +58,10 @@ class GitRepoTest(helpers.RepoTestCase):
                          {"base": "main", "issue": 12, "kind": "feature", "pushed": None, "created": False, "conflict": None})
         gitrepo.set_branch_meta(self.repo, branch, created=True)
         self.assertIs(gitrepo.branch_meta(self.repo, branch)["created"], True)
-        self.assertEqual(gitrepo.branch_of_issue(self.repo, 12), branch)
+        self.assertEqual(gitrepo.branches_of_issue(self.repo, 12), [branch])
         gitrepo.set_branch_meta(self.repo, branch, issue=None)
         self.assertIsNone(gitrepo.branch_meta(self.repo, branch)["issue"])
-        self.assertIsNone(gitrepo.branch_of_issue(self.repo, 12))
+        self.assertEqual(gitrepo.branches_of_issue(self.repo, 12), [])
 
     def test_edit_that_changes_neither_size_nor_time(self):
         """Git reads such a file again only while the index is not newer than the file, so a copy must keep its time."""

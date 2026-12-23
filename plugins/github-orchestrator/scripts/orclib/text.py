@@ -20,12 +20,21 @@ KINDS = {
 }
 
 STATUS_PREFIX = "status:"
+NEEDS_VERIFY = "needs-verify"
 # name -> (color, description)
 STATUSES = {
     "ready": ("0e8a16", "Sẵn sàng để làm"),
     "in-progress": ("fbca04", "Đang làm"),
     "in-review": ("1d76db", "Đang chờ review"),
     "blocked": ("b60205", "Đang bị chặn"),
+    NEEDS_VERIFY: ("5319e7", "Đã xong, chờ kiểm tra lại"),
+}
+
+SEVERITY_PREFIX = "severity:"
+SEVERITIES = {
+    "critical": ("8b0000", "Nghiêm trọng: không dùng được hoặc mất dữ liệu"),
+    "major": ("d93f0b", "Lỗi lớn: chức năng chính chạy sai"),
+    "minor": ("fef2c0", "Lỗi nhỏ: vẫn dùng được"),
 }
 
 
@@ -33,10 +42,15 @@ def status_label(status):
     return STATUS_PREFIX + status
 
 
+def severity_label(severity):
+    return SEVERITY_PREFIX + severity
+
+
 def required_labels():
     """{label: (color, description)} this plugin needs in the repository."""
     labels = {kind.label: (kind.color, kind.description) for kind in KINDS.values()}
     labels.update({status_label(name): value for name, value in STATUSES.items()})
+    labels.update({severity_label(name): value for name, value in SEVERITIES.items()})
     return labels
 
 
@@ -50,6 +64,12 @@ def status_of(labels):
     """Status of an issue from its label names, or None."""
     present = {label.lower() for label in labels}
     return next((name for name in STATUSES if status_label(name) in present), None)
+
+
+def severity_of(labels):
+    """Severity of an issue from its label names, or None."""
+    present = {label.lower() for label in labels}
+    return next((name for name in SEVERITIES if severity_label(name) in present), None)
 
 
 def slugify(text, max_length=SLUG_MAX_LENGTH):

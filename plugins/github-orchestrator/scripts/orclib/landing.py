@@ -7,7 +7,8 @@ nothing lands twice. The issue comment carries the commit id, so it is written o
 import json
 from urllib.parse import quote
 
-from . import account, changes, folderupdate, gitrepo, issues, pushing, replay, reviewstate, secretgate, treesync
+from . import (account, changes, folderupdate, gitrepo, issues, pushing, replay, reviewstate, secretgate, text, treesync,
+               verification)
 from .core import OrcError, warning
 
 COMMENT_MARKER = "<!-- github-orchestrator:landed %s -->"
@@ -127,7 +128,8 @@ def find_landed(job):
 def finish(job, landed):
     """Comment on and close the issue, then leave and delete the branch. Can be repeated; every problem is a warning."""
     result = {"mode": "direct", "commit": landed["commit"], "base": job.base, "branch": job.branch,
-              "issue": job.issue["number"] if job.issue else None, "issue_closed": None, "comment_url": None,
+              "issue": job.issue["number"] if job.issue else None, "issue_closed": None, "issue_status": None,
+              "comment_url": None,
               "branch_deleted": False, "folder_branch": job.branch, "checks": [], "warnings": []}
     warnings = result["warnings"]
     if landed.get("bypassed"):
@@ -145,23 +147,35 @@ def finish(job, landed):
 
 
 def _finish_issue(job, landed, result):
-    """Comment, close, remove the status label. Returns False when something is left to do."""
+    """Comment, close, set the final status. Returns False when something is left to do."""
     number = job.issue["number"]
     try:
         issue = issues.fetch_issue(job.root, number)
         marker = COMMENT_MARKER % landed["commit"]
         earlier = next((item["url"] for item in issue["comments"] if marker in item["body"]), None)
+        if earlier and _tester_has_answered(issue, earlier):  # the issue is no longer ours to close or to mark
+            result.update(comment_url=earlier, issue_closed=issue["state"] == "closed", issue_status=issue["status"])
+            return True
         result["comment_url"] = earlier or account.gh(job.root, ["issue", "comment", str(number), "--body-file", "-"],
                                                       input=landed["comment"]).out.strip()
         if issue["state"] == "open":  # GitHub closes it by itself only on the default branch, and a moment later
             account.gh(job.root, ["issue", "close", str(number), "--reason", "completed"])
         result["issue_closed"] = True
-        issues.set_status(job.root, number, None, issue["labels"])
+        issues.set_status(job.root, number, job.final_status, issue["labels"])
+        result["issue_status"] = job.final_status
         return True
     except OrcError as exc:
         result["warnings"].append(warning("issue_update_failed", "Chưa cập nhật xong issue #%d." % number, number=number,
                                           cause=exc.code, details=exc.details.get("details")))
         return exc.code in ("issue_not_found", "not_an_issue")  # it will never work, so do not wait for it
+
+
+def _tester_has_answered(issue, landed_comment):
+    urls = [item["url"] for item in issue["comments"]]
+    later = issue["comments"][urls.index(landed_comment) + 1:]
+    failed = any(verification.MARKER_START in item["body"] for item in later)
+    reopened = issue["state"] == "open" and issue["status"] == text.NEEDS_VERIFY  # on GitHub: this status comes after closing
+    return failed or reopened or (issue["state"] == "closed" and issue["status"] is None)
 
 
 def _leave_branch(job, landed, result):

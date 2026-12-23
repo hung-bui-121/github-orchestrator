@@ -1,26 +1,41 @@
 """A stand-in for the GitHub CLI: `python fake_gh.py <gh arguments>`, or `answer` inside the test process.
 
+Attachments behave like gh 2.99 to 2.108 (internal/attachments in github.com/cli/cli): only what matters here of its
+Markdown parser is copied.
+
 State lives in the JSON file named by ORC_FAKE_GH_STATE (see helpers.FakeGitHub). Every call is appended to
 <state>.calls. Unknown flags and unknown JSON fields fail like in the real gh, so tests catch typos.
 """
 
 import json
 import os
+import re
 import sys
+import time
+import uuid
 from urllib.parse import unquote
 
-ISSUE_FIELDS = ("number title state labels assignees milestone url updatedAt body stateReason author createdAt comments "
+ISSUE_FIELDS = ("number title state labels assignees milestone url updatedAt body stateReason author createdAt closedAt comments "
                 "parent subIssues blockedBy").split()
 # The fields of the real command that this fake can answer.
-PR_FIELDS = "number url baseRefName headRefName isCrossRepository title body state assignees".split()
-REPO_FIELDS = ("nameWithOwner", "url", "defaultBranchRef", "viewerPermission")
+PR_FIELDS = "number url baseRefName headRefName isCrossRepository title body state assignees headRefOid commits".split()
+REPO_FIELDS = ("nameWithOwner", "url", "defaultBranchRef", "viewerPermission", "isPrivate")
 TIMESTAMP = "2026-01-01T00:00:00Z"
+ATTACHMENT_TYPES = {".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image", ".webp": "image", ".svg": "image",
+                    ".mp4": "video", ".mov": "video", ".webm": "video"}
+ATTACHMENT_LIMITS = {"image": 10 * 1024 * 1024, "video": 100 * 1024 * 1024}
+MAX_ATTACHMENTS = 50
+PEOPLE_PER_PAGE = 2
 
 
 class GhError(Exception):
-    def __init__(self, message, code=1):
+    """`out`: what was printed before the failure. The changes made so far stay when there is any, or with `done`."""
+
+    def __init__(self, message, code=1, out="", done=False):
         Exception.__init__(self, message)
         self.code = code
+        self.out = out
+        self.done = done or bool(out)
 
 
 def parse(args, values=(), switches=()):
@@ -59,9 +74,10 @@ def select(data, fields, known):
 
 
 class FakeGh(object):
-    def __init__(self, state, env):
+    def __init__(self, state, env, cwd):
         self.state = state
         self.env = env
+        self.cwd = cwd
         token = env.get("GH_TOKEN")
         self.login = next((login for login, item in state["accounts"].items() if item["token"] == token), None)
         self.token = token
@@ -95,6 +111,72 @@ class FakeGh(object):
     def body_from(self, flags):
         return self.stdin if last(flags, "--body-file") == "-" else None
 
+    def now(self):
+        """Every event is a second later than the one before."""
+        self.state["clock"] = self.state.get("clock", 0) + 1
+        return "2026-01-02T%02d:%02d:%02dZ" % (self.state["clock"] // 3600, self.state["clock"] // 60 % 60,
+                                               self.state["clock"] % 60)
+
+    # --- attachments ---
+
+    def attached(self, body, flags):
+        """(body with the uploaded files, error of the upload that failed or None). Raises when nothing arrived."""
+        files = [self.attachment(value) for value in flags.get("--attach", [])]
+        if len(files) > MAX_ATTACHMENTS:
+            raise GhError("`--attach` accepts at most %d values per command" % MAX_ATTACHMENTS)
+        if len({os.path.realpath(path) for _, path, _ in files}) < len(files):
+            raise GhError("attached files must be unique")
+        failure, urls = None, {}
+        for argument, path, kind in files:
+            if len(urls) == self.state.get("uploads_that_work", MAX_ATTACHMENTS):
+                failure = "could not upload %s: size is too large" % argument  # gh stops at the first failure
+                break
+            urls[path] = "https://github.com/user-attachments/assets/%s" % uuid.uuid4()
+            with open(path, "rb") as handle:
+                self.state.setdefault("assets", {})[urls[path]] = {"name": os.path.basename(path), "kind": kind,
+                                                                   "head": handle.read(16).hex()}
+        if failure and not urls:
+            raise GhError(failure)
+        for argument, path, kind in files:
+            if path in urls:
+                body = self.with_url(body, path, kind, urls[path])
+        return body, failure
+
+    def attachment(self, argument):
+        path = os.path.normpath(os.path.join(self.cwd, argument))
+        assert "#" not in argument, argument  # gh would look for alternative text there
+        if not os.path.isfile(path):
+            raise GhError("%s: no such file or directory" % argument)
+        kind = ATTACHMENT_TYPES.get(os.path.splitext(path)[1].lower())
+        if not kind:
+            raise GhError("%s is not a supported file type" % argument)
+        if os.path.getsize(path) > ATTACHMENT_LIMITS[kind]:
+            raise GhError("%s: %ss must be at most %d.0 MB" % (argument, kind, ATTACHMENT_LIMITS[kind] >> 20))
+        return argument, path, kind
+
+    def with_url(self, body, path, kind, url):
+        """References to the file in the body, relative to the working directory, get the address; without any it goes to the
+        end. What is in a code block is no reference."""
+        found = []
+
+        def replace(match):
+            if os.path.normpath(os.path.join(self.cwd, match.group(2))) != path:
+                return match.group()
+            found.append(match)
+            if kind == "image":
+                return "![%s](%s)" % (match.group(1), url)
+            # A paragraph of its own. Right after a list marker there may be none, so that does not count.
+            before, after = match.string[:match.start()], match.string[match.end():]
+            alone = re.search(r"(^|\n[ \t]*\n)[ \t]*$", before) and re.match(r"[ \t]*(\n[ \t]*(\n|$)|$)", after)
+            return url if alone else "[%s](%s)" % (match.group(1), url)
+
+        parts = re.split(r"(^```.*?^```$)", body, flags=re.MULTILINE | re.DOTALL)
+        parts[::2] = [re.sub(r"!\[((?:\\.|[^\]\\])*)\]\(([^()\s]+)\)", replace, part) for part in parts[::2]]
+        if found:
+            return "".join(parts)
+        name = os.path.splitext(os.path.basename(path))[0]
+        return "%s\n\n%s" % (body.rstrip(), url if kind == "video" else "![%s](%s)" % (name, url))
+
     # --- commands ---
 
     def version(self, _args):
@@ -124,12 +206,13 @@ class FakeGh(object):
         self.require_login()
         return self.login + "\n"
 
-    def api_repos(self, path):
-        """`gh api repos/OWNER/REPO/...`: a branch, its rulesets and classic protection, author association of an issue."""
+    def api_repos(self, args):
+        """`gh api repos/OWNER/REPO/...`: a branch, its rulesets and classic protection, an issue, a comment."""
+        (path,), flags = parse(args, ("--jq", "--method", "--input"))
         _, owner, name, rest = path.split("/", 3)
         repo = self.repo("%s/%s" % (owner, name))
-        if rest.startswith("issues/"):  # with --jq .author_association
-            return repo["issues"][rest[len("issues/"):]]["association"] + "\n"
+        if rest.startswith("issues/"):
+            return self.api_text(repo, rest[len("issues/"):], flags)
         if rest.startswith("rules/branches/"):
             branch = unquote(rest[len("rules/branches/"):].partition("?")[0])
             return repo.get("rules", {}).get(branch, [])
@@ -146,12 +229,37 @@ class FakeGh(object):
             raise GhError("gh: Branch not protected (HTTP 404)")
         return protection
 
+    def api_text(self, repo, name, flags):
+        """An issue or one of its comments; PATCH replaces the body."""
+        if name.startswith("comments/"):
+            entry = next(item for issue in repo["issues"].values() for item in issue["comments"]
+                         if item["url"].endswith("#issuecomment-" + name[len("comments/"):]))
+        else:
+            entry = repo["issues"][name]
+        if last(flags, "--jq"):
+            assert last(flags, "--jq") == ".author_association"
+            return entry["association"] + "\n"
+        if last(flags, "--method") == "PATCH":
+            entry["body"] = json.loads(self.stdin)["body"]
+        return {"body": entry["body"]}
+
+    def api_graphql(self, args):
+        """The people of a repository, page by page."""
+        _, flags = parse(args, ("-f",), ("--paginate", "--slurp"))
+        values = dict(value.split("=", 1) for value in flags["-f"])
+        people = self.repo("%s/%s" % (values["owner"], values["name"])).get("people", [])
+        assert "assignableUsers" in values["query"] and "$endCursor" in values["query"] and "hasNextPage" in values["query"]
+        pages = [people[start:start + PEOPLE_PER_PAGE] for start in range(0, len(people), PEOPLE_PER_PAGE)] or [[]]
+        return [{"data": {"repository": {"assignableUsers": {"nodes": page}}}}
+                for page in (pages if "--paginate" in flags else pages[:1])]
+
     def repo_view(self, args):
         (name,), flags = parse(args, ("--json",))
         repo = self.repo(name)
         branch = repo["default_branch"]
         return select({"nameWithOwner": name, "url": "https://github.com/" + name,
-                       "defaultBranchRef": {"name": branch or ""}, "viewerPermission": repo["permissions"][self.login]},
+                       "defaultBranchRef": {"name": branch or ""}, "viewerPermission": repo["permissions"][self.login],
+                       "isPrivate": repo.get("private", True)},
                       last(flags, "--json"), REPO_FIELDS)
 
     def label_list(self, args):
@@ -164,7 +272,8 @@ class FakeGh(object):
         self.repo()["labels"].append(name)
 
     def issue_list(self, args):
-        _, flags = parse(args, ("--state", "--limit", "--json", "--label", "--assignee", "--milestone", "--search"))
+        _, flags = parse(args, ("--state", "--limit", "--json", "--label", "--assignee", "--milestone", "--search",
+                                "--author"))
         found = []
         for issue in self.repo()["issues"].values():
             labels = [label["name"] for label in issue["labels"]]
@@ -174,6 +283,8 @@ class FakeGh(object):
             if any(label not in labels for label in flags.get("--label", [])):
                 continue
             if "--assignee" in flags and last(flags, "--assignee") not in [p["login"] for p in issue["assignees"]]:
+                continue
+            if last(flags, "--author", issue["author"]["login"]) != issue["author"]["login"]:
                 continue
             if "--milestone" in flags and last(flags, "--milestone") != (issue["milestone"] or {}).get("title"):
                 continue
@@ -187,17 +298,19 @@ class FakeGh(object):
         return select(self.issue(number), last(flags, "--json"), ISSUE_FIELDS)
 
     def issue_create(self, args):
-        _, flags = parse(args, ("--title", "--body-file", "--label", "--milestone"))
+        _, flags = parse(args, ("--title", "--body-file", "--label", "--milestone", "--assignee", "--attach"))
         repo = self.repo()
         for label in names(flags, "--label"):
             self.check_label(label)
         if "--milestone" in flags and last(flags, "--milestone") not in repo["milestones"]:
             raise GhError("could not add to milestone '%s': '%s' not found" % ((last(flags, "--milestone"),) * 2))
+        body, failure = self.attached(self.body_from(flags), flags)
         number = max([0] + [int(key) for key in repo["issues"]]) + 1
         repo["issues"][str(number)] = new_issue(
-            number, title=last(flags, "--title"), body=self.body_from(flags), labels=names(flags, "--label"),
-            milestone=last(flags, "--milestone"), author=self.login)
-        return repo["issues"][str(number)]["url"] + "\n"
+            number, title=last(flags, "--title"), body=body, labels=names(flags, "--label"),
+            milestone=last(flags, "--milestone"), author=self.login, assignees=names(flags, "--assignee"))
+        repo["issues"][str(number)]["createdAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        return printed(repo["issues"][str(number)]["url"] + "\n", failure)
 
     def issue_edit(self, args):
         (number,), flags = parse(args, (
@@ -230,28 +343,34 @@ class FakeGh(object):
         return issue["url"] + "\n"
 
     def issue_comment(self, args):
-        (number,), flags = parse(args, ("--body-file",))
+        (number,), flags = parse(args, ("--body-file", "--attach"))
         issue = self.issue(number)
+        body, failure = self.attached(self.body_from(flags), flags)
         url = "%s#issuecomment-%d" % (issue["url"], len(issue["comments"]) + 1)
         issue["comments"].append({"author": {"login": self.login}, "authorAssociation": "MEMBER",
-                                  "createdAt": TIMESTAMP, "body": self.body_from(flags), "url": url})
-        return url + "\n"
+                                  "createdAt": self.now(), "body": body, "url": url})
+        return printed(url + "\n", failure)
 
     def issue_close(self, args):
         (number,), flags = parse(args, ("--reason",))
         reason = last(flags, "--reason")
         if reason not in ("completed", "not planned", "duplicate"):
             raise GhError("invalid argument %r for reason" % reason)
-        self.issue(number).update(state="CLOSED", stateReason=reason.upper().replace(" ", "_"))
+        self.issue(number).update(state="CLOSED", stateReason=reason.upper().replace(" ", "_"), closedAt=self.now())
+
+    def issue_reopen(self, args):
+        (number,), _ = parse(args)
+        if self.issue(number)["state"] == "CLOSED":
+            self.issue(number).update(state="OPEN", stateReason="REOPENED", closedAt=None)
 
     def pulls(self):
         return self.repo().setdefault("pulls", [])
 
     def pr_list(self, args):
-        _, flags = parse(args, ("--head", "--state", "--json"))
-        assert last(flags, "--state") == "open"
+        _, flags = parse(args, ("--head", "--base", "--state", "--limit", "--json"))
         return [select(pull, last(flags, "--json"), PR_FIELDS) for pull in self.pulls()
-                if pull["state"] == "OPEN" and pull["headRefName"] == last(flags, "--head")]
+                if pull["state"] == last(flags, "--state").upper() and pull["headRefName"] == last(flags, "--head")
+                and last(flags, "--base", pull["baseRefName"]) == pull["baseRefName"]]
 
     def pr_create(self, args):
         _, flags = parse(args, ("--base", "--head", "--title", "--body-file"))
@@ -274,6 +393,12 @@ class FakeGh(object):
         return pull["url"] + "\n"
 
 
+def printed(output, failure):
+    if failure:
+        raise GhError(failure, out=output)
+    return output
+
+
 def edit_names(items, key, added, removed):
     present = [item[key] for item in items]
     items.extend({key: name} for name in added if name not in present)
@@ -285,8 +410,9 @@ def related(issue):
 
 
 def new_issue(number, title="Issue", body="", labels=(), assignees=(), state="OPEN", milestone=None, author="alice",
-              url=None, association="MEMBER"):
-    return {"number": number, "title": title, "body": body, "state": state, "stateReason": "",
+              url=None, association="MEMBER", reason=""):
+    return {"number": number, "title": title, "body": body, "state": state, "stateReason": reason,
+            "closedAt": TIMESTAMP if state == "CLOSED" else None,
             "labels": [{"name": name} for name in labels], "assignees": [{"login": login} for login in assignees],
             "milestone": {"title": milestone} if milestone else None, "author": {"login": author},
             "association": association, "url": url or "https://github.com/acme/demo/issues/%d" % number, "createdAt": TIMESTAMP,
@@ -297,48 +423,60 @@ def new_issue(number, title="Issue", body="", labels=(), assignees=(), state="OP
 def new_pull(number, base, head, title="PR", body="", state="OPEN", cross=False):
     return {"number": number, "url": "https://github.com/acme/demo/pull/%d" % number, "baseRefName": base,
             "headRefName": head, "isCrossRepository": cross, "title": title, "body": body, "state": state,
-            "assignees": []}
+            "assignees": [], "headRefOid": None, "commits": []}
 
 
 def run(gh, args):
     for failure in gh.state["failures"]:
         if " ".join(args).startswith(failure["command"]) and all(part in args for part in failure["with"]):
-            raise GhError(failure["stderr"], failure["code"])
+            if failure.get("done"):
+                try:
+                    call(gh, args)
+                except GhError as exc:
+                    if not exc.done:
+                        raise
+            raise GhError(failure["stderr"], failure["code"], done=failure.get("done"))
+    return call(gh, args)
+
+
+def call(gh, args):
     if args == ["--version"]:
         return gh.version(args)
     if args[0] == "api" and args[1].startswith("repos/"):
-        return gh.api_repos(args[1])
+        return gh.api_repos(args[1:])
     handler = getattr(gh, "_".join(args[:2]).replace("-", "_"), None)
     if not handler:
         raise GhError("unknown command \"%s\" for \"gh\"" % " ".join(args[:2]))
     return handler(args[2:])
 
 
-def answer(args, env, stdin):
+def answer(args, env, stdin, cwd):
     """(exit code, stdout, stderr) of one call; `stdin`, stdout and stderr are bytes."""
     path = env["ORC_FAKE_GH_STATE"]
     with open(path, encoding="utf-8") as handle:
         state = json.load(handle)
-    gh = FakeGh(state, env)
+    gh = FakeGh(state, env, cwd)
     gh.stdin = stdin.decode("utf-8") if "-" in args or "git-credential" in args else None
     with open(path + ".calls", "a", encoding="utf-8") as handle:
         handle.write(json.dumps({"args": args, "login": gh.login, "stdin": gh.stdin}) + "\n")
-    before = json.dumps(state)
+    before, code, error = json.dumps(state), 0, b""
     try:
         output = run(gh, args)
     except GhError as exc:
-        return exc.code, b"", (str(exc) + "\n").encode("utf-8")
+        output, code, error = exc.out, exc.code, (str(exc) + "\n").encode("utf-8")
+        if not exc.done:
+            return code, b"", error
     if json.dumps(state) != before:
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(state, handle, ensure_ascii=False)
     if output is None:
         return 0, b"", b""
-    return 0, (output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)).encode("utf-8"), b""
+    return code, (output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)).encode("utf-8"), error
 
 
 def main(args):
     needs_input = "-" in args or "git-credential" in args
-    code, out, err = answer(args, os.environ, sys.stdin.buffer.read() if needs_input else b"")
+    code, out, err = answer(args, os.environ, sys.stdin.buffer.read() if needs_input else b"", os.getcwd())
     sys.stdout.buffer.write(out)
     sys.stderr.buffer.write(err)
     return code

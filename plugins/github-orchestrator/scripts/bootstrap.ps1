@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Prepares git 2.38+, Python 3.8+ and the GitHub CLI 2.94+ for the github-orchestrator plugin on Windows.
+  Prepares git 2.38+, Python 3.8+ and the GitHub CLI 2.99+ for the github-orchestrator plugin on Windows.
 
 .DESCRIPTION
   Prints exactly ONE line of JSON on stdout and exits 0 when everything is ready, 1 otherwise.
@@ -23,9 +23,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $MIN_PYTHON = [version]'3.8'
-# Oldest versions that work: `git merge-tree --write-tree` needs git 2.38; `gh issue create --parent / --blocked-by`
-# needs gh 2.94.
-$MIN_VERSIONS = @{ git = [version]'2.38'; gh = [version]'2.94' }
+# Oldest versions that work: `git merge-tree --write-tree` needs git 2.38; `gh issue create --attach`
+# needs gh 2.99.
+$MIN_VERSIONS = @{ git = [version]'2.38'; gh = [version]'2.99' }
 $PROBE_TIMEOUT_MS = 20000
 # One budget for every winget call together, well below the agent's 10-minute command timeout.
 $INSTALL_BUDGET_MS = 500000

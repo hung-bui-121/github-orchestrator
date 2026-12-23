@@ -282,10 +282,10 @@ def set_branch_meta(root, branch, **values):
             git(["config", "--local", name, str(value)], root)
 
 
-def branch_of_issue(root, issue):
-    """Local branch recorded for an issue, or None."""
+def branches_of_issue(root, issue):
+    """Local branches recorded for an issue. A reopened issue may have one of every round."""
     found = [branch for branch, key, value in _branch_config(root) if key == "issue" and value == str(issue)]
-    return next((branch for branch in found if branch_exists(root, branch)), None)
+    return [branch for branch in found if branch_exists(root, branch)]
 
 
 # --- working tree on a newer base (the modules need this one) ---------------------------------------------------------

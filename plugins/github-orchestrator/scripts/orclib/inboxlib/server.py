@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -15,12 +16,14 @@ import socketserver
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .. import VERSION
+from .. import VERSION, media
 from ..core import OrcError, read_json, write_json
 from .hub import Hub
 from .store import Store
+from .uploads import CHUNK_BYTES, ClientGone
 
 APP = "github-orchestrator-inbox"
 INFO_NAME = "server.json"
@@ -29,6 +32,12 @@ TOKEN_HEADER = "X-Orc-Token"
 PAGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "inbox", "index.html")
 
 MAX_BODY = 1024 * 1024
+# What is read and thrown away so that a refusal reaches the sender: more only for uploads with a valid token.
+MAX_DISCARD = 4 * MAX_BODY
+MAX_UPLOAD_DISCARD = max(media.MAX_BYTES.values())
+# A .mov is served as mp4: the same container, and browsers that play it often do not know its own type.
+CONTENT_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+                 ".svg": "image/svg+xml", ".mp4": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm"}
 SOCKET_TIMEOUT = 30
 LOCK_WAIT_SECONDS = 5       # a server that is stopping keeps the lock until its process ends
 
@@ -40,9 +49,9 @@ HANDOVER_NAME = "handover.json"
 HANDOVER_SECONDS = 60
 BIND_ATTEMPTS = 10
 
-STATUS = {"forbidden": 403, "not_found": 404, "question_not_found": 404,
-          "already_answered": 409, "no_longer_needed": 409,
-          "body_too_large": 413, "store_failed": 500, "inbox_stopped": 503}
+STATUS = {"forbidden": 403, "not_found": 404, "question_not_found": 404, "file_not_found": 404, "file_not_readable": 404,
+          "already_answered": 409, "no_longer_needed": 409, "too_many_files": 409,
+          "body_too_large": 413, "attachment_too_large": 413, "store_failed": 500, "inbox_stopped": 503}
 
 
 # --- HTTP ------------------------------------------------------------------------------------------------------------
@@ -57,8 +66,9 @@ def load_page(path=PAGE_PATH):
         return " ".join("'sha256-%s'" % base64.b64encode(hashlib.sha256(b.encode("utf-8")).digest()).decode()
                         for b in blocks)
 
-    policy = ("default-src 'none'; script-src %s; style-src %s; img-src data:; connect-src 'self'; base-uri 'none'; "
-              "form-action 'none'; frame-ancestors 'none'" % (hashes("script"), hashes("style")))
+    policy = ("default-src 'none'; script-src %s; style-src %s; img-src data: blob:; media-src blob:; "
+              "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+              % (hashes("script"), hashes("style")))
     return html.encode("utf-8"), policy
 
 
@@ -69,6 +79,16 @@ def _bad(message):
 def _int(body, name):
     value = body.get(name)
     if isinstance(value, bool) or not isinstance(value, int):
+        raise _bad("Thiếu số `%s`." % name)
+    return value
+
+
+def _number(query, name):
+    try:
+        value = float(query.get(name, ""))
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or value < 0:
         raise _bad("Thiếu số `%s`." % name)
     return value
 
@@ -101,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
         self._serve({
             "/api/register": lambda b: hub.register(_str(b, "session"), b.get("open_page") is True, _pid(b)),
             "/api/page-failed": lambda b: hub.page_failed(),
-            "/api/ask": lambda b: hub.ask(_str(b, "session"), b.get("questions"), _pid(b)),
+            "/api/ask": lambda b: hub.ask(_str(b, "session"), b.get("questions"), _pid(b), _str(b, "folder")),
             "/api/wait": lambda b: hub.wait(_str(b, "session"), _str(b, "waiter"), b.get("first") is True, pid=_pid(b)),
             "/api/delivered": lambda b: hub.delivered(b.get("ids") if isinstance(b.get("ids"), list) else []),
             "/api/resolve": lambda b: hub.resolve(_int(b, "id"), _str(b, "answer")),
@@ -111,15 +131,22 @@ class Handler(BaseHTTPRequestHandler):
             "/api/clear": lambda b: hub.clear(_str(b, "session")),
             "/api/session-end": lambda b: hub.session_end(_str(b, "session"), _pid(b)),
             "/api/stop": lambda b: hub.stop(b.get("replacing") is True),
-            "/api/answer": lambda b: hub.answer(_int(b, "id"), b.get("choices"), _str(b, "text")),
+            "/api/answer": lambda b: hub.answer(_int(b, "id"), b.get("choices"), _str(b, "text"), b.get("fields"),
+                                               b.get("files")),
+            "/api/upload/remove": lambda b: hub.remove_upload(_str(b, "file")),
             "/api/dismiss": lambda b: hub.dismiss(_int(b, "id")),
         })
 
     def _serve(self, routes):
+        path, _, query = self.path.partition("?")
+        self.unread, self.discard_limit = 0, MAX_DISCARD
         try:
             with self.server.hub.serving():
                 try:
-                    raw = self._read_body() if self.command == "POST" else None
+                    if self.command == "POST":
+                        self.unread = self._content_length()
+                    uploading = self.command == "POST" and path == "/api/upload"
+                    raw = self._read_body() if self.command == "POST" and not uploading else None
                     self._check_source()
                     if self.command == "GET" and self.path == "/":
                         return self._page()
@@ -128,13 +155,19 @@ class Handler(BaseHTTPRequestHandler):
                     self._check_token()
                     if self.command == "GET" and self.path == "/api/stream":
                         return self._stream()
+                    if uploading:
+                        self.discard_limit = MAX_UPLOAD_DISCARD
+                        return self._json(200, self._upload(self._parse_query(query)))
+                    if self.command == "GET" and path == "/api/file":
+                        return self._file(self._parse_query(query))
                     if self.path not in routes:
                         raise OrcError("not_found", "Không có địa chỉ này.")
                     self._json(200, routes[self.path](self._parse(raw) if raw is not None else {}) or {})
                 except OrcError as error:
+                    self._discard()
                     self._json(STATUS.get(error.code, 400),
                                dict(error.details, error=error.code, message=error.message))
-        except OSError:
+        except (OSError, ClientGone):
             pass  # the other side went away
 
     def _check_source(self):
@@ -154,23 +187,61 @@ class Handler(BaseHTTPRequestHandler):
             raise OrcError("forbidden", "Đường dẫn này đã cũ hoặc đã được dùng.")
         return {"token": self.server.token}
 
-    def _read_body(self):
-        """Always read before replying: closing with unread data would reset the connection and lose the reply."""
-        try:
-            length = int(self.headers.get("Content-Length", ""))
-        except ValueError:
-            length = -1
-        if length < 0:
+    def _upload(self, query):
+        """The body is the file itself. Reading stops at the announced length, which `media` has checked by then."""
+        hub, length = self.server.hub, self.unread
+        if "sheet_of" in query:
+            return hub.upload_sheet(query["sheet_of"], _number(query, "seconds"), length, self._read)
+        return hub.upload(int(_number(query, "question")), query.get("name", ""), length, self._read)
+
+    def _file(self, query):
+        """An image or a video by id. It cannot be opened as a page: that request has no token, and the policy forbids
+        everything in case it had."""
+        found = media.inspect(self.server.hub.file_path(query.get("id", "")))  # again: it may have changed on disk
+        with open(found.path, "rb") as handle:
+            self._headers(200, CONTENT_TYPES[found.extension], found.size)
+            self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+            self.send_header("Content-Disposition", "attachment")
+            self.end_headers()
+            left = found.size
+            while left > 0:
+                chunk = handle.read(min(left, CHUNK_BYTES))
+                if not chunk:
+                    break  # it became shorter; the browser notices the missing bytes
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
+    def _content_length(self):
+        value = self.headers.get("Content-Length", "")
+        if not (value.isascii() and value.isdigit() and len(value) < 16):
             raise _bad("Thiếu Content-Length.")
-        if length <= MAX_BODY:
-            return self.rfile.read(length)
-        left = min(length, 4 * MAX_BODY)
-        while left > 0:
-            chunk = self.rfile.read(min(left, 65536))
-            if not chunk:
-                break
-            left -= len(chunk)
-        raise OrcError("body_too_large", "Nội dung gửi lên quá dài.")
+        return int(value)
+
+    def _read(self, size):
+        """Exactly `size` bytes of the body."""
+        data = self.rfile.read(size)
+        if len(data) < size:
+            raise ClientGone()
+        self.unread -= size
+        return data
+
+    def _discard(self):
+        """Read the rest before a refusal: closing with unread data would reset the connection and lose the reply."""
+        self.unread = min(self.unread, self.discard_limit)
+        while self.unread > 0:
+            self._read(min(self.unread, CHUNK_BYTES))
+
+    def _read_body(self):
+        if self.unread > MAX_BODY:
+            raise OrcError("body_too_large", "Nội dung gửi lên quá dài.")
+        return self._read(self.unread)
+
+    @staticmethod
+    def _parse_query(query):
+        try:
+            return dict(urllib.parse.parse_qsl(query, keep_blank_values=True, max_num_fields=10))
+        except ValueError:
+            raise _bad("Địa chỉ không đúng định dạng.")
 
     @staticmethod
     def _parse(raw):

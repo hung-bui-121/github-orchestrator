@@ -23,8 +23,10 @@ description: >-
      very small team that has test commands.
    - The test commands (`checks`). Explain that with `direct` they are the main protection.
    - The base branch, only when it is not the default branch.
+   - Whether a tester checks fixed bugs again (`--verify bug`): a bug then closes as usual and waits with `status:needs-verify`. Recommend it only when
+     the team has a tester.
    - Whether to add a file for the project's own code review rules.
-3. `project setup --mode=... [--base=...] [--check-file=<one command per line> | --no-checks] [--review-rules]`. It writes files in the working folder and
+3. `project setup --mode=... [--base=...] [--check-file=<one command per line> | --no-checks] [--verify bug | --no-verify] [--review-rules]`. It writes files in the working folder and
    creates missing labels; it commits nothing and overwrites no template or rules file.
    `not_on_base_branch`: the folder is on a branch with other work (`files`). Finish that first; settings must not mix into it.
 4. **Rules**, only when the user describes some: write exactly those into `.github/review-rules.md`, in the format the file

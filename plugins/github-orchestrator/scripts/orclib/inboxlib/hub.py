@@ -9,7 +9,9 @@ import time
 
 from ..core import OrcError
 from .sessions import WAIT_LEASE_SECONDS, Sessions, ownership
-from .store import OPEN, validate_questions
+from .store import OPEN
+from .uploads import received
+from .validation import validate_questions
 
 HEARTBEAT_SECONDS = 15
 LONG_POLL_SECONDS = 25
@@ -21,14 +23,27 @@ TICKET_SECONDS = 10 * 60
 MAX_PAGES = 4               # browsers allow six connections per server; streams must leave room for sending answers
 HISTORY_SHOWN = 50
 DRAIN_SECONDS = 2
+CLEAN_SECONDS = 60 * 60
 
-HISTORY_FIELDS = ("id", "text", "issue", "asked_by", "status", "answer", "closed_at", "delivered")
-OPEN_FIELDS = ("id", "text", "context", "issue", "asked_by", "options", "multi", "allow_text", "created_at")
-ANSWER_FIELDS = ("id", "text", "context", "issue", "asked_by", "options", "multi", "answer")
+# The parts a question may do without (fields, files, show, submit) are left out when it does.
+HISTORY_FIELDS = ("id", "text", "issue", "asked_by", "status", "answer", "closed_at", "delivered", "fields")
+OPEN_FIELDS = ("id", "text", "context", "issue", "asked_by", "options", "multi", "allow_text", "created_at",
+               "fields", "files", "submit")
+ANSWER_FIELDS = ("id", "text", "context", "issue", "asked_by", "options", "multi", "answer", "fields", "show")
+INTERNAL_FIELDS = ("session", "delivered_at")
 
 
 def _pick(source, fields):
-    return {field: source[field] for field in fields}
+    return {field: source[field] for field in fields if field in source}
+
+
+def _open_for_page(question):
+    """The page asks for files by id and never learns a path."""
+    result = _pick(question, OPEN_FIELDS)
+    if "show" in question:
+        result["show"] = [dict(_pick(item, ("alt", "kind", "size")), file="show-%d-%d" % (question["id"], position))
+                          for position, item in enumerate(question["show"])]
+    return result
 
 
 def _hung_up(connection):
@@ -42,7 +57,7 @@ def _hung_up(connection):
 
 def describe(questions, session, sessions, started_at):
     """What `list` shows: everything stored, with ownership instead of session ids."""
-    return [dict({key: value for key, value in q.items() if key != "session"},
+    return [dict({key: value for key, value in q.items() if key not in INTERNAL_FIELDS},
                  **ownership(q, session, sessions, started_at)) for q in questions]
 
 
@@ -74,6 +89,7 @@ class Hub:
         self.waiters = {}       # session -> (id of its newest `wait`, when that started)
         self.attention = []
         self.next_attention = 1
+        self.clean_at = None  # when to look for files nobody needs any more: at once, then every hour
 
     # --- commands ---
 
@@ -97,8 +113,8 @@ class Hub:
         with self.changed:
             self.page_opened_at = None
 
-    def ask(self, session, raw, pid=None):
-        questions = validate_questions(raw)
+    def ask(self, session, raw, pid=None, folder=""):
+        questions = validate_questions(raw, folder)
         with self.changed:
             self._contact(session, pid)
             ids = self.store.ask(questions, session)
@@ -200,11 +216,40 @@ class Hub:
 
     # --- page ---
 
-    def answer(self, question_id, choices, text):
+    def answer(self, question_id, choices, text, fields=None, files=None):
         with self.changed:
             self._contact()
-            self.store.answer(question_id, choices, text)
+            self.store.answer(question_id, choices, text, fields, files)
             self._publish()
+
+    def upload(self, question_id, name, length, read):
+        """A file for a question. Data arrives outside of the lock: a big video must not hold up everything else."""
+        with self.changed:
+            self._contact()
+            self.store.expect_upload(question_id)
+        with received(self.store.files_dir, name, length, read) as stored, self.changed:
+            self._contact()  # also refuses what ends after the store was handed over
+            self.store.add_upload(question_id, name, stored)
+        return {"file": stored.id, "kind": stored.kind, "size": stored.size}
+
+    def upload_sheet(self, video_id, seconds, length, read):
+        """The image with the frames of an uploaded video, and how long the video is."""
+        with self.changed:
+            self._contact()
+            self.store.expect_sheet(video_id)
+        with received(self.store.files_dir, "frames", length, read, sheet=True) as stored, self.changed:
+            self._contact()
+            self.store.add_sheet(video_id, seconds, stored)
+        return {"file": stored.id, "kind": stored.kind, "size": stored.size}
+
+    def remove_upload(self, file_id):
+        with self.changed:
+            self._contact()
+            self.store.remove_upload(file_id)
+
+    def file_path(self, file_id):
+        with self.changed:
+            return self.store.file_path(file_id)
 
     def dismiss(self, attention_id):
         with self.changed:
@@ -248,7 +293,7 @@ class Hub:
         closed = sorted((q for q in self.store.questions if q["status"] != OPEN),
                         key=lambda q: q["closed_at"], reverse=True)
         return {"type": "state", "project": self.project, "build": self.build,
-                "questions": [_pick(q, OPEN_FIELDS) for q in self.store.open()],
+                "questions": [_open_for_page(q) for q in self.store.open()],
                 "history": [_pick(q, HISTORY_FIELDS) for q in closed[:HISTORY_SHOWN]],
                 "attention": [_pick(item, ("id", "folder")) for item in self.attention]}
 
@@ -261,6 +306,10 @@ class Hub:
             if self._drop_attention(lambda item: item["expires"] <= now):
                 self._publish()
             self._reap()
+            if self.clean_at is None or now >= self.clean_at:
+                with contextlib.suppress(OrcError):  # could not be saved: tried again in an hour
+                    self.store.clean_files(arriving=self.clean_at is not None)
+                self.clean_at = now + CLEAN_SECONDS
             # A Claude that is still running may be waiting for the user for days.
             idle_left = TICK_SECONDS if self.sessions.has_process() else self.last_contact + self.idle_seconds - now
             if idle_left <= 0 or (self.abandoned and not self.sessions.table):

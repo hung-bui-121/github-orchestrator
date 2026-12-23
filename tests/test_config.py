@@ -9,7 +9,7 @@ from orclib.core import OrcError
 class ValidateTest(unittest.TestCase):
     def test_complete_file_is_accepted(self):
         data = {"version": 1, "base_branch": "main", "delivery": {"mode": "direct", "auto_merge": True},
-                "issue": {"optional_for": ["chore"]}, "checks": ["npm test"], "checks_timeout_seconds": 60,
+                "issue": {"optional_for": ["chore"], "verify": ["bug"]}, "checks": ["npm test"], "checks_timeout_seconds": 60,
                 "workers": {"max_parallel": 2, "default_agent": "worker", "by_label": {"area:ui": "frontend"}}}
         self.assertEqual(config.validate(data), [])
 
@@ -22,6 +22,7 @@ class ValidateTest(unittest.TestCase):
         for data, key in (({"version": 2}, "version"), ({"version": True}, "version"), ({"base_branch": ""}, "base_branch"),
                           ({"delivery": {"mode": "merge"}}, "delivery.mode"), ({"delivery": "pr"}, "delivery"),
                           ({"issue": {"optional_for": ["other"]}}, "issue.optional_for"), ({"checks": "npm test"}, "checks"),
+                          ({"issue": {"verify": "bug"}}, "issue.verify"), ({"issue": {"verify": ["lỗi"]}}, "issue.verify"),
                           ({"checks": [1]}, "checks"), ({"checks_timeout_seconds": True}, "checks_timeout_seconds"),
                           ({"workers": {"by_label": {"a": 1}}}, "workers.by_label")):
             with self.assertRaises(OrcError) as caught:
@@ -38,7 +39,7 @@ class LoadTest(helpers.RepoTestCase):
         settings, warnings = config.load(self.repo)
         self.assertEqual([item["code"] for item in warnings], ["not_configured"])
         self.assertEqual((settings["base_branch"], settings["delivery"]["mode"], settings["checks"],
-                          settings["issue"]["optional_for"]), ("main", "pr", [], ["chore", "docs"]))
+                          settings["issue"]), ("main", "pr", [], {"optional_for": ["chore", "docs"], "verify": []}))
 
     def test_newest_file_on_github_counts_not_the_working_folder(self):
         self.push_upstream({config.CONFIG_PATH: json.dumps({"delivery": {"mode": "direct"}, "checks": ["make"]})})

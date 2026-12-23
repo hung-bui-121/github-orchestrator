@@ -91,7 +91,8 @@ def ask(args):
     if not isinstance(data, dict):
         raise OrcError("question_file_invalid", "File câu hỏi phải là một object có `questions`.", path=args.file)
     inbox = client.require(state_dir())
-    result = inbox.call("ask", {"session": args.session, "pid": _pid(), "questions": data.get("questions")})
+    result = inbox.call("ask", {"session": args.session, "pid": _pid(), "questions": data.get("questions"),
+                                "folder": os.getcwd()})  # for relative paths; the server runs somewhere else
     warnings = _show(inbox, result["page_ticket"])
     return {"ids": result["ids"], "open": result["open"],
             "opened_page": bool(result["page_ticket"]) and not warnings, "warnings": warnings}

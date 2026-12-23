@@ -27,9 +27,15 @@ def _is_bool(value):
     return isinstance(value, bool)
 
 
+def _is_kind_list(value):
+    return isinstance(value, list) and all(item in list(KINDS) for item in value)
+
+
 def _is_text_map(value):
     return isinstance(value, dict) and all(_is_text(item) for item in value.values())
 
+
+_KIND_LIST = (_is_kind_list, "phải là danh sách gồm: " + ", ".join(KINDS))
 
 # key -> (check, what is expected) or a nested table
 _SHAPE = {
@@ -40,8 +46,8 @@ _SHAPE = {
         "auto_merge": (_is_bool, "phải là true hoặc false"),
     },
     "issue": {
-        "optional_for": (lambda value: isinstance(value, list) and all(item in list(KINDS) for item in value),
-                         "phải là danh sách gồm: " + ", ".join(KINDS)),
+        "optional_for": _KIND_LIST,
+        "verify": _KIND_LIST,
     },
     "checks": (lambda value: isinstance(value, list) and all(_is_text(item) for item in value),
                "phải là danh sách lệnh"),
@@ -94,11 +100,12 @@ def validate(data):
 
 def with_defaults(data, default_branch):
     """The settings every command uses, all keys present."""
-    delivery = data.get("delivery", {})
+    delivery, issue = data.get("delivery", {}), data.get("issue", {})
     return {
         "base_branch": data.get("base_branch", default_branch),
         "delivery": {"mode": delivery.get("mode", "pr"), "auto_merge": delivery.get("auto_merge", False)},
-        "issue": {"optional_for": data.get("issue", {}).get("optional_for", list(DEFAULT_OPTIONAL_KINDS))},
+        "issue": {"optional_for": issue.get("optional_for", list(DEFAULT_OPTIONAL_KINDS)),
+                  "verify": issue.get("verify", [])},
         "checks": data.get("checks", []),
         "checks_timeout_seconds": data.get("checks_timeout_seconds", DEFAULT_CHECKS_TIMEOUT_SECONDS),
         "workers": data.get("workers", {}),

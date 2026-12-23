@@ -42,6 +42,10 @@ def _register_project(commands):
     checks.add_argument("--check", nargs="+", action="extend", metavar="CMD", help="replaces the list of checks")
     checks.add_argument("--check-file", metavar="FILE", help="the same, one command per line")
     checks.add_argument("--no-checks", action="store_true", help="removes all checks")
+    verify = setup.add_mutually_exclusive_group()
+    verify.add_argument("--verify", nargs="+", action="extend", choices=list(text.KINDS), metavar="KIND",
+                        help="kinds of issues that a tester checks after they are finished, replaces the list")
+    verify.add_argument("--no-verify", action="store_true", help="finished issues wait for nobody")
     setup.add_argument("--review-rules", action="store_true", help="also create " + RULES_PATH)
     setup.set_defaults(func=project_setup)
 
@@ -242,6 +246,8 @@ def _new_config(root, args, checks):
         data.setdefault("delivery", {})["mode"] = args.mode
     if checks is not None:
         data["checks"] = checks
+    if args.verify or args.no_verify:
+        data.setdefault("issue", {})["verify"] = list(dict.fromkeys(args.verify or []))
     return data, current if current and json.dumps(data) == before else _render_json(data, current)
 
 

@@ -2,12 +2,16 @@
 name: issue
 description: >-
   Manage GitHub issues with the github-orchestrator plugin: create an issue (after looking for duplicates), read, list,
-  classify, edit, split into sub-issues, set what blocks what, comment, change status, close. Use when the user reports a
-  bug, describes a feature or task to record, or asks what there is to do. Vietnamese triggers - "tạo issue", "báo lỗi",
-  "ghi lại việc này", "xem danh sách issue", "còn việc gì", "chia nhỏ issue", "đóng issue", "issue này đang chờ issue kia".
+  classify, edit, assign, split into sub-issues, set what blocks what, comment, change status, close. Use when the user
+  describes a feature or task to record, or asks what there is to do. Vietnamese triggers - "tạo issue",
+  "ghi lại việc này", "xem danh sách issue", "còn việc gì", "chia nhỏ issue", "đóng issue", "issue này đang chờ issue kia". To report
+  or verify a bug use the bug skill.
 ---
 
 # Manage issues
+
+A bug: use the bug skill instead. Another issue with images or videos stays here; take the form's `files`, the look at every picture, the attachment
+list and the confirmation from `ROOT/skills/bug/SKILL.md`.
 
 `ROOT` = `${CLAUDE_PLUGIN_ROOT}`. Read `ROOT/references/common.md` and do its steps 1-3 first.
 
@@ -25,8 +29,8 @@ description: >-
 4. Confirm title, kind and body on the question page. Skip this only when the user already gave the exact text.
 5. Write the body to a file in `tmp_dir`, then `issue create --kind=... --title-file=... --body-file=... [--parent=N]
    [--blocked-by N ...] [--milestone="..."] [--ready]`. Use `--ready` only when somebody could start without asking anything.
-   `relations_failed`: the issue exists; set the relation with `issue edit`, never create it again. After any other failure,
-   check `issue search` before retrying.
+   `relations_failed`: the issue exists; set the relation with `issue edit`, never create it again. `creation_unclear` or any other failure:
+   look for the same title with `issue list` before retrying. `secret_found`, `possible_secrets`: see the table in the bug skill.
 
 ## Split
 
@@ -35,13 +39,13 @@ between them. After confirmation create them with `--parent=<N>` and `--blocked-
 
 ## Read and plan
 
-- `issue list [--status=ready] [--kind=...] [--mine] [--milestone="..."]`, `issue get N`. Summarise in a short table: number, title,
+- `issue list [--status=ready] [--kind=...] [--severity=...] [--mine] [--milestone="..."]`, `issue get N`. Summarise in a short table: number, title,
   kind, status, who, what it waits for. Mention `list_truncated`.
 - "What should I do next": ready issues, not assigned to others, not blocked. Suggest one and say why.
 
 ## Change
 
-`issue edit N`, `issue status N --to=ready|in-progress|in-review|blocked|none`, `issue comment N --body-file=...`,
+`issue edit N` (also `--severity`, `--add-assignee LOGIN`; names: `issue people`), `issue status N --to=ready|in-progress|in-review|blocked|none`, `issue comment N --body-file=...`,
 `issue close N --reason=completed|not-planned`. Confirm before closing an issue, changing someone else's assignment or replacing a
 body. Work that was submitted closes its issue by itself.
 

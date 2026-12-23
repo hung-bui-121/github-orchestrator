@@ -30,8 +30,8 @@ PIPE_CLOSE_MAX_SECONDS = 25
 RESULT_KEYS = ["ok", "os", "mode", "python_cmd", "python_version", "git_cmd", "git_version", "git_on_path", "gh_cmd",
                "gh_version", "gh_on_path", "missing", "installed", "manual_steps", "warnings", "log_path", "error",
                "message"]
-GH_OK = "gh version 2.94.0 (2026-06-10)\nhttps://github.com/cli/cli/releases/tag/v2.94.0"
-GH_OLD = "gh version 2.93.0 (2026-05-27)"
+GH_OK = "gh version 2.99.0 (2026-06-10)\nhttps://github.com/cli/cli/releases/tag/v2.99.0"
+GH_OLD = "gh version 2.98.0 (2026-05-27)"
 GIT_OK = "git version 2.38.0"
 GIT_OLD = "git version 2.37.9"
 
@@ -294,7 +294,7 @@ class PowerShellTests(ScenarioCase):
         self.check(outcome, None)
         result = outcome.json
         self.assertEqual((result["python_version"], result["git_version"], result["gh_version"]),
-                         ("3.8.0", "2.38.0", "2.94.0"))
+                         ("3.8.0", "2.38.0", "2.99.0"))
         self.assertTrue(os.path.isabs(result["gh_cmd"]))
         self.assertTrue(result["gh_on_path"] and result["git_on_path"])
 
@@ -307,7 +307,7 @@ class PowerShellTests(ScenarioCase):
     def test_detect_only_reports_old_versions_and_installs_nothing(self):
         outcome = self.outcome("too_old")
         self.check(outcome, "git_too_old", ["git", "gh"])
-        self.assertEqual((outcome.json["gh_version"], outcome.calls, outcome.json["manual_steps"]), ("2.93.0", "", []))
+        self.assertEqual((outcome.json["gh_version"], outcome.calls, outcome.json["manual_steps"]), ("2.98.0", "", []))
         self.assertIn("GitHub CLI (bản mới hơn)", outcome.json["message"])
 
     @classmethod
@@ -374,7 +374,7 @@ class PowerShellTests(ScenarioCase):
     def test_old_gh_is_upgraded_and_the_new_one_wins_over_path(self):
         outcome = self.outcome("upgrade")
         self.check(outcome, None, installed=["gh"])
-        self.assertEqual(outcome.json["gh_version"], "2.94.0")
+        self.assertEqual(outcome.json["gh_version"], "2.99.0")
         self.assertNotIn("winget install", outcome.calls)
 
     @classmethod
@@ -402,7 +402,7 @@ class PowerShellTests(ScenarioCase):
         self.assertEqual(outcome.codes("warnings"), ["uac_prompt_possible", "install_failed"])
         self.assertEqual(outcome.json["warnings"][1]["item"], "gh")
         self.assertEqual(outcome.step("install_gh_manual")["url"], "https://cli.github.com/")
-        self.assertIn("2.93.0", outcome.json["message"])
+        self.assertIn("2.98.0", outcome.json["message"])
 
     @classmethod
     def scenario_no_winget(cls):
@@ -609,14 +609,14 @@ class PosixShellTests(ScenarioCase):
         self.check(outcome, None)
         result = outcome.json
         self.assertEqual((result["python_version"], result["git_version"], result["gh_version"]),
-                         ("3.8.0", "2.38.0", "2.94.0"))
+                         ("3.8.0", "2.38.0", "2.99.0"))
         self.assertTrue(result["gh_cmd"].endswith("/local/gh"))
         self.assertEqual((result["git_on_path"], result["gh_on_path"]), (True, False))
 
     @classmethod
     def scenario_too_old(cls):
         pc = cls.machine("too_old")
-        pc.git(GIT_OLD), pc.python(), pc.gh(GH_OLD), pc.packages("apt-get", "apt-cache", {"gh": "2.96.0"})
+        pc.git(GIT_OLD), pc.python(), pc.gh(GH_OLD), pc.packages("apt-get", "apt-cache", {"gh": "2.100.0"})
         return pc.run("--detect-only")
 
     def test_detect_only_reports_old_versions_and_installs_nothing(self):
@@ -631,7 +631,7 @@ class PosixShellTests(ScenarioCase):
     def scenario_linux_install(cls):
         pc = cls.machine("linux_install")
         pc.git(), pc.python(), pc.gh(folder="stage/gh"), pc.user(1000, passwordless=True)
-        pc.packages("apt-get", "apt-cache", {"gh": "1:2.96.0-1"}, "  Candidate: %s")
+        pc.packages("apt-get", "apt-cache", {"gh": "1:2.100.0-1"}, "  Candidate: %s")
         return pc.run()
 
     def test_new_enough_distribution_package_is_installed(self):
@@ -690,7 +690,7 @@ class PosixShellTests(ScenarioCase):
     def scenario_linux_pacman(cls):
         pc = cls.machine("linux_pacman")
         pc.git(), pc.python(), pc.gh(folder="stage/github-cli"), pc.user(0, passwordless=False)
-        pc.packages("pacman", "pacman", {"github-cli": "2.96.0-1"})
+        pc.packages("pacman", "pacman", {"github-cli": "2.100.0-1"})
         return pc.run()
 
     def test_arch_package_name(self):
@@ -702,7 +702,7 @@ class PosixShellTests(ScenarioCase):
     def scenario_slow(cls):
         pc = cls.machine("slow")
         pc.git(), pc.python(), pc.user(0, passwordless=False)
-        pc.fake("pacman", 'case " $* " in *" -Si "*) echo "Version : 2.96.0"; exit 0 ;; esac\n'
+        pc.fake("pacman", 'case " $* " in *" -Si "*) echo "Version : 2.100.0"; exit 0 ;; esac\n'
                           'i=0; while [ $i -lt %d ] && [ ! -e "%s" ]; do sleep 1; i=$((i + 1)); done'
                 % (SLOW_INSTALLER_SECONDS, pc.stop))
         restart = "    START_SECONDS=$(now_seconds)\n"

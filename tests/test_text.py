@@ -44,6 +44,13 @@ class NamesTest(unittest.TestCase):
         self.assertEqual(text.kind_of(["area:ui", "Bug"]), "bug")
         self.assertIsNone(text.kind_of(["area:ui"]))
         self.assertEqual(text.status_of(["bug", "status:in-review"]), "in-review")
+        self.assertEqual(text.severity_of(["bug", "Severity:Major"]), "major")
+        self.assertIsNone(text.severity_of(["major"]))
+
+    def test_labels_fit_on_github(self):
+        for color, description in text.required_labels().values():
+            self.assertRegex(color, "^[0-9a-f]{6}$")
+            self.assertLessEqual(len(description), 100)
 
 
 class AttributionTest(unittest.TestCase):

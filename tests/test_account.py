@@ -177,8 +177,8 @@ class FindGhTest(unittest.TestCase):
         return caught.exception.details
 
     def test_newer_gh_in_an_install_folder_beats_an_old_one_on_path(self):
-        old, new = self.install(self.on_path, "2.93.9"), self.install(self.installed, "2.94.0")
-        self.assertEqual((ghtool.gh_command(), ghtool.gh_version()), ([new], "2.94.0"))
+        old, new = self.install(self.on_path, "2.98.9"), self.install(self.installed, "2.99.0")
+        self.assertEqual((ghtool.gh_command(), ghtool.gh_version()), ([new], "2.99.0"))
         self.assertEqual(self.started, [old, new])
 
     def test_first_new_enough_gh_wins(self):

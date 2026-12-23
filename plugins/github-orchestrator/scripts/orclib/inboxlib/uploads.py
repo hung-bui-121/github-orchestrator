@@ -1,0 +1,82 @@
+"""Files the user adds on the question page, on disk under names of our own. Which question they belong to: see store."""
+import collections
+import contextlib
+import os
+import secrets
+
+from .. import media
+from ..core import OrcError
+
+FOLDER = "files"
+CHUNK_BYTES = 256 * 1024
+MAX_SHEET_BYTES = 2 * 1024 * 1024
+SHEET_TYPES = (".png", ".jpg")
+MAX_NAME = 200
+UNFINISHED_SECONDS = 60 * 60  # a file without an owner may still be arriving; after this time it is not
+
+# file: its name inside the folder.
+Stored = collections.namedtuple("Stored", "id file kind size")
+
+
+class ClientGone(Exception):
+    """The other side hung up in the middle of its request."""
+
+
+def display_name(name):
+    """The user's file name, only ever shown and never used as a path."""
+    name = name.replace("\\", "/").rpartition("/")[2]
+    name = "".join(char for char in name if char.isprintable()).strip()
+    if len(name) > MAX_NAME:
+        stem, extension = os.path.splitext(name)
+        name = stem[:MAX_NAME - len(extension[:10]) - 1] + "…" + extension[:10]
+    return name or "file"
+
+
+@contextlib.contextmanager
+def received(folder, name, length, read, sheet=False):
+    """Stream an upload of `length` bytes to disk. The file stays only when the `with` block ends without an error.
+
+    `read(n)` returns exactly n bytes or raises ClientGone.
+    """
+    head = read(min(length, media.HEAD_BYTES))
+    kind, extension = media.check(display_name(name), head, length)
+    if sheet and extension not in SHEET_TYPES:
+        raise OrcError("file_type_not_supported", "Ảnh tổng hợp của video phải là png hoặc jpg.")
+    if sheet and length > MAX_SHEET_BYTES:
+        raise OrcError("attachment_too_large", "Ảnh tổng hợp của video nặng quá 2 MB.", size=length, limit=MAX_SHEET_BYTES)
+    file_id = secrets.token_hex(16)
+    path = os.path.join(folder, file_id + extension)
+    try:
+        _write(path, head, length - len(head), read)
+        yield Stored(file_id, file_id + extension, kind, length)
+    except BaseException:
+        remove(path)
+        raise
+
+
+def _write(path, head, left, read):
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(head)
+            while left:
+                chunk = read(min(left, CHUNK_BYTES))
+                handle.write(chunk)
+                left -= len(chunk)
+    except OSError as error:
+        raise OrcError("store_failed", "Không lưu được file vào máy (%s). Hãy thử lại." % type(error).__name__)
+
+
+def remove(path):
+    with contextlib.suppress(OSError):  # still open somewhere: the next `sweep` gets it
+        os.remove(path)
+
+
+def sweep(folder, keep, older_than):
+    """Delete the files that are not in `keep` and were last written before the time `older_than`."""
+    with contextlib.suppress(FileNotFoundError):
+        for name in set(os.listdir(folder)) - set(keep):
+            path = os.path.join(folder, name)
+            with contextlib.suppress(OSError):
+                if os.path.getmtime(path) <= older_than:
+                    os.remove(path)

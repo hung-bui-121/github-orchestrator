@@ -14,12 +14,26 @@ SECRET_RULES = (
     ("generic_secret", re.compile(r"(?i)(?:password|passwd|secret|token|(?:api|access|private)[_-]?key)"
                                   r"[\"']?\s*[:=]\s*\S{6,}"), True),
 )
+# What people write into a bug report; in source code these would find too much. A value counts when it has a digit or a symbol
+# inside, or when it is a single word at the end: "mật khẩu: để trống", "pass: 12/15" and "password: <pass>" are none.
+_SEPARATOR = r"""["'*_`]*\s*[:=][\s"'*_`]*"""
+_WITH_DIGIT = r"""(?!\d{1,3}(?:[/.,]\d+)?%?(?:\s|$)|[<({\[$])(?=[!-~]*(?:\d|[@#$%^&+=!][A-Za-z0-9]))[!-~]{4,}(?=\s|$)"""
+_SINGLE_WORD = r"""(?!(?:empty|blank|null|none|required|wrong|invalid|correct|incorrect|fail(?:ed)?|true|false)\b)""" \
+               r"""[A-Za-z]{4,}(?=[.,;)"'*_`]*\s*(?:$|[,;)<]))"""
+_PASSWORD_NAME = r"(?:\bm[aậ]t kh[aẩ]u\b[^\n.,;:=]{0,20}|\b(?:pass(?:word|wd|code)?|pwd|mk)\b)"
+ISSUE_RULES = SECRET_RULES + (
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?"), True),
+    ("auth_header", re.compile(r"(?i)\bauthorization[\"']?\s*[:=]\s*[\"']?(?:bearer|basic|token)\s+[^\s<{$*]\S{5,}"
+                               r"|\bbearer\s+(?=\S*\d)[a-z0-9._~+/=-]{8,}"), True),
+    ("url_password", re.compile(r"(?i)\b[a-z][a-z0-9+.-]{0,20}://[^\s/:@]*:[^\s/@]+@"), True),
+    ("password", re.compile("(?i)%s%s(?:%s|%s)" % (_PASSWORD_NAME, _SEPARATOR, _WITH_DIGIT, _SINGLE_WORD)), True),
+)
 ENV_TEMPLATE_NAMES = frozenset([".env.example", ".env.sample", ".env.template", ".env.dist"])
 
 
-def scan_line(path, line_no, content):
+def scan_line(path, line_no, content, rules=SECRET_RULES):
     return [{"file": path, "line": line_no, "rule": rule, "confirmable": confirmable}
-            for rule, regex, confirmable in SECRET_RULES if regex.search(content)]
+            for rule, regex, confirmable in rules if regex.search(content)]
 
 
 def scan_text(path, text):

@@ -12,11 +12,14 @@ import unittest
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugins", "github-orchestrator", "scripts")
 sys.path.insert(0, os.path.abspath(SCRIPTS))
 
+from orclib import media  # noqa: E402
 from orclib.core import OrcError  # noqa: E402
 from orclib.inboxlib import server as server_module  # noqa: E402
 from orclib.inboxlib.hub import MAX_PAGES, Hub  # noqa: E402
 from orclib.inboxlib.server import MAX_BODY, Server, load_page, project_name  # noqa: E402
 from orclib.inboxlib.store import Store  # noqa: E402
+from orclib.inboxlib.uploads import MAX_SHEET_BYTES  # noqa: E402
+from orclib.inboxlib.validation import MAX_VALUE  # noqa: E402
 
 QUESTION = {"text": "Chọn gì?", "issue": 12, "options": [{"label": "A"}, {"label": "B"}]}
 
@@ -330,6 +333,21 @@ class PageFileTest(unittest.TestCase):
             self.assertIsNone(re.search(forbidden, html), forbidden)
         self.assertEqual(html.count("<script>"), 1)
         self.assertEqual(html.count("<style>"), 1)
+
+    def test_limits_on_the_page_are_those_of_the_server(self):
+        with open(server_module.PAGE_PATH, encoding="utf-8") as handle:
+            page = handle.read()
+        megabyte = 1024 * 1024
+        for constant in ("MAX_ANSWER = %d;" % MAX_VALUE["lines"],
+                         "MAX_VALUE = { text: %d, lines: MAX_ANSWER };" % MAX_VALUE["text"],
+                         "MAX_FILE_BYTES = %d * MEGABYTE;" % (media.MAX_BYTES[media.VIDEO] / megabyte),
+                         "MAX_SHEET_BYTES = %d * MEGABYTE;" % (MAX_SHEET_BYTES / megabyte)):
+            self.assertIn("const " + constant, page)
+
+    def test_policy_allows_own_media_and_nothing_else_new(self):
+        directives = dict(part.strip().split(" ", 1) for part in load_page()[1].split(";"))
+        self.assertEqual((directives["img-src"], directives["media-src"]), ("data: blob:", "blob:"))
+        self.assertEqual((directives["default-src"], directives["connect-src"]), ("'none'", "'self'"))
 
     def test_windows_line_ends_do_not_change_the_policy(self):
         with tempfile.TemporaryDirectory() as folder:

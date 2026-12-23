@@ -49,7 +49,7 @@ def begin(args):
     else:
         kind, title = args.kind, _title_without_issue(args, settings)
 
-    place = branching.switch(root, settings["base_branch"], kind, title, args)
+    place = branching.switch(root, settings["base_branch"], kind, title, issue, args)
     branch = place["branch"]
     gitrepo.set_branch_meta(root, branch, issue=args.issue, kind=kind)
     meta = gitrepo.branch_meta(root, branch)
@@ -58,6 +58,10 @@ def begin(args):
     if issue:
         warnings += _claim(root, issue)
     warnings += ignored_warning(place.pop("now_ignored"))
+    for name, commits in place.pop("unlanded").items():
+        warnings.append(warning("branch_has_unlanded_commits", "Phần sửa lần trước trên nhánh %s đã vào %s, nhưng nhánh còn có "
+                                "commit làm thêm sau đó, có thể là commit gỡ phần sửa." % (name, meta["base"]), branch=name,
+                                commits=commits))
     if not meta["created"]:
         warnings.append(warning("branch_not_created_here", "Nhánh %s không do plugin tạo trên máy này, có thể có việc của người "
                                 "khác. Chỉ thêm commit vào nhánh, không bao giờ viết lại lịch sử của nó." % branch,

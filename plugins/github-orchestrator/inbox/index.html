@@ -55,7 +55,7 @@ ul, ol { padding: 0; list-style: none; }
 h1 { font-size: 1.375rem; line-height: 1.3; }
 h2 { font-size: 1.125rem; line-height: 1.45; }
 h1:focus, h2:focus, .done:focus { outline: none; }
-button, textarea, input { font: inherit; color: inherit; }
+button, textarea, input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 0.1875rem solid var(--accent); outline-offset: 0.125rem; }
 .muted { color: var(--muted); }
 .small { font-size: 0.875rem; }
@@ -110,10 +110,50 @@ button, textarea, input { font: inherit; color: inherit; }
 .option .description { display: block; }
 .recommended { margin-left: 0.25rem; font-size: 0.875rem; font-weight: 600; color: var(--accent); white-space: nowrap; }
 .field { margin-top: 1rem; }
-.field textarea {
-  display: block; width: 100%; min-height: 5rem; margin-top: 0.375rem; padding: 0.5rem 0.75rem; resize: vertical;
+.field textarea, .field input, .field select {
+  display: block; width: 100%; min-height: 2.5rem; margin-top: 0.375rem; padding: 0.4375rem 0.75rem;
   border: 0.0625rem solid var(--control); border-radius: var(--radius); background: var(--surface);
 }
+.field textarea { min-height: 5rem; max-height: 24rem; resize: vertical; field-sizing: content; }
+.field [aria-invalid="true"] { border-color: var(--error); }
+.field .error:not(:empty) { margin-top: 0.25rem; }
+
+.drop {
+  display: grid; gap: 0.5rem; justify-items: center; margin-top: 0.5rem; padding: 1.125rem; text-align: center;
+  border: 0.125rem dashed var(--control); border-radius: var(--radius);
+}
+.drop.over { border-color: var(--accent); border-style: solid; background: var(--accent-soft); }
+.stored-here { margin-top: 0.5rem; }
+.uploads { display: grid; gap: 0.5rem; margin-top: 0.75rem; }
+.upload {
+  display: grid; grid-template-columns: 6rem 1fr auto; gap: 0.75rem; align-items: center; padding: 0.5rem;
+  border: 0.0625rem solid var(--line); border-radius: var(--radius);
+}
+.upload-thumb {
+  display: grid; place-items: center; height: 4.5rem; overflow: hidden; text-align: center; background: var(--page);
+  border-radius: calc(var(--radius) / 2);
+}
+.upload progress { width: 100%; height: 0.5rem; accent-color: var(--accent); }
+.note { color: var(--notice-ink); }
+.thumb { display: block; max-width: 100%; margin: auto; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.thumb img { display: block; max-width: 100%; margin: auto; }
+.upload-thumb .thumb, .upload-thumb img { width: 100%; height: 4.5rem; object-fit: contain; }
+
+.shown { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1rem; margin-top: 1rem; }
+.shown figure { min-width: 0; margin: 0; }
+.shown .frame {
+  display: grid; gap: 0.5rem; place-items: center; place-content: center; min-height: 8rem; padding: 0.5rem; text-align: center;
+  border: 0.0625rem solid var(--line); border-radius: var(--radius); background: var(--page);
+}
+.shown img, .shown video { max-width: 100%; max-height: 24rem; }
+.shown figcaption { margin-top: 0.25rem; }
+.viewer {
+  max-width: 96vw; max-height: 96vh; padding: 1rem; border: 0.0625rem solid var(--line); border-radius: var(--radius);
+  background: var(--surface); color: var(--ink);
+}
+.viewer::backdrop { background: rgba(0, 0, 0, 0.7); }
+.viewer-top { display: flex; gap: 1rem; align-items: center; justify-content: space-between; margin-bottom: 0.75rem; }
+.viewer img { display: block; max-width: 100%; max-height: calc(96vh - 6.5rem); margin: 0 auto; background: var(--page); }
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 1rem; }
 .error { color: var(--error); font-weight: 600; }
 .draft { margin-top: 0.5rem; padding-left: 0.75rem; border-left: 0.125rem solid var(--line); }
@@ -131,6 +171,8 @@ button, textarea, input { font: inherit; color: inherit; }
 }
 @media (max-width: 30rem) {
   .actions .button.primary { width: 100%; }
+  .upload { grid-template-columns: 4.5rem 1fr; }
+  .upload > .button { grid-column: 2; justify-self: start; }
 }
 </style>
 </head>
@@ -174,6 +216,10 @@ button, textarea, input { font: inherit; color: inherit; }
     </details>
   </main>
   <p id="announcer" class="sr-only" role="status"></p>
+  <dialog id="viewer" class="viewer" aria-labelledby="viewer-title">
+    <div class="viewer-top"><p id="viewer-title"></p><button id="viewer-close" class="button" type="button">Đóng</button></div>
+    <img id="viewer-image" alt="">
+  </dialog>
 </div>
 <script>
 "use strict";
@@ -185,6 +231,21 @@ const TOKEN_KEY = "token";
 const SEND_TIMEOUT_MS = 15000;
 const DONE_VISIBLE_MS = 6000;
 const MAX_ANSWER = 10000;
+const MAX_VALUE = { text: 1000, lines: MAX_ANSWER };
+const MEGABYTE = 1024 * 1024;
+const MAX_FILE_BYTES = 100 * MEGABYTE; // the server decides by content; this only saves reading a file for nothing
+const FREE_VIDEO_BYTES = 10 * MEGABYTE;
+const MAX_ATTEMPTS = 3;
+const ACCEPTED = ".png,.jpg,.jpeg,.gif,.webp,.svg,.mp4,.mov,.webm";
+const PASTE_KEYS = navigator.platform.startsWith("Mac") ? "⌘V" : "Ctrl+V";
+const SHEET_SIZE = 1600; // longest side; larger images are only scaled down again before Claude sees them
+const SHEET_COLUMNS = 3;
+const SHEET_GAP = 4;
+const SHEET_QUALITIES = [0.85, 0.6, 0.35];
+const MAX_SHEET_BYTES = 2 * MEGABYTE;
+const SHEET_TIMEOUT_MS = 30000;
+const LAST_FRAME_SECONDS = 0.05; // exactly at the end some browsers have no picture
+const BEYOND_ANY_END = 1e7;
 const NOTIFICATION_TEXT_LENGTH = 140;
 const FAVICON_SIZE = 64;
 const OTHER = "other";
@@ -248,8 +309,30 @@ function metaLine(question, seconds) {
   return line;
 }
 
-function answerText(answer) {
-  return [answer.choices.join(", "), answer.text].filter(Boolean).join("\n");
+/** "Giao cho: An", but "Chuyện gì xảy ra? Bị văng" */
+function labelled(label, value) {
+  return label + (/[?:]$/.test(label) ? " " : ": ") + value;
+}
+
+function answerText({ answer, fields = [] }) {
+  const lines = [answer.choices.join(", "), answer.text];
+  for (const field of answer.fields ? fields : []) {
+    const value = answer.fields[field.name];
+    const option = (field.options || []).find((option) => option.value === value);
+    if (value) lines.push(labelled(field.label, option ? option.label : value));
+  }
+  if (answer.files && answer.files.length) lines.push("File: " + answer.files.map((file) => file.name).join(", "));
+  return lines.filter(Boolean).join("\n");
+}
+
+function sizeText(bytes) {
+  return bytes >= MEGABYTE ? (bytes / MEGABYTE).toLocaleString("vi-VN", { maximumFractionDigits: 1 }) + " MB"
+    : Math.max(1, Math.round(bytes / 1024)) + " KB";
+}
+
+function lengthText(seconds) {
+  const whole = Math.max(1, Math.round(seconds));
+  return whole < 60 ? whole + " giây" : `${Math.floor(whole / 60)} phút ${whole % 60} giây`;
 }
 
 function shorten(text, length) {
@@ -288,6 +371,10 @@ const drafts = { // survive a reload of the tab
 
 /* ---------- server ---------- */
 
+function serverError(data) {
+  return Object.assign(new Error(data.message), { code: data.error });
+}
+
 async function post(path, body) {
   const response = await fetch("/api/" + path, {
     method: "POST",
@@ -296,7 +383,7 @@ async function post(path, body) {
     signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
   });
   const data = await response.json();
-  if (!response.ok) throw Object.assign(new Error(data.message), { code: data.error });
+  if (!response.ok) throw serverError(data);
   return data;
 }
 
@@ -334,7 +421,8 @@ async function readStream() {
       for (const line of lines.filter(Boolean)) {
         const message = JSON.parse(line);
         if (message.type !== "state") return message.type;
-        if (snapshot && message.build !== snapshot.build && !document.querySelector(".draft")) {
+        if (snapshot && message.build !== snapshot.build && !document.querySelector(".draft") &&
+            !waitingFiles.length && !handlingFiles) {
           location.reload(); // the plugin was updated; token and drafts are kept for the new page
         }
         setConnection("connected");
@@ -369,6 +457,11 @@ function setConnection(state) {
   $("banner").hidden = !title;
   for (const card of cards.values()) card.refresh();
   showCount();
+  if (state === "connected") {
+    for (const entry of waitingFiles) entry.attempts = 0;
+    handleFiles();
+    deleteFiles();
+  }
 }
 
 /* ---------- badge ---------- */
@@ -408,6 +501,470 @@ function drawFavicon(text, offline) {
   $("favicon").href = canvas.toDataURL("image/png");
 }
 
+/* ---------- files: upload, frames of a video ---------- */
+
+const waitingFiles = []; // one at a time: browsers allow few connections, and the answers need one of them
+let handlingFiles = false;
+
+async function handleFiles() {
+  if (handlingFiles) return;
+  handlingFiles = true;
+  while (waitingFiles.length && connection === "connected") {
+    const entry = waitingFiles.shift();
+    if (entry.removed) continue;
+    try {
+      await prepareFile(entry);
+      entry.show("ready");
+    } catch (reason) {
+      if (entry.removed) continue;
+      const mayWorkLater = !reason.code || reason.code === "inbox_stopped" || reason.code === "forbidden";
+      if (mayWorkLater && ++entry.attempts < MAX_ATTEMPTS) {
+        waitingFiles.unshift(entry);
+        entry.show("waiting");
+        await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+      } else {
+        entry.refuse(reason.code ? reason.message
+          : `Không tải được file ${entry.name}. Hãy kiểm tra file còn mở được không, rồi thêm lại.`);
+      }
+    }
+  }
+  handlingFiles = false;
+}
+
+const removedFiles = new Set(); // ids that the server does not know about yet
+
+async function deleteFiles() {
+  for (const id of removedFiles) {
+    if (connection !== "connected") return; // tried again with the next connection
+    try {
+      await post("upload/remove", { file: id });
+    } catch (reason) {
+      if (!reason.code || reason.code === "inbox_stopped") return;
+    }
+    removedFiles.delete(id);
+  }
+}
+
+/** Uploads what is not uploaded yet, then what is missing of the preview. Safe to repeat after a lost connection. */
+async function prepareFile(entry) {
+  if (!entry.id) {
+    entry.show("uploading");
+    const stored = await sendFile({ question: entry.question, name: entry.name }, entry.blob, entry);
+    entry.keep({ id: stored.file, kind: stored.kind, size: stored.size });
+  }
+  if (entry.kind === "image") {
+    if (!entry.preview) entry.preview = entry.urlFor(entry.blob || await getFile(entry.id));
+    return;
+  }
+  if (entry.sheet) {
+    if (!entry.preview) entry.preview = entry.urlFor(await getFile(entry.sheet));
+    return;
+  }
+  if (entry.unreadable) return;
+  entry.show("framing");
+  const sheet = await drawSheet(entry.blob || await getFile(entry.id));
+  if (entry.removed) return;
+  if (!sheet) return entry.keep({ unreadable: true });
+  const stored = await sendFile({ sheet_of: entry.id, seconds: sheet.seconds }, sheet.image, entry);
+  entry.preview = entry.urlFor(sheet.image);
+  entry.keep({ sheet: stored.file, seconds: sheet.seconds });
+}
+
+/** XMLHttpRequest, because fetch does not tell how much has been sent. */
+function sendFile(query, blob, entry) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    entry.request = request;
+    request.open("POST", "/api/upload?" + new URLSearchParams(query));
+    request.setRequestHeader("X-Orc-Token", token);
+    request.responseType = "json";
+    request.upload.addEventListener("progress", (event) => entry.progress(event.loaded / event.total));
+    request.addEventListener("load", () => {
+      if (request.status === 200) resolve(request.response);
+      else reject(serverError(request.response || {}));
+    });
+    for (const event of ["error", "abort"]) request.addEventListener(event, () => reject(new Error(event)));
+    request.send(blob);
+  });
+}
+
+async function getFile(id) {
+  const response = await fetch("/api/file?" + new URLSearchParams({ id }), { headers: { "X-Orc-Token": token } });
+  if (!response.ok) throw serverError(await response.json());
+  return response.blob();
+}
+
+/** One image with frames from the whole length of a video, or null when this browser cannot read the video. */
+async function drawSheet(blob) {
+  const url = URL.createObjectURL(blob);
+  const video = el("video", { muted: true, playsInline: true, preload: "auto" });
+  const deadline = AbortSignal.timeout(SHEET_TIMEOUT_MS);
+  const after = (event, start) => new Promise((resolve, reject) => {
+    video.addEventListener(event, resolve, { once: true });
+    video.addEventListener("error", reject, { once: true });
+    deadline.addEventListener("abort", reject, { once: true });
+    start();
+  });
+  const seek = (seconds) => after("seeked", () => { video.currentTime = seconds; });
+  try {
+    await after("loadeddata", () => { video.src = url; });
+    if (!video.videoWidth) return null; // only the sound can be read
+    if (!Number.isFinite(video.duration)) await seek(BEYOND_ANY_END); // recordings made by a browser lack the length
+    const seconds = Number.isFinite(video.duration) ? video.duration : video.currentTime;
+    const cellLimit = (SHEET_SIZE - (SHEET_COLUMNS - 1) * SHEET_GAP) / SHEET_COLUMNS;
+    const scale = Math.min(1, cellLimit / video.videoWidth, cellLimit / video.videoHeight);
+    const width = Math.max(1, Math.floor(video.videoWidth * scale));
+    const height = Math.max(1, Math.floor(video.videoHeight * scale));
+    const canvas = el("canvas", {
+      width: SHEET_COLUMNS * (width + SHEET_GAP) - SHEET_GAP, height: SHEET_COLUMNS * (height + SHEET_GAP) - SHEET_GAP,
+    });
+    const context = canvas.getContext("2d");
+    const frames = SHEET_COLUMNS * SHEET_COLUMNS;
+    for (let index = 0; index < frames; index++) {
+      await seek(Math.max(0, seconds - LAST_FRAME_SECONDS) * index / (frames - 1));
+      const x = index % SHEET_COLUMNS * (width + SHEET_GAP);
+      const y = Math.floor(index / SHEET_COLUMNS) * (height + SHEET_GAP);
+      context.drawImage(video, x, y, width, height);
+      drawTime(context, video.currentTime, x, y + height, Math.min(26, Math.max(12, Math.round(height / 12))));
+    }
+    for (const quality of SHEET_QUALITIES) {
+      const image = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+      if (image && image.size <= MAX_SHEET_BYTES) return { image, seconds };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    video.removeAttribute("src");
+    video.load(); // lets go of the file
+    URL.revokeObjectURL(url);
+  }
+}
+
+function drawTime(context, seconds, x, bottom, size) {
+  const text = Math.floor(seconds / 60) + ":" + (seconds % 60).toFixed(1).padStart(4, "0");
+  context.font = `bold ${size}px "Segoe UI", system-ui, sans-serif`;
+  context.textBaseline = "middle";
+  context.fillStyle = "rgba(0, 0, 0, 0.75)";
+  context.fillRect(x, bottom - size * 1.5, context.measureText(text).width + size, size * 1.5);
+  context.fillStyle = "#ffffff";
+  context.fillText(text, x + size / 2, bottom - size * 0.72);
+}
+
+/* ---------- looking at images ---------- */
+
+/** A small picture that opens in full size. SVG files too are only ever shown as an image, where nothing in them can run. */
+function imageButton(url, name) {
+  const image = el("img", { src: url, alt: "" });
+  const button = el("button", { type: "button", className: "thumb" }, image);
+  button.setAttribute("aria-label", "Xem lớn: " + name);
+  button.addEventListener("click", () => {
+    $("viewer-image").src = url;
+    $("viewer-image").alt = name;
+    $("viewer-title").textContent = name;
+    $("viewer").showModal();
+  });
+  image.addEventListener("error", () => button.replaceWith(
+    el("p", { className: "small muted", textContent: "Trình duyệt không mở được ảnh này." })));
+  return button;
+}
+
+/** A file that Claude shows inside a question. Videos are fetched when the user asks for them. */
+function shownFile(item, position, urlFor) {
+  const isVideo = item.kind === "video";
+  const name = item.alt || (isVideo ? "Video " : "Ảnh ") + (position + 1);
+  const frame = el("div", { className: "frame" });
+
+  function offer(label, problem) {
+    const button = el("button", { type: "button", className: "button small", textContent: label });
+    button.setAttribute("aria-label", label + ": " + name);
+    button.addEventListener("click", load);
+    frame.replaceChildren(...(problem ? [el("p", { className: "small", textContent: problem })] : []), button);
+  }
+
+  async function load() {
+    frame.replaceChildren(el("p", { className: "small muted", textContent: "Đang mở…" }));
+    try {
+      const url = urlFor(await getFile(item.file));
+      if (!isVideo) return frame.replaceChildren(imageButton(url, name));
+      const video = el("video", { controls: true, playsInline: true, src: url });
+      video.setAttribute("aria-label", name);
+      video.addEventListener("error", () => frame.replaceChildren(el("p", { className: "small",
+        textContent: "Trình duyệt không đọc được video này. Bạn có thể mở file bằng chương trình xem video." })));
+      frame.replaceChildren(video);
+    } catch (reason) {
+      offer("Thử lại", reason.code ? reason.message : "Chưa mở được file này.");
+    }
+  }
+
+  offer(isVideo ? "Xem video" : "Xem ảnh");
+  return { isVideo, load, root: el("figure", {}, frame, el("figcaption", { className: "small muted",
+    textContent: `${name} (${sizeText(item.size)})` })) };
+}
+
+function createShown(items, urlFor) {
+  const files = items.map((item, position) => shownFile(item, position, urlFor));
+  (async () => {
+    for (const file of files.filter((file) => !file.isVideo)) await file.load();
+  })();
+  return el("div", { className: "shown" }, ...files.map((file) => file.root));
+}
+
+/* ---------- parts of a form ---------- */
+
+function createField(field, prefix, changed) {
+  const id = prefix + "-" + field.name;
+  const input = field.type === "select"
+    ? el("select", {}, el("option", { value: "", textContent: field.required ? "Hãy chọn" : "Để trống" }),
+      ...field.options.map((option) => el("option", { value: option.value, textContent: option.label })))
+    : el(field.type === "lines" ? "textarea" : "input", { maxLength: MAX_VALUE[field.type] });
+  input.id = id;
+  input.value = field.value;
+  input.required = field.required;
+  if (field.type === "lines") input.rows = 3;
+  if (field.type === "text") {
+    // Enter would send a form that is only half filled in.
+    input.addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); });
+  }
+  const hint = el("p", { id: id + "-hint", className: "small muted", textContent: field.hint, hidden: !field.hint });
+  const error = el("p", { id: id + "-error", className: "error small" });
+  input.setAttribute("aria-describedby", `${hint.id} ${error.id}`);
+  input.addEventListener("input", () => {
+    mark("");
+    changed();
+  });
+
+  function mark(text) {
+    error.textContent = text;
+    input.setAttribute("aria-invalid", String(Boolean(text)));
+  }
+
+  return {
+    name: field.name, label: field.label, input,
+    root: el("div", { className: "field" }, el("label", { htmlFor: id,
+      textContent: field.label + (field.required ? " (bắt buộc)" : "") }), hint, input, error),
+    typed: () => input.value.trim() !== field.value,
+    missing() {
+      const missing = field.required && !input.value.trim();
+      mark(missing ? (field.type === "select" ? "Hãy chọn mục này." : "Hãy điền mục này.") : "");
+      return missing;
+    },
+  };
+}
+
+/** One file in the list of a question, from being chosen until it is sent, removed or refused. */
+function createEntry(box, start) {
+  const entry = Object.assign({ question: box.question.id, urlFor: box.urlFor, attempts: 0, phase: "waiting" }, start);
+  const thumb = el("div", { className: "upload-thumb" });
+  const status = el("p", { className: "small muted" });
+  const bar = el("progress", { max: 1, value: 0, hidden: true });
+  bar.setAttribute("aria-label", "Đang tải lên: " + entry.name);
+  const note = el("p", { className: "small note" });
+  const remove = el("button", { type: "button", className: "button small", textContent: "Bỏ" });
+  remove.setAttribute("aria-label", "Bỏ file " + entry.name);
+  remove.addEventListener("click", () => box.remove(entry));
+  entry.removeButton = remove;
+  entry.root = el("li", { className: "upload" }, thumb,
+    el("div", {}, el("p", { textContent: entry.name }), status, bar, note), remove);
+
+  entry.keep = (values) => {
+    Object.assign(entry, values);
+    box.changed();
+  };
+  entry.progress = (part) => {
+    if (entry.phase !== "uploading") return;
+    bar.value = part;
+    status.textContent = `Đang tải lên… ${Math.floor(part * 100)}%`;
+  };
+  entry.refuse = (reason) => {
+    entry.reason = reason;
+    entry.show("refused");
+    announce("Chưa thêm được file. " + reason);
+  };
+  entry.show = (phase) => {
+    if (entry.removed) return;
+    entry.phase = phase;
+    bar.hidden = phase !== "uploading";
+    const kind = entry.kind === "video" ? "Video" : "Ảnh";
+    status.className = phase === "refused" ? "small error" : "small muted";
+    status.textContent = {
+      waiting: "Đang chờ tải lên", uploading: "Đang tải lên…", framing: "Đang lấy hình từ video để Claude xem…",
+      refused: "Chưa thêm được. " + entry.reason,
+      ready: [kind, entry.seconds ? lengthText(entry.seconds) : "", sizeText(entry.size)].filter(Boolean).join(" · "),
+    }[phase];
+    note.textContent = phase !== "ready" || entry.kind !== "video" ? "" : [
+      entry.unreadable ? "Trình duyệt không đọc được video này nên Claude chưa xem được nội dung. Video vẫn được đính kèm; " +
+        "hãy tả kỹ hơn bằng chữ hoặc thêm ảnh chụp màn hình." : "",
+      entry.size > FREE_VIDEO_BYTES ? "Video nặng trên 10 MB: chỉ đưa lên GitHub được khi dùng gói GitHub trả phí." : "",
+    ].filter(Boolean).join(" ");
+    if (phase === "ready" && entry.preview) thumb.replaceChildren(imageButton(entry.preview, entry.name));
+    else thumb.replaceChildren(el("span", { className: "small muted", textContent: entry.kind ? kind : "File" }));
+    if (phase === "ready" && !entry.restored) announce("Đã thêm " + entry.name);
+    box.changed();
+  };
+  return entry;
+}
+
+/** The part of a question that takes images and videos. */
+function createFilesBox(question, urlFor, changed) {
+  const wanted = question.files;
+  const entries = [];
+  const box = { question, urlFor, changed, add, remove, restore, message, abandon };
+  const list = el("ul", { className: "uploads" });
+  list.setAttribute("aria-label", "File đã thêm");
+  const picker = el("input", { type: "file", multiple: wanted.max > 1, accept: ACCEPTED, hidden: true });
+  const choose = el("button", { type: "button", className: "button", textContent: "Chọn ảnh hoặc video" });
+  const problem = el("p", { className: "error small" });
+  problem.setAttribute("role", "alert");
+  choose.addEventListener("click", () => picker.click());
+  picker.addEventListener("change", () => {
+    add([...picker.files]);
+    picker.value = ""; // so that the same file can be chosen again
+  });
+  box.choose = choose;
+  box.zone = el("div", { className: "drop" }, choose, picker,
+    el("p", { textContent: `Hoặc kéo thả file vào đây, hoặc dán ảnh chụp màn hình bằng ${PASTE_KEYS}.` }),
+    el("p", { className: "small muted", textContent: `Tối đa ${wanted.max} file. Ảnh tối đa 10 MB, video tối đa 100 MB; ` +
+      "video trên 10 MB chỉ đưa lên GitHub được khi dùng gói GitHub trả phí." }));
+  box.root = el("fieldset", { className: "choices" },
+    el("legend", { textContent: "Ảnh và video" + (wanted.required ? " (bắt buộc)" : " (không bắt buộc)") }), box.zone,
+    el("p", { className: "small muted stored-here",
+      textContent: "File chỉ được lưu trên máy tính này cho tới khi bạn xác nhận đưa lên GitHub." }), problem, list);
+
+  const accepted = () => entries.filter((entry) => entry.phase !== "refused");
+  box.busy = () => accepted().some((entry) => entry.phase !== "ready");
+  box.ids = () => accepted().map((entry) => entry.id);
+  box.names = () => accepted().map((entry) => entry.name);
+  box.draft = () => accepted().map(({ id, name, kind, size, sheet, seconds, unreadable }) =>
+    ({ id, name, kind, size, sheet, seconds, unreadable }));
+
+  function message(text) {
+    problem.textContent = text;
+  }
+
+  function insert(start, reason) {
+    const entry = createEntry(box, start);
+    if (reason) entry.phase = "refused"; // before it is counted
+    entries.push(entry);
+    list.append(entry.root);
+    if (reason) return entry.refuse(reason);
+    entry.show("waiting");
+    waitingFiles.push(entry);
+  }
+
+  function add(files) {
+    message("");
+    for (const file of files) {
+      insert({ name: file.name, blob: file }, accepted().length >= wanted.max
+        ? `Câu hỏi này chỉ nhận tối đa ${wanted.max} file. Hãy bỏ bớt file khác rồi thêm lại.`
+        : file.size > MAX_FILE_BYTES ? `File ${file.name} nặng ${sizeText(file.size)}, tối đa là 100 MB. Hãy quay ngắn lại.`
+          : file.isFolder ? "Đây là một thư mục. Hãy mở thư mục rồi kéo từng ảnh, video vào đây." : "");
+    }
+    handleFiles();
+  }
+
+  function restore(files) {
+    for (const file of files) {
+      insert(Object.assign({ restored: true }, file),
+        file.id ? "" : "Trang được tải lại khi file này chưa tải xong. Hãy thêm lại.");
+    }
+    handleFiles();
+  }
+
+  function forget(entry) {
+    entry.removed = true;
+    if (entry.request) entry.request.abort();
+  }
+
+  function remove(entry) {
+    forget(entry);
+    if (entry.id) removedFiles.add(entry.id);
+    deleteFiles();
+    const position = entries.indexOf(entry);
+    entries.splice(position, 1);
+    entry.root.remove();
+    const next = entries[position] || entries[position - 1];
+    (next ? next.removeButton : choose).focus();
+    announce("Đã bỏ " + entry.name);
+    message("");
+    changed();
+  }
+
+  function abandon() {
+    entries.forEach(forget);
+  }
+
+  return box;
+}
+
+/* ---------- drop and paste ---------- */
+
+let lastUsedCard = null;
+
+const fileCards = () => [...cards.values()].filter((card) => card.files && card.phase === "open");
+const cardOf = (node) => [...cards.values()].find((card) => card.root.contains(node)) || null;
+
+/** The question a file belongs to: the one it was dropped on. Beside all questions it is clear when only one takes files. */
+function fileTarget(node) {
+  const card = cardOf(node);
+  const takers = fileCards();
+  if (card) return takers.includes(card) ? card : null;
+  return takers.length === 1 ? takers[0] : null;
+}
+
+function showDropTarget(target) {
+  for (const card of cards.values()) if (card.files) card.files.zone.classList.toggle("over", card === target);
+}
+
+function draggedFiles(transfer) {
+  return [...transfer.items].filter((item) => item.kind === "file").map((item) => {
+    const place = item.webkitGetAsEntry && item.webkitGetAsEntry();
+    return Object.assign(item.getAsFile(), { isFolder: Boolean(place && place.isDirectory) });
+  });
+}
+
+/** Browsers call every pasted screenshot image.png; a time tells several of them apart. */
+function pastedFile(file) {
+  if (file.name !== "image.png") return file;
+  const time = new Date().toLocaleTimeString("vi-VN", { hour12: false }).replaceAll(":", "-");
+  return new File([file], `Ảnh dán lúc ${time}.png`, { type: file.type });
+}
+
+document.addEventListener("dragover", (event) => {
+  if (!event.dataTransfer.types.includes("Files")) return;
+  event.preventDefault(); // everywhere, or the browser would leave this page and open the file
+  const target = fileTarget(event.target);
+  event.dataTransfer.dropEffect = target ? "copy" : "none";
+  showDropTarget(target);
+});
+document.addEventListener("dragleave", (event) => {
+  if (!event.relatedTarget) showDropTarget(null);
+});
+document.addEventListener("drop", (event) => {
+  if (!event.dataTransfer.types.includes("Files")) return;
+  event.preventDefault();
+  showDropTarget(null);
+  const target = fileTarget(event.target);
+  if (target) target.files.add(draggedFiles(event.dataTransfer));
+});
+document.addEventListener("paste", (event) => {
+  const files = [...event.clipboardData.files];
+  const typing = event.target.closest && event.target.closest("textarea, input:not([type=radio], [type=checkbox])");
+  // Word and Excel add a picture to every copied text.
+  if (!files.length || (typing && event.clipboardData.types.includes("text/plain"))) return;
+  const takers = fileCards();
+  const target = fileTarget(event.target) || (!cardOf(event.target) && takers.find((card) => card === lastUsedCard));
+  if (target) {
+    event.preventDefault();
+    target.files.add(files.map(pastedFile));
+  } else {
+    for (const card of takers) card.files.message("Hãy bấm vào câu hỏi cần thêm ảnh rồi dán lại.");
+  }
+});
+for (const event of ["pointerdown", "focusin"]) {
+  document.addEventListener(event, ({ target }) => { lastUsedCard = cardOf(target) || lastUsedCard; });
+}
+
 /* ---------- one question ---------- */
 
 function createCard(question) {
@@ -437,50 +994,99 @@ function createCard(question) {
   const textarea = el("textarea", { id: name + "-text", rows: 3, maxLength: MAX_ANSWER });
   const field = el("div", { className: "field" }, el("label", {
     htmlFor: textarea.id,
-    textContent: question.options.length ? "Viết thêm (không bắt buộc)" : "Câu trả lời của bạn",
+    textContent: question.options.length || question.fields || question.files ? "Viết thêm (không bắt buộc)"
+      : "Câu trả lời của bạn",
   }), textarea);
 
-  const send = el("button", { type: "submit", className: "button primary", textContent: "Gửi câu trả lời" });
-  const offlineHint = el("p", { className: "small muted", textContent: "Đang mất kết nối nên chưa gửi được.",
-    hidden: true });
+  const urls = [];
+  const urlFor = (blob) => {
+    urls.push(URL.createObjectURL(blob));
+    return urls.at(-1);
+  };
+  const fields = (question.fields || []).map((item) => createField(item, name, changed));
+  const files = question.files ? createFilesBox(question, urlFor, changed) : null;
+
+  const sendText = question.submit || "Gửi câu trả lời";
+  const send = el("button", { type: "submit", className: "button primary" });
+  const hint = el("p", { className: "small muted" });
   const error = el("p", { className: "error", id: name + "-error" });
   error.setAttribute("role", "alert");
-  const controls = el("fieldset", { className: "controls" }, question.options.length ? choices : null,
-    question.allow_text ? field : null, el("div", { className: "actions" }, send, offlineHint, error));
+  const controls = el("fieldset", { className: "controls" }, ...fields.map((item) => item.root), files && files.root,
+    question.options.length ? choices : null, question.allow_text ? field : null,
+    el("div", { className: "actions" }, send, hint, error));
   const form = el("form", { noValidate: true }, controls);
   form.setAttribute("aria-labelledby", name);
   const root = el("article", { className: "panel" }, metaLine(question, question.created_at), heading,
-    question.context ? el("p", { className: "context muted keep-lines", textContent: question.context }) : null, form);
+    question.context ? el("p", { className: "context muted keep-lines", textContent: question.context }) : null,
+    question.show ? createShown(question.show, urlFor) : null, form);
   root.setAttribute("aria-labelledby", name);
 
-  const card = { question, root, heading, phase: "open", refresh, finish };
+  const card = { question, root, heading, phase: "open", refresh, finish, files };
 
   function read() {
     const checked = inputs.filter((input) => input.checked).map((input) => input.value);
-    return { checked, text: textarea.value };
+    return { checked, text: textarea.value, fields: Object.fromEntries(fields.map((item) => [item.name, item.input.value])),
+      files: files ? files.draft() : [] };
+  }
+
+  /** After every change of a field or a file. */
+  function changed() {
+    if (card.phase !== "open") return;
+    error.textContent = "";
+    drafts.save(question.id, read());
+    refresh();
   }
 
   function restore(draft) {
     if (!draft) return;
     for (const input of inputs) input.checked = draft.checked.includes(input.value);
     textarea.value = draft.text;
+    const values = draft.fields || {}; // a draft of an older page has neither fields nor files
+    for (const item of fields) if (item.name in values) item.input.value = values[item.name];
+    if (files) files.restore(draft.files || []);
   }
 
+  /** [what is missing, where to fill it in], or null when the answer can be sent. */
   function problem({ checked, text }) {
-    if (checked.includes(OTHER) && !text.trim()) return "Bạn đã chọn “Ý khác”, hãy viết câu trả lời ở ô bên dưới.";
-    if (checked.length || text.trim()) return "";
-    if (!question.options.length) return "Hãy viết câu trả lời trước khi gửi.";
-    return question.allow_text ? "Hãy chọn câu trả lời hoặc viết ý của bạn trước khi gửi."
-      : "Hãy chọn câu trả lời trước khi gửi.";
+    const missing = fields.filter((item) => item.missing());
+    if (missing.length) {
+      return [missing.length === 1 ? `Hãy điền mục “${missing[0].label}” trước khi gửi.`
+        : `Còn ${missing.length} mục bắt buộc chưa điền.`, missing[0].input];
+    }
+    if (files && !files.ids().length && (question.files.required || !(fields.length || inputs.length || question.allow_text))) {
+      return ["Hãy thêm ít nhất một ảnh hoặc video trước khi gửi.", files.choose];
+    }
+    if (checked.includes(OTHER) && !text.trim()) {
+      return ["Bạn đã chọn “Ý khác”, hãy viết câu trả lời ở ô bên dưới.", textarea];
+    }
+    if (checked.length || text.trim()) return null;
+    if (question.options.length) {
+      return [question.allow_text ? "Hãy chọn câu trả lời hoặc viết ý của bạn trước khi gửi."
+        : "Hãy chọn câu trả lời trước khi gửi.", inputs[0]];
+    }
+    if (!fields.length && !files) return ["Hãy viết câu trả lời trước khi gửi.", textarea];
+    if (fields.some((item) => item.input.value.trim()) || (files && files.ids().length)) return null;
+    return ["Bạn chưa điền gì. Hãy điền ít nhất một mục" + (files ? " hoặc thêm một file" : "") + " trước khi gửi.",
+      fields.length ? fields[0].input : textarea];
+  }
+
+  /** What would be lost when the question is closed by somebody else. */
+  function unsentText() {
+    const lines = fields.filter((item) => item.typed() && item.input.value.trim())
+      .map((item) => labelled(item.label, item.input.value.trim()));
+    if (files && files.names().length) lines.push("File đã thêm: " + files.names().join(", "));
+    return [textarea.value.trim(), ...lines].filter(Boolean).join("\n");
   }
 
   function refresh() {
     if (card.phase === "done") return;
     const sending = card.phase === "sending";
+    const uploading = Boolean(files && files.busy());
     controls.disabled = sending;
-    send.disabled = connection !== "connected";
-    send.textContent = sending ? "Đang gửi…" : "Gửi câu trả lời";
-    offlineHint.hidden = connection === "connected";
+    send.disabled = connection !== "connected" || uploading;
+    send.textContent = sending ? "Đang gửi…" : sendText;
+    hint.textContent = connection !== "connected" ? "Đang mất kết nối nên chưa gửi được."
+      : uploading ? "Đang tải file lên, xong là gửi được." : "";
   }
 
   async function submit() {
@@ -488,8 +1094,8 @@ function createCard(question) {
     error.textContent = "";
     const missing = problem(draft);
     if (missing) {
-      error.textContent = missing;
-      (draft.checked.includes(OTHER) || !inputs.length ? textarea : inputs[0]).focus();
+      error.textContent = missing[0];
+      missing[1].focus();
       return;
     }
     card.phase = "sending";
@@ -497,7 +1103,10 @@ function createCard(question) {
     let failure = null;
     try {
       const choices = draft.checked.filter((value) => value !== OTHER).map(Number);
-      await post("answer", { id: question.id, choices, text: draft.text });
+      const body = { id: question.id, choices, text: draft.text };
+      if (fields.length) body.fields = draft.fields;
+      if (files) body.files = files.ids();
+      await post("answer", body);
     } catch (reason) {
       failure = reason;
     }
@@ -515,8 +1124,10 @@ function createCard(question) {
   /** how: "sent" from this page, "chat" or "elsewhere" when somebody was faster, "outdated" when not needed. */
   function finish(how) {
     const hadFocus = root.contains(document.activeElement) || (how === "sent" && document.activeElement === document.body);
-    const unsent = how === "sent" ? "" : read().text.trim();
+    const unsent = how === "sent" ? "" : unsentText();
     card.phase = "done";
+    if (files) files.abandon();
+    urls.forEach(URL.revokeObjectURL);
     drafts.drop(question.id);
     const title = { sent: "Đã gửi câu trả lời", chat: "Câu này đã được trả lời trong khung chat",
       elsewhere: "Câu này đã được trả lời ở nơi khác", outdated: "Câu này không còn cần trả lời" }[how];
@@ -540,12 +1151,9 @@ function createCard(question) {
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (card.phase === "open" && connection === "connected") submit();
+    if (card.phase === "open" && !send.disabled) submit();
   });
-  form.addEventListener("input", () => {
-    error.textContent = "";
-    drafts.save(question.id, read());
-  });
+  form.addEventListener("input", changed);
   restore(drafts.load(question.id));
   refresh();
   return card;
@@ -622,7 +1230,7 @@ function showHistory(entries) {
   $("history-title").textContent = `Đã xong (${entries.length})`;
   $("history-list").replaceChildren(...entries.map((entry) => el("li", {}, metaLine(entry, entry.closed_at),
     el("p", { className: "keep-lines", textContent: entry.text }),
-    entry.answer ? el("p", { className: "answer keep-lines", textContent: answerText(entry.answer) }) : null,
+    entry.answer ? el("p", { className: "answer keep-lines", textContent: answerText(entry) }) : null,
     el("p", {
       className: "small muted",
       textContent: CLOSED_TEXT[entry.status] || (entry.delivered ? "Claude đã nhận" : "Đang chờ Claude nhận"),
@@ -652,6 +1260,8 @@ $("allow-notifications").addEventListener("click", async () => {
   await Notification.requestPermission();
   showNotificationState(true);
 });
+$("viewer-close").addEventListener("click", () => $("viewer").close());
+$("viewer").addEventListener("click", (event) => { if (event.target === $("viewer")) $("viewer").close(); });
 $("banner-action").addEventListener("click", () => {
   setConnection("connecting");
   stayConnected();

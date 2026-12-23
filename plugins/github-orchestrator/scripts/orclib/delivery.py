@@ -3,14 +3,15 @@
 import collections
 
 from . import (account, changes, checks, config, findings, gitrepo, issues, landing, pullrequest, reviewstate, secretgate,
-               work)
+               text, work)
 from .core import OrcError, warning
 from .secretscan import is_env_file
 
 MAX_ATTEMPTS = 3
 
-# What one run delivers. issue: `issues.fetch_issue` details, or None for work without an issue.
-Job = collections.namedtuple("Job", "root branch base default_branch issue meta confirmed")
+# What one run delivers. issue: `issues.fetch_issue` details, or None for work without an issue. final_status: of the issue
+# once its code has landed.
+Job = collections.namedtuple("Job", "root branch base default_branch issue meta confirmed final_status")
 # A branch that may be published: `head` sits on `base_commit`, all of `files` are reviewed, checks passed.
 Ready = collections.namedtuple("Ready", "head base_commit files subject report warnings checks")
 
@@ -28,7 +29,9 @@ def deliver(args):
                        branch=branch)
     warnings = warnings + account.remote_warnings(root) + _base_warnings(meta["base"], settings["base_branch"])
     issue = issues.fetch_issue(root, meta["issue"]) if meta["issue"] else None
-    job = Job(root, branch, meta["base"], default_branch, issue, meta, args.confirm_secret)
+    waits = bool(issue) and issue["kind"] in settings["issue"]["verify"]
+    job = Job(root, branch, meta["base"], default_branch, issue, meta, args.confirm_secret,
+              text.NEEDS_VERIFY if waits else None)
 
     landed = landing.find_landed(job)
     if landed:  # an earlier run was interrupted after its push

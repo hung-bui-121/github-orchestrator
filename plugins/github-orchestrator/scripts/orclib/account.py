@@ -30,26 +30,28 @@ _checked_remotes = set()
 # --- running gh -------------------------------------------------------------------------------------------------------
 
 
-def gh(root, args, input=None, check=True):
-    """Run gh as this repository's account, on this repository. `input` is sent to stdin."""
-    result = _gh_once(root, args, input)
+def gh(root, args, input=None, check=True, cwd=None):
+    """Run gh as this repository's account, on this repository. `input` is sent to stdin, `cwd` is where gh looks for files."""
+    result = _gh_once(root, args, input, cwd)
     if _token_was_renewed(root, args, result):
-        result = _gh_once(root, args, input)
+        result = _gh_once(root, args, input, cwd)
     if check and result.code != 0:
         raise gh_error(args, result)
     return result
 
 
-def _gh_once(root, args, input):
+def _gh_once(root, args, input, cwd):
     env = child_env(resolve(root).token)
     env["GH_REPO"] = repository_name(root)
-    return run_gh(args, env, root, input)
+    return run_gh(args, env, cwd or root, input)
 
 
 def _token_was_renewed(root, args, result):
     """Another gh may have renewed the stored token while this command was busy; GitHub then refuses the old one."""
     current = resolve(root)
     if result.code == 0 or current.source == "env" or gh_error(args, result).code != "gh_auth_failed":
+        return False
+    if result.out.startswith(CREDENTIAL_URL):  # the address of what it created: never create that twice
         return False
     _accounts[root] = current._replace(token=token_of(current.login))
     return _accounts[root].token != current.token
@@ -147,11 +149,11 @@ def token_warnings():
 # --- repository on GitHub ---------------------------------------------------------------------------------------------
 
 
-_REPOSITORY_FIELDS = "nameWithOwner,url,defaultBranchRef,viewerPermission"
+_REPOSITORY_FIELDS = "nameWithOwner,url,defaultBranchRef,viewerPermission,isPrivate"
 
 
 def repository(root):
-    """{"name", "url", "default_branch" (None when empty), "permission"} as seen by this repository's account."""
+    """{"name", "url", "default_branch" (None when empty), "permission", "private"} as seen by this repository's account."""
     if root not in _repositories:
         args = ["repo", "view", repository_name(root), "--json", _REPOSITORY_FIELDS]
         _repositories[root] = _repository_info(gh_json(root, args))
@@ -169,7 +171,7 @@ def view_repository(name, token):
 
 def _repository_info(data):
     return {"name": data["nameWithOwner"], "url": data["url"], "permission": data.get("viewerPermission") or "NONE",
-            "default_branch": (data.get("defaultBranchRef") or {}).get("name") or None}
+            "default_branch": (data.get("defaultBranchRef") or {}).get("name") or None, "private": data["isPrivate"]}
 
 
 def can_write(permission):

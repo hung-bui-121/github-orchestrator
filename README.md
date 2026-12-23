@@ -3,12 +3,13 @@
 Plugin Claude Code giúp team nhỏ quản lý issue và source code trên GitHub, kể cả khi bạn không rành git.
 
 - **Issue:** tạo (có tìm trùng), phân loại, chia nhỏ, xem việc cần làm.
+- **Báo lỗi cho QC:** form có chỗ kéo thả hoặc dán ảnh, video; chọn mức độ và giao cho một người. Sửa xong thì QC kiểm tra lại.
 - **Nhánh:** tạo từ issue, luôn dựa trên source mới nhất, mang theo thay đổi đang có.
 - **Review trước khi commit:** một lượt xét đúng phạm vi issue, một lượt xét theo quy tắc code. Chỉ commit file đã duyệt.
 - **Đưa code lên:** mở pull request, hoặc đưa thẳng vào nhánh chính thành một commit cho mỗi issue.
 - **Trang câu hỏi:** Claude hỏi trên một trang web trên máy bạn, có số báo câu chưa trả lời. Bạn trả lời ở đó, Claude tự làm tiếp.
 
-Bản 0.1 chưa giao issue cho worker tự làm; phần này dự kiến ở bản 0.2. Xem [thiết kế](docs/design.md).
+Chưa có phần giao issue cho worker tự làm; phần này đang làm tiếp cho bản 0.2. Xem [thiết kế](docs/design.md).
 
 ## Cài đặt
 
@@ -27,7 +28,7 @@ Máy có nhiều account thì đăng nhập từng account một lần. Sau đó
 /plugin install github-orchestrator@github-orchestrator
 ```
 
-Cần Git 2.38, Python 3.8 và GitHub CLI 2.94 trở lên. Python thiếu hoặc bản quá cũ thì plugin tự cài hoặc hướng dẫn. Trên Windows cần
+Cần Git 2.38, Python 3.8 và GitHub CLI 2.99 trở lên. Python thiếu hoặc bản quá cũ thì plugin tự cài hoặc hướng dẫn. Trên Windows cần
 Git for Windows.
 
 ## Cách dùng
@@ -38,6 +39,8 @@ Mở project trong Claude Code rồi nói bình thường:
 |---|---|
 | "cài đặt plugin cho dự án" | Chọn account, cách đưa code lên, lệnh test, label (làm một lần cho mỗi repo) |
 | "tạo issue: nút đăng nhập không bấm được" | Tìm trùng, soạn issue, hỏi lại rồi tạo |
+| "báo bug" | Mở form kèm ảnh, video; soạn issue, hỏi lại rồi tạo và giao người |
+| "có bug nào cần kiểm tra lại?" | Liệt kê bug đã sửa; chưa đạt thì mở lại kèm bằng chứng mới |
 | "còn việc gì làm được?" | Liệt kê issue sẵn sàng |
 | "bắt đầu làm issue 12" | Tạo nhánh, nhận issue |
 | "xong rồi, đẩy code lên" | Review, hỏi bạn xác nhận, commit, test, rồi mở PR hoặc đưa vào nhánh chính |

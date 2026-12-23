@@ -1,6 +1,6 @@
 {
   "name": "github-orchestrator",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Quản lý issue và source code trên GitHub: tạo issue, tạo nhánh từ issue, review thay đổi, commit, rồi mở pull request hoặc đưa thẳng vào nhánh chính.",
   "author": {
     "name": "hung-bui-121"

@@ -2,7 +2,7 @@
 
 import re
 
-from . import account, changes, gitrepo, reviewstate, text, treesync
+from . import account, changes, earlierwork, gitrepo, reviewstate, text, treesync
 from .core import OrcError
 
 COMMITS_SHOWN = 10
@@ -10,16 +10,20 @@ COMMITS_SHOWN = 10
 STASH_STEPS = ["git stash push --include-untracked", "work begin", "git stash pop"]
 
 
-def switch(root, base, kind, title, args):
-    """Put the folder on the branch for this work. Returns {"branch", "action", "carried_files", "now_ignored"}."""
-    branch, remote = _branch_for(root, kind, title, args)
+def switch(root, base, kind, title, issue, args):
+    """Put the folder on the branch for this work. Returns {"branch", "action", "carried_files", "now_ignored",
+    "earlier_branches", "unlanded"}: of a reopened issue, the branches that have landed and are left alone, and the commits of
+    those that have more than what landed."""
+    branch, remote, earlier, unlanded = _branch_for(root, base, kind, title, issue, args)
     current = gitrepo.current_branch(root)
     changed = gitrepo.status(root)["paths"]
     exists = gitrepo.branch_exists(root, branch)
-    result = {"branch": branch, "action": "already_on_branch", "carried_files": changed, "now_ignored": []}
+    result = {"branch": branch, "action": "already_on_branch", "carried_files": changed, "now_ignored": [],
+              "earlier_branches": earlier, "unlanded": unlanded}
     if current != branch:
         newest = treesync.fetch_branch(root, base)
-        _ensure_can_leave(root, current, base, changed, args.carry)
+        left_behind = [] if current in earlier else _commits_only_here(root, current)
+        _ensure_can_leave(root, current, base, changed, left_behind, args.carry)
         _ensure_not_open_elsewhere(root, branch)
         if remote or exists:
             target = _newer_of(root, branch, remote)
@@ -42,6 +46,7 @@ def switch(root, base, kind, title, args):
         result["now_ignored"] = carried["now_ignored"]
         if result["action"] == "created":
             gitrepo.set_branch_meta(root, branch, created=True)
+            reviewstate.save_branch(root, branch, None)  # of a deleted branch with the same name
     elif remote:
         note_remote_commit(root, branch, remote)
     if not gitrepo.branch_meta(root, branch)["base"]:
@@ -73,13 +78,39 @@ def _keep_source_not_possible(branch, files):
                     files=files, branch=branch, steps=STASH_STEPS)
 
 
-def _branch_for(root, kind, title, args):
-    """(branch name, its commit on GitHub to go on from). The commit is only looked up when it matters."""
+def _branch_for(root, base, kind, title, issue, args):
+    """(branch name, its commit on GitHub to go on from, branches of earlier rounds, {branch: commits} that have not
+    landed with the rest). The commit is only looked up when it matters."""
     name = text.branch_name(kind, args.issue, title)
-    branch = (gitrepo.branch_of_issue(root, args.issue) if args.issue else None) or name
-    if not args.issue or (gitrepo.branch_exists(root, branch) and not args.go_on):
+    if not issue:
+        return name, None, [], {}
+    known, found, earlier, unlanded = gitrepo.branches_of_issue(root, args.issue), None, [], {}
+    if gitrepo.branch_exists(root, name) and name not in known:
+        known.append(name)
+    if issue["state_reason"] == "reopened":
+        found = _branches_on_github(root, args.issue)
+        earlier, unlanded = earlierwork.sort_out(root, issue, base, known, found)
+        known, found = ([item for item in names if item not in earlier] for names in (known, found))
+        name = _free_name(root, name, earlier + found)
+    branch, remote = _known_branch_for(root, known, found, name, args)
+    return branch, remote, earlier, unlanded
+
+
+def _free_name(root, name, taken):
+    """`name`, or `name-2` and so on. A name used before would need the old branch on GitHub to be overwritten."""
+    candidate, number = name, 1
+    while candidate in taken or gitrepo.branch_exists(root, candidate):
+        number += 1
+        candidate = "%s-%d" % (name, number)
+    return candidate
+
+
+def _known_branch_for(root, known, found, name, args):
+    """(branch name, commit on GitHub). known: local branches of the issue. found: those on GitHub, None when not asked yet."""
+    branch = known[0] if known else name
+    if known and not args.go_on:
         return branch, None
-    found = _branches_on_github(root, args.issue)
+    found = _branches_on_github(root, args.issue) if found is None else found
     here = gitrepo.current_branch(root)
     local = next((item for item in [here, branch] + found if item in found and gitrepo.branch_exists(root, item)), None)
     if not found:
@@ -141,24 +172,22 @@ def _kept_source(root, current, base, newest, changed, carry):
         return newest
     if carry:
         raise _keep_source_not_possible(current, changed)
-    raise _not_on_base_branch(root, current, base, changed)
+    raise _not_on_base_branch(current, base, changed, _commits_only_here(root, current))
 
 
-def _ensure_can_leave(root, current, base, changed, carry):
+def _ensure_can_leave(root, current, base, changed, commits, carry):
     """New work starts from the base branch, a detached HEAD, a linked worktree, or another branch on which nothing is
-    unfinished; with `carry` that branch may have uncommitted files. It leaves no commit behind."""
-    commits = _commits_only_here(root, current)
+    unfinished; with `carry` that branch may have uncommitted files. It leaves none of `commits` behind."""
     if current not in (None, base) and not gitrepo.is_linked_worktree(root):
         if commits or (changed and not carry):
-            raise _not_on_base_branch(root, current, base, changed)
+            raise _not_on_base_branch(current, base, changed, commits)
     if commits:
         raise OrcError("local_commits_not_carried", "Thư mục đang có commit chưa đưa lên GitHub, nhánh mới sẽ không có "
                        "các commit này.", branch=current, commits=commits)
 
 
-def _not_on_base_branch(root, current, base, changed):
+def _not_on_base_branch(current, base, changed, commits):
     where = "nhánh %s và còn việc chưa xong" % current if current else "một commit không thuộc nhánh %s" % base
-    commits = _commits_only_here(root, current)
     return OrcError("not_on_base_branch", "Thư mục đang ở %s. Hãy chuyển về %s trước." % (where, base), branch=current,
                     base=base, changed_files=changed, unpushed_commits=commits,
                     can_carry=bool(current and changed and not commits))

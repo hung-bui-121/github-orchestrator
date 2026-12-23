@@ -101,6 +101,7 @@ Warnings `issue_update_failed` and `finish_later`: the code IS on the main branc
 
 ## 7. Report
 
-What was delivered (link to the pull request or commit), the issue and whether it is closed, test result, open review remarks,
+What was delivered (link to the pull request or commit), the issue and whether it is closed (`issue_status: needs-verify`: a tester checks it
+again), test result, open review remarks,
 files still uncommitted, and what the user has to do next. With a pull request: somebody has to merge it, the issue closes
 then. This plugin never merges pull requests.

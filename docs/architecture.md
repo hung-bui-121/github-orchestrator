@@ -21,7 +21,7 @@ not build it, but keep every command usable from inside a linked git worktree.
 ```
 .claude-plugin/marketplace.json
 plugins/github-orchestrator/
-  .claude-plugin/plugin.json            name github-orchestrator, version 0.1.0
+  .claude-plugin/plugin.json            name github-orchestrator, version 0.2.0
   hooks/hooks.json, hooks/orc-hook.sh   [inbox]
   inbox/index.html                      [inbox]
   rules/{base,python,web,unity-csharp}.md                       [review]
@@ -38,7 +38,7 @@ plugins/github-orchestrator/
     account.py    account -> token, gh and git-network runners  [core]
     gitrepo.py    git runner, status, branch metadata, sync     [core]
     config.py     .github/orchestrator.json                     [core]
-    issues.py, project.py, work.py   command groups             [core]
+    issuecmd.py, issues.py, project.py, work.py   command groups             [core]
     secretscan.py, scope.py, rules.py, findings.py, bundles.py  pure review engine [review]
     inboxlib/     store.py, server.py, client.py, commands.py   [inbox]
     reviewcmd.py, submit.py          command groups             [delivery]
@@ -226,3 +226,69 @@ Re-running `deliver` after an interruption must not land or create anything twic
 - Hooks: `Notification` (`permission_prompt`) adds an attention item that counts in the badge; it clears when dismissed, on the
   next user prompt, on `Stop`, or after 5 minutes. `SessionEnd` unregisters the session; the server stops when none is left, or
   after 12 hours without contact when no Claude process is known. Hooks must exit fast and silently when no server runs, and never fail the session.
+
+## Bug reports with media, severity, verification (0.2)
+
+Product view: `design.md` section 13. `media.py` (done) decides by content what is an image or a video; both sides use it.
+
+### Issue commands (`issuecmd.py`; shared: `issues.py`, `publishing.py`, `issuebody.py`, `attachments.py`, `issuemedia.py`, `verification.py`)
+
+- **Severity**: labels `severity:critical|major|minor` (names and colors in `text.py`, part of `required_labels()`), at most one per
+  issue. `issue create|edit --severity=...`, `issue edit --remove-severity`, `issue list --severity=...`; summaries carry `severity`.
+- **Assignees**: `issue people` -> `{"people": [{"login", "name"}]}`, everybody GitHub lets be assigned (GraphQL `assignableUsers`, all
+  pages), so that a tester can pick a colleague by name. `issue create --assignee LOGIN...`; an unknown login is `assignee_not_found`
+  and creates nothing.
+- **Attachments**: `--attachments=FILE` on `issue create`, `issue comment`, `issue verify`. FILE is JSON:
+  `{"files": [{"path": "...", "alt": "...", "sheet": "..."|null}]}`; `sheet` is the image with the frames of a video. The body refers to
+  the first file as `![any text](file:1)`, and so on; files the body does not mention go under a heading `## Ảnh và video` at the end. A video
+  always ends up alone in its paragraph (or GitHub shows a link instead of a player), its sheet right below it in a `<details>` block.
+  Files are checked by `media.inspect` before anything is created, then copied under plain names of our own (`gh` splits
+  `path#alt`, so a user's name may not go there). At most 50 files including sheets. `possible_secrets` (below) comes first.
+- **Partly failed uploads**: `gh` then creates the issue, prints its URL and exits non-zero. That is success with the warning
+  `attachments_failed` (`files`: the numbers that are missing) and no dead local path in the body. The user retries with `issue comment N --attachments`,
+  never with a second `issue create`.
+- **Secrets**: text for create, comment, edit and verify goes through `secretscan`; a finding is `possible_secrets` (`findings` masked, with line)
+  unless `--confirm-secrets`. A real token is `secret_found` and can never be confirmed. SVG files are scanned as text.
+- **Lost answer**: the connection breaks after GitHub may have created something: `creation_unclear`. `issue create` first looks for exactly one new issue of
+  this account with the same title and then succeeds with the warning `answer_lost`. Never retry blindly.
+- **Reading**: `issue media N` downloads images from the body and comments into `tmp_dir/media/N` ->
+  `{"files": [{"path", "kind", "url", "alt", "author", "association", "where": "body"|<comment url>}], "warnings"}`. Only
+  `https://github.com/user-attachments/assets/<uuid>`. The token goes to github.com only and never along a redirect. Videos are listed with
+  `path: null`; type and size are checked while downloading; at most 20 images.
+
+### Verification by a tester
+
+- Config `issue.verify`: list of kinds (default `[]`) whose finished issues wait for a tester. `project setup --verify bug` / `--no-verify`.
+- Status `needs-verify`. The issue is closed when the code lands, as before. Direct landing then sets this status instead of removing the
+  status when the kind is in `issue.verify`. A pull request is merged on GitHub, where no code of ours runs: a **closed, completed issue with
+  `status:in-review`** therefore counts as `needs-verify` when its kind is in `issue.verify`.
+- A bug reopened with GitHub's button (open, still `status:needs-verify`) keeps waiting; `passed` closes it again.
+- `issue list --status=needs-verify` lists all of these forms, `status` = `needs-verify`.
+- `issue verify N --result=passed` removes the status. `--result=failed --body-file=... [--attachments=...]` comments first, then
+  sets `status:ready` and reopens; the assignee stays. `not_waiting_for_verification` when the issue is in neither form. Safe to repeat after a failure
+  half way: never a second comment for the same text.
+- `work begin` on a reopened issue starts from the newest source, whether the old branch still exists here, on GitHub, or not:
+  a landed old branch stays untouched and the new one is `<name>-2`. Old branch with commits that never landed: work goes on there, with the warning
+  `branch_has_unlanded_commits`.
+
+### Question page: fields and files (`inboxlib/*`, `inbox/index.html`)
+
+New optional keys of a question; everything else stays as it is:
+- `fields`: up to 12 of `{"name", "label", "type": "text"|"lines"|"select", "required", "value", "hint", "options": [{"value", "label"}]}`. `value`
+  prefills. The answer gets `fields: {name: value}`; a required field left empty is refused, on the page and by the server.
+- `files`: `{"max": 1-20, "required": bool}` shows a drop zone (drag, choose, Ctrl+V for screenshots). The answer gets
+  `files: [{"path", "name", "kind", "size", "sheet": path|null, "seconds": number|null}]`.
+- `show`: up to 40 `{"path", "alt"}`, media shown inside the question, for the confirmation of a draft. Only files that `media.inspect` accepts.
+- `submit`: text of the send button.
+
+With `fields` or `files` a question may do without options and free text. Answers without them stay exactly as they are now.
+
+Uploads: `POST /api/upload?question=ID&name=...` (raw body, same token and source checks, streamed to disk, checked with `media`, size limits
+enforced while reading) -> `{"file": <random id>, "kind", "size"}`; `POST /api/upload?sheet_of=<id>` adds the frame sheet; `POST /api/upload/remove`.
+`GET /api/file?id=...` serves uploads and the files of `show`, by id only, never by path. Files live in `inbox/files/`; the server removes those of
+questions closed for more than 7 days and those of no question, at start and once an hour. `answer` carries ids; the server turns them into
+paths and refuses unknown ones.
+
+The page makes the sheet itself: 9 frames over the whole length, time stamp in each, at most 1600 px wide, PNG or JPEG below 2 MB. A video the
+browser cannot read is attached without a sheet and the page says so. CSP gains only `img-src blob:` and `media-src blob:`.
+A draft (fields, chosen files) survives a reload and a lost connection, as answers do now.

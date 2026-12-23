@@ -14,7 +14,7 @@ GROUP_MODULES = {
     "env": "project",
     "account": "project",
     "project": "project",
-    "issue": "issues",
+    "issue": "issuecmd",
     "work": "work",
     "review": "reviewcmd",
     "submit": "submit",

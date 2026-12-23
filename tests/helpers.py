@@ -140,10 +140,16 @@ class FakeGitHub(object):
     def assignees_of(self, number):
         return [person["login"] for person in self.issue(number)["assignees"]]
 
-    def fail(self, command, stderr, code=1, having=()):
-        """Make gh calls that start with `command` (and contain the arguments `having`) fail."""
+    def fail(self, command, stderr, code=1, having=(), done=False):
+        """Make gh calls that start with `command` (and contain the arguments `having`) fail. done: GitHub did what was asked,
+        only the answer got lost."""
         with self.edit() as state:
-            state["failures"].append({"command": command, "stderr": stderr, "code": code, "with": list(having)})
+            state["failures"].append({"command": command, "stderr": stderr, "code": code, "with": list(having),
+                                      "done": done})
+
+    def works_again(self):
+        with self.edit() as state:
+            state["failures"] = []
 
     def calls(self, command=""):
         """[{"args", "login", "stdin"}] of the gh calls made so far that start with `command`."""
@@ -254,7 +260,7 @@ def run_gh_here(command, env=None, input=b"", **options):
     """`subprocess.run` for ghtool: starting Python for every single gh call would take most of the time of a test."""
     if command[1:2] != [FAKE_GH]:
         return subprocess.run(command, env=env, **(dict(options, input=input) if input else options))
-    code, out, err = fake_gh.answer(command[2:], env, input)
+    code, out, err = fake_gh.answer(command[2:], env, input, options.get("cwd") or os.getcwd())
     return subprocess.CompletedProcess(command, code, out, err)
 
 

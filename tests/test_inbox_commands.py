@@ -155,6 +155,18 @@ class LifecycleTest(CommandCase):
         self.assertEqual(self.orc("ask", "--file", "missing.json")["error"], "file_not_readable")
         self.assertEqual(self.orc("ask", "--file", ORC)["error"], "question_file_invalid")
 
+    def test_show_is_relative_to_the_folder_of_the_command(self):
+        self.orc("start")
+        folder = os.path.join(self.root, "tài liệu")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "lỗi.png"), "wb") as handle:
+            handle.write(b"\x89PNG\r\n\x1a\n")
+        shown = {"text": "Tạo issue?", "show": [{"path": "lỗi.png", "alt": "Màn hình"}]}
+        self.assertTrue(self.ask(shown, cwd=folder)["ok"])
+        self.assertEqual(self.ask(shown)["error"], "file_not_readable")
+        stored, = self.orc("list")["questions"]
+        self.assertTrue(os.path.samefile(stored["show"][0]["path"], os.path.join(folder, "lỗi.png")))
+
     def test_answer_from_a_file_and_outdated(self):
         self.orc("start")
         first, second = self.ask({"text": "Một?"}, {"text": "Hai?"})["ids"]

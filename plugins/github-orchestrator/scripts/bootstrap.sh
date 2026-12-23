@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prepares git 2.38+, Python 3.8+ and the GitHub CLI 2.94+ for the github-orchestrator plugin on macOS and Linux.
+# Prepares git 2.38+, Python 3.8+ and the GitHub CLI 2.99+ for the github-orchestrator plugin on macOS and Linux.
 #
 # Prints exactly ONE line of JSON on stdout and exits 0 when everything is ready, 1 otherwise.
 # --detect-only only reports what is missing. The default mode also installs the missing items (Homebrew or the
@@ -11,11 +11,11 @@
 #
 # POSIX sh only (no bash features). Keep this file UTF-8 without BOM and LF-only.
 
-# Oldest versions that work: `git merge-tree --write-tree` needs git 2.38; `gh issue create --parent / --blocked-by`
-# needs gh 2.94.
+# Oldest versions that work: `git merge-tree --write-tree` needs git 2.38; `gh issue create --attach`
+# needs gh 2.99.
 MIN_PYTHON=3.8
 MIN_GIT=2.38
-MIN_GH=2.94
+MIN_GH=2.99
 # One budget for every install command together, well below the agent's 10-minute command timeout.
 INSTALL_BUDGET_SECONDS=500
 # Below this much remaining budget no new install is started.

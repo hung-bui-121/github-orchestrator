@@ -18,7 +18,10 @@ class EnvCheckTest(helpers.RepoTestCase):
         result = self.ok("env", "check")
         self.assertEqual((result["ready"], result["problems"]), (True, []))
         self.assertEqual(result["account"], {"login": "alice", "source": "only"})
-        self.assertEqual(result["repository"]["permission"], "WRITE")
+        self.assertEqual((result["repository"]["permission"], result["repository"]["private"]), ("WRITE", True))
+        with self.github.edit_repo() as repo:
+            repo["private"] = False
+        self.assertIs(self.ok("env", "check")["repository"]["private"], False)
         self.assertEqual((result["missing_labels"], self.warning_codes(result)), ([], ["not_configured"]))
         self.assertTrue(os.path.isdir(result["tmp_dir"]))
 
@@ -98,7 +101,8 @@ class SetupTest(helpers.RepoTestCase):
         self.assertEqual(json.loads(self.read(config.CONFIG_PATH)),
                          {"version": 1, "base_branch": "main", "delivery": {"mode": "direct"},
                           "issue": {"optional_for": ["chore", "docs"]}, "checks": ["npm test", "npm run lint"]})
-        self.assertEqual(result["labels_created"], ["chore"] + [text.status_label(name) for name in text.STATUSES])
+        self.assertEqual(result["labels_created"], ["chore"] + [text.status_label(name) for name in text.STATUSES]
+                         + [text.severity_label(name) for name in text.SEVERITIES])
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
         for kind in ("feature", "bug", "chore"):
@@ -117,6 +121,15 @@ class SetupTest(helpers.RepoTestCase):
         helpers.write_file(self.folder, "checks.txt", "\n")
         self.fails("no_checks_in_file", "project", "setup", "--check-file", self.folder + "/checks.txt")
         self.fails("usage_error", "project", "setup", "--no-checks", "--check", "x")
+
+    def test_kinds_that_a_tester_checks(self):
+        self.assertNotIn("verify", self.ok("project", "setup")["config"]["issue"])
+        result = self.ok("project", "setup", "--verify", "bug", "feature", "bug")
+        self.assertEqual(result["config"]["issue"], {"optional_for": ["chore", "docs"], "verify": ["bug", "feature"]})
+        self.assertFalse(self.ok("project", "setup")["config_changed"])
+        self.assertEqual(self.ok("project", "setup", "--no-verify")["config"]["issue"]["verify"], [])
+        self.fails("usage_error", "project", "setup", "--no-verify", "--verify", "bug")
+        self.fails("usage_error", "project", "setup", "--verify", "lỗi")
 
     def test_where_the_settings_take_effect(self):
         self.git("push", "--quiet", "origin", "main:develop")

@@ -13,7 +13,7 @@ from .gitrepo import GitResult
 
 HOST = "github.com"
 GH_PATH_ENV = "ORC_GH"  # gh to use, e.g. gh_cmd from the bootstrap; a .py file runs with this Python
-MIN_GH_VERSION = (2, 94)  # first version with issue parents and blocked-by
+MIN_GH_VERSION = (2, 99)  # first version with `--attach`
 WINDOWS_GH_FOLDERS = (("ProgramFiles", "GitHub CLI"), ("ProgramFiles(x86)", "GitHub CLI"),
                       ("LOCALAPPDATA", "Microsoft\\WinGet\\Links"))
 # winget's per-user package, when it could not create the link in Links
