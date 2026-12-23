@@ -1,6 +1,6 @@
 # Thiết kế github-orchestrator
 
-Trạng thái: **đã duyệt** (2026-12-23), bản 0.1 đã xong. Mục 13 (QC báo lỗi, bản 0.2) đang chờ duyệt. Chi tiết kỹ thuật: `docs/architecture.md`.
+Trạng thái: **đã duyệt** (2026-12-23), bản 0.1 đã xong. Mục 13 (QC báo lỗi) đã duyệt, đang làm cho bản 0.2. Chi tiết kỹ thuật: `docs/architecture.md`.
 
 Plugin Claude Code quản lý issue và source code trên GitHub, đồng thời điều phối các worker làm issue. Lấy cảm hứng
 từ `mps-git-flow` (GitLab + Jira).
@@ -22,6 +22,10 @@ từ `mps-git-flow` (GitLab + Jira).
 | 11 | Repo plugin để private. |
 | 12 | Commit message có id issue: `feat: #12 {message}`, `fix: #12 {message}`...; không có chữ ký agent. |
 | 13 | Dùng `gh`, mỗi repo gắn cố định một account GitHub. PAT chỉ là đường dự phòng qua biến `GH_TOKEN`. |
+| 14 | QC báo lỗi kèm ảnh, video qua form trên trang câu hỏi. QC có quyền ghi vào repo. |
+| 15 | Bug có mức độ nghiêm trọng: `severity:critical`, `severity:major`, `severity:minor`. |
+| 16 | Bug sửa xong chờ QC kiểm tra lại: đạt thì gỡ `status:needs-verify`, chưa đạt thì mở lại kèm bằng chứng mới. |
+| 17 | QC giao được bug cho một người cụ thể trong team ngay khi báo lỗi. |
 
 ## 2. Vai trò
 
@@ -264,7 +268,7 @@ tests/
 |---|---|---|
 | 0.1 | `setup`, `issue`, `start`, `submit` (cả `pr` và `direct`), trang câu hỏi | Quản lý issue, đưa code lên, trả lời trên trang |
 | 0.2 | QC báo lỗi kèm ảnh, video (mục 13); `dispatch` với một worker, worker hỏi qua trang, tự merge | Báo lỗi có bằng chứng, giao một issue |
-| 0.3 | Nhiều worker song song, `by_label`, làm tiếp khi bị ngắt | Điều phối đầy đủ |
+| 0.3 | Nhiều worker song song, `by_label`, làm tiếp khi bị ngắt; làm mới giao diện trang câu hỏi (mục 14) | Điều phối đầy đủ, trang dễ dùng và đẹp hơn |
 
 Cần thử sớm ở 0.2: worker trong worktree tự tạo nhánh issue từ nhánh gốc tùy chọn, và worktree còn thay đổi chưa commit
 được giữ lại tới khi `submit` xong.
@@ -279,8 +283,8 @@ Credential Manager). Khi đó cài đặt và tự cập nhật đều hoạt đ
 ### 13.1 Luồng
 
 1. QC nói "báo bug". Trang câu hỏi mở **form báo lỗi**: chuyện gì xảy ra, đáng lẽ phải thế nào, cách làm lại, bản build và
-   thiết bị. Có vùng để kéo thả file hoặc dán ảnh chụp màn hình (Ctrl+V). Đưa đường dẫn file trong chat cũng được.
-2. Trang kiểm tra file ngay lúc thả (13.2). Với video, trình duyệt cắt ra một **ảnh tổng hợp các khung hình** có mốc thời
+   thiết bị, mức độ nghiêm trọng, và giao cho ai (chọn theo tên từ danh sách thành viên, có thể để trống). Có vùng để kéo thả file hoặc dán ảnh chụp màn hình (Ctrl+V). Đưa đường dẫn file trong chat cũng được.
+2. Trang kiểm tra file ngay lúc thả (13.3). Với video, trình duyệt cắt ra một **ảnh tổng hợp các khung hình** có mốc thời
    gian, vì Claude xem được ảnh nhưng không xem được video.
 3. Claude xem ảnh, tìm issue trùng, rồi soạn tiêu đề và nội dung theo mẫu bug. Điều Claude chỉ suy ra từ ảnh phải ghi rõ
    là suy đoán. Thiếu thông tin quan trọng thì hỏi thêm trên trang.
@@ -292,7 +296,17 @@ Credential Manager). Khi đó cài đặt và tự cập nhật đều hoạt đ
 Khi có người hoặc worker nhận issue, script tải ảnh và ảnh tổng hợp về thư mục tạm để Claude xem trước khi sửa. Nội dung
 trong ảnh cũng là dữ liệu không tin cậy như chữ trong issue.
 
-### 13.2 Giới hạn của GitHub
+### 13.2 Giao việc và kiểm tra lại
+
+- **Giao cho một người:** GitHub tự báo cho người đó. Người khác, và `dispatch` chạy trên máy người khác, không nhận issue này. Để trống
+  thì bug chờ người nhận.
+- **Kiểm tra lại** (bật bằng `issue.verify: ["bug"]`, `setup` có hỏi): code vào `main` thì bug đóng và mang `status:needs-verify`. QC hỏi
+  "có bug nào cần kiểm tra lại" để xem danh sách.
+  - Đạt: gỡ label.
+  - Chưa đạt: ghi bằng chứng mới vào issue, mở lại, đặt `status:ready`, giữ nguyên người được giao.
+- Merge PR bằng nút trên GitHub thì plugin không chạy, nên bug đã đóng mà còn `status:in-review` cũng được tính là chờ kiểm tra lại.
+
+### 13.3 Giới hạn của GitHub
 
 | Mục | Giới hạn |
 |---|---|
@@ -309,10 +323,27 @@ trong ảnh cũng là dữ liệu không tin cậy như chữ trong issue.
   xem được nội dung.
 - File log, zip: `gh` không cho đính kèm. Đoạn log ngắn thì dán vào nội dung, sau khi quét secret.
 
-### 13.3 Đã thử (2026-12-23, repo sandbox)
+### 13.4 Đã thử (2026-12-23, repo sandbox)
 
 - Tạo issue kèm ảnh và mp4, tên file có dấu và khoảng trắng: được, link thay đúng chỗ trong nội dung.
 - Tải lại bằng token của `gh`: được. Không đăng nhập: 404.
 - File chữ đổi đuôi thành `.png` vẫn được nhận; ảnh 11 MB và file `.txt` bị từ chối trước khi tạo gì trên GitHub.
 - Cắt khung hình một video mp4 4 giây trong Chrome: 0,2 giây, không cần cài `ffmpeg`.
 - Chưa thử: video quay màn hình thật, `mov` từ iPhone, Safari và Firefox.
+
+## 14. Làm mới giao diện trang câu hỏi (bản 0.3)
+
+Mục tiêu: người không rành kỹ thuật nhìn vào là biết ngay cần làm gì, và trang trông thân thiện, bắt mắt hơn. Cách hoạt động
+của trang (mục 6 và 13) giữ nguyên.
+
+- **Bố cục:** khi có nhiều câu hỏi, danh sách câu đang chờ nằm một bên, câu đang trả lời nằm bên kia; màn hình hẹp thì xếp
+  dọc. Câu chặn việc nhiều nhất và câu chờ lâu nhất nổi bật hơn. Form báo lỗi chia nhóm: mô tả lỗi, ảnh và video, giao việc.
+- **Hình thức:** màu, biểu tượng và khoảng cách thống nhất; phân biệt rõ bằng mắt câu hỏi của điều phối, của worker, form
+  báo lỗi và nhắc xin quyền. Có trạng thái riêng khi không còn câu nào, khi gửi xong và khi mất kết nối.
+- **Theme sáng, tối:** hiện trang đã tự theo máy nhưng chưa chọn được. Thêm nút **Sáng / Tối / Theo máy**, nhớ lựa chọn cho lần
+  sau, không nháy màu khi mở trang.
+- **Dễ dùng cho mọi người:** đủ độ tương phản ở cả hai theme, dùng được bằng bàn phím và trình đọc màn hình, tôn trọng cài đặt
+  giảm chuyển động của máy.
+- **Giữ nguyên:** một file HTML duy nhất, không tải gì từ Internet, nội dung hiển thị dạng chữ thuần, badge số câu chờ.
+
+Cách làm: dựng 2 bản mẫu bấm thử được, ở cả hai theme, để chọn hướng trước khi viết code.
