@@ -1,0 +1,404 @@
+"""Trials against the real GitHub. They create issues, pull requests and commits on the main branch of the given repository.
+
+    python tests/sandbox/run.py OWNER/REPO [scenario ...]
+
+Only for a private throwaway repository set up with `--mode=direct --verify bug`. Scenarios run side by side, each in clones of its own.
+Reviewer replies are written by the script; the reviewers themselves are not tested here.
+"""
+import concurrent.futures
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import zlib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ORC = os.path.join(ROOT, "plugins", "github-orchestrator", "scripts", "orc.py")
+RUN = time.strftime("%m%d%H%M%S")
+PRIVATE = "ghi chú riêng.txt"
+LIST_LAG_SECONDS = 25  # GitHub lists a changed label a few seconds late
+
+
+def png(color, size=(64, 40)):
+    rows = b"".join(b"\0" + bytes(color) * size[0] for _ in range(size[1]))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", *size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def mp4():
+    def box(kind, data):
+        return struct.pack(">I", 8 + len(data)) + kind + data
+    return box(b"ftyp", b"isom\0\0\2\0isomiso2mp41") + box(b"mdat", b"\0" * 500)
+
+
+def until(check, seconds=LIST_LAG_SECONDS):
+    """The first true value of check(), or its last one."""
+    end = time.time() + seconds
+    while True:
+        value = check()
+        if value or time.time() > end:
+            return value
+        time.sleep(2)
+
+
+class Clone:
+    def __init__(self, folder, repository, name):
+        self.path, self.repository, self.name = os.path.join(folder, name), repository, name
+        self.command(["git", "clone", "-q", "https://github.com/%s.git" % repository, self.path], folder)
+        self.git("config", "user.name", "Sandbox " + name)
+        self.git("config", "user.email", name + "@example.com")
+        self.count = 0
+
+    @staticmethod
+    def command(args, cwd):
+        done = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+        if done.returncode:
+            raise AssertionError("%s: %s" % (" ".join(args[:4]), done.stderr.strip()[-400:]))
+        return done.stdout.strip()
+
+    def git(self, *args):
+        return self.command(["git"] + list(args), self.path)
+
+    def gh(self, *args):
+        return self.command([shutil.which("gh")] + list(args) + ["-R", self.repository], self.path)
+
+    def orc(self, *args, error=None):
+        done = subprocess.run([sys.executable, "-B", ORC] + [str(arg) for arg in args], cwd=self.path, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, encoding="utf-8", env=dict(os.environ, ORC_INBOX_OPEN="0", PYTHONIOENCODING="utf-8"))
+        try:
+            result = json.loads(done.stdout)
+        except ValueError:
+            raise AssertionError("no JSON from %s: %s" % (args, (done.stdout + done.stderr)[-400:]))
+        if result.get("error") != error:
+            raise AssertionError("%s: expected %s, got %s" % (" ".join(map(str, args[:3])), error or "success", json.dumps(result, ensure_ascii=False)[:700]))
+        return result
+
+    def file(self, content, suffix=".txt"):
+        """A file outside the working folder."""
+        self.count += 1
+        path = os.path.join(self.path, ".git", "orc", "e2e-%d%s" % (self.count, suffix))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(content if isinstance(content, bytes) else content.encode("utf-8"))
+        return path
+
+    def write(self, name, content):
+        with open(os.path.join(self.path, name), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+
+    def read(self, name):
+        with open(os.path.join(self.path, name), encoding="utf-8") as handle:
+            return handle.read()
+
+    def push_as_colleague(self, name, content):
+        self.git("checkout", "-q", "main")
+        for attempt in range(6):
+            self.git("fetch", "-q")
+            self.git("reset", "-q", "--hard", "origin/main")
+            self.write(name, content)
+            self.git("add", name)
+            self.git("commit", "-qm", "docs: đồng nghiệp sửa %s" % name)
+            try:
+                return self.git("push", "-q", "origin", "main")
+            except AssertionError:
+                if attempt == 5:
+                    raise
+
+    def issue(self, kind, title, *options, body="Nội dung thử.", error=None):
+        result = self.orc("issue", "create", "--kind=" + kind, "--title-file=" + self.file("[e2e %s] %s" % (RUN, title)),
+                          "--body-file=" + self.file(body), *options, error=error)
+        return result.get("number")
+
+    def attachments(self, *files):
+        return "--attachments=" + self.file(json.dumps({"files": [dict({"alt": "", "sheet": None}, **item) for item in files]}))
+
+    def review(self, *wanted, committed=()):
+        """Both reviews: `wanted` and what is `committed` already are in scope, every other changed file is not."""
+        bundle = self.orc("review", "bundle")
+        with open(bundle["scope_bundle"], encoding="utf-8") as handle:
+            identity = re.search(r"Bundle-ID\W+([0-9a-f]{32})", handle.read()).group(1)
+        lines = ["%s: %s" % ("in_scope" if path in wanted + tuple(committed) else "out_of_scope", path)
+                 for path in sorted(set(bundle["uncommitted"]) | set(wanted) | set(committed))]
+        verdict = "FAIL" if any(line.startswith("out") for line in lines) else "PASS"
+        self.orc("review", "scope", "--result-file=" + self.file("FILES:\n%s\n\nBUNDLE: %s\nVERDICT: %s\n" % ("\n".join(lines), identity, verdict)))
+        if bundle["code_bundle"]:
+            self.orc("review", "code", "--result-file=" + self.file("FINDINGS: none\nBUNDLE: %s\n" % identity))
+        return bundle
+
+    def commit(self, *wanted, committed=(), error=None):
+        self.review(*wanted, committed=committed)
+        return self.orc("submit", "commit", "--files-from=" + self.file("\n".join(wanted)), error=error)
+
+    def deliver(self, *options):
+        """As the submit skill does it: try again while other people keep landing work."""
+        for _ in range(6):
+            try:
+                return self.orc("submit", "deliver", *options)
+            except AssertionError as failure:
+                if "base_keeps_moving" not in str(failure):
+                    raise
+                time.sleep(3)
+        raise AssertionError("main kept moving")
+
+    def merge(self, number):
+        def merged():
+            try:
+                self.gh("pr", "merge", str(number), "--squash", "--delete-branch=false")
+                return True
+            except AssertionError:
+                return False
+        assert until(merged, 40), "pull request %s cannot be merged" % number
+
+    def state(self, number):
+        issue = self.orc("issue", "get", number)["issue"]
+        return issue
+
+    def on_main(self, name):
+        self.git("fetch", "-q")
+        return subprocess.run(["git", "show", "origin/main:" + name], cwd=self.path, stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode == 0
+
+
+def expect(actual, wanted, what):
+    assert actual == wanted, "%s: expected %r, got %r" % (what, wanted, actual)
+
+
+def waiting(clone, number):
+    return until(lambda: number in [item["number"] for item in clone.orc("issue", "list", "--status=needs-verify")["issues"]])
+
+
+# --- scenarios --------------------------------------------------------------------------------------------------------
+
+
+def bug_round(clone, number, name, content, *options):
+    begun = clone.orc("work", "begin", "--issue=%d" % number)
+    clone.write(name, content)
+    clone.write(PRIVATE, "không được đưa lên\n")
+    committed = clone.commit(name)
+    assert PRIVATE in committed["left_uncommitted"], "the private file is not reported"
+    os.remove(os.path.join(clone.path, PRIVATE))
+    return begun, clone.deliver(*options)
+
+
+def direct(make):
+    """Bug with media, landed directly beside a colleague's push, sent back by the tester, fixed again."""
+    dev, colleague = make("direct"), make("direct-colleague")
+    picture = png((200, 30, 30))
+    number = dev.issue("bug", "Nút Lưu bị mờ", "--severity=major", "--ready", dev.attachments(
+        {"path": dev.file(picture, ".png"), "alt": 'Nút "Lưu" [mờ]'}, {"path": dev.file(mp4(), ".mp4"), "sheet": dev.file(png((1, 2, 3)), ".png")}),
+        body="## Chuyện gì xảy ra\n![x](file:1)\n\n## Cách làm lại lỗi\n1. Mở\n2. Bấm\n\n![](file:2)\n")
+    media = dev.orc("issue", "media", number)
+    expect([item["kind"] for item in media["files"]], ["image", "video", "image"], "media in the issue")
+    with open(media["files"][0]["path"], "rb") as handle:
+        expect(hashlib.sha256(handle.read()).digest(), hashlib.sha256(picture).digest(), "downloaded picture")
+    name = "direct-%s.txt" % RUN
+    colleague.push_as_colleague("colleague-%s.txt" % RUN, "x\n")
+    _, delivered = bug_round(dev, number, name, "một\n")
+    expect((delivered["mode"], delivered["issue_closed"], delivered["issue_status"]), ("direct", True, "needs-verify"), "delivery")
+    dev.git("fetch", "-q")
+    expect(len(dev.git("log", "-1", "--format=%P", delivered["commit"]).split()), 1, "parents of the landed commit")
+    assert dev.git("log", "-1", "--format=%s", delivered["commit"]).startswith("fix: #%d [e2e" % number)
+    assert not re.search("claude|anthropic|co-authored", dev.git("log", "-1", "--format=%B", delivered["commit"]), re.IGNORECASE)
+    assert dev.on_main(name) and not dev.on_main(PRIVATE) and dev.on_main("colleague-%s.txt" % RUN)
+    assert waiting(dev, number), "the bug is not listed for the tester"
+    back = dev.orc("issue", "verify", number, "--result=failed", "--body-file=" + dev.file("Vẫn mờ ![x](file:1)"),
+                   dev.attachments({"path": dev.file(png((9, 99, 9)), ".png")}))
+    expect((back["reopened"], back["status"]), (True, "ready"), "sent back")
+    assert "user-attachments/assets" in dev.state(number)["comments"][-1]["body"]
+    bug_round(dev, number, name, "hai\n")
+    dev.orc("issue", "verify", number, "--result=passed")
+    issue = dev.state(number)
+    expect((issue["state"], issue["status"], issue["severity"]), ("closed", None, "major"), "after the tester passed it")
+
+
+def pull_request(make):
+    """The same through pull requests, merged on GitHub, with the main branch moving in between."""
+    dev, colleague = make("pr"), make("pr-colleague")
+    number, name = dev.issue("bug", "Chữ tràn khung", "--severity=minor", "--ready"), "pr-%s.txt" % RUN
+    first, delivered = bug_round(dev, number, name, "một\n", "--mode=pr")
+    expect((delivered["mode"], delivered["action"]), ("pr", "created"), "first delivery")
+    expect(dev.state(number)["status"], "in-review", "status")
+    colleague.push_as_colleague("pr-colleague-%s.txt" % RUN, "x\n")
+    updated = dev.deliver("--mode=pr")
+    expect((updated["action"], updated["number"]), ("updated", delivered["number"]), "second delivery")
+    dev.merge(delivered["number"])
+    assert until(lambda: dev.state(number)["state"] == "closed"), "GitHub did not close the issue"
+    assert waiting(dev, number), "a merged pull request is not listed for the tester"
+    dev.orc("issue", "verify", number, "--result=failed", "--body-file=" + dev.file("Vẫn tràn"))
+    second, delivered = bug_round(dev, number, name, "hai\n", "--mode=pr")
+    expect(second["branch"], first["branch"] + "-2", "branch of the second round")
+    dev.merge(delivered["number"])
+    assert until(lambda: dev.state(number)["state"] == "closed")
+    dev.orc("issue", "verify", number, "--result=passed")
+    dev.git("fetch", "-q")
+    expect(dev.git("show", "origin/main:" + name), "hai", "content on main")
+    dev.git("push", "-q", "origin", "--delete", first["branch"], second["branch"])
+
+
+def conflict(make):
+    """Two people change the same line; the source moves again while the user combines."""
+    dev, colleague, name = make("conflict"), make("conflict-colleague"), "conflict-%s.txt" % RUN
+    colleague.push_as_colleague(name, "đầu\n1\n2\n3\n4\ngốc\n")
+    number = dev.issue("feature", "Đổi dòng cuối")
+    dev.orc("work", "begin", "--issue=%d" % number)
+    dev.write(name, "đầu\n1\n2\n3\n4\ncủa tôi\n")
+    colleague.push_as_colleague(name, "đầu\n1\n2\n3\n4\ncủa bạn\n")
+    expect(dev.orc("review", "bundle", error="sync_conflict")["files"], [name], "files in conflict")
+    assert dev.read(name).endswith("của tôi\n"), "a conflict changed the file"
+    dev.write(name, "đầu\n1\n2\n3\n4\ncủa tôi và bạn\n")
+    colleague.push_as_colleague(name, "SỬA GẤP\n1\n2\n3\n4\ncủa bạn\n")
+    listed = "--resolved-from=" + dev.file(name)
+    expect(dev.orc("work", "sync", listed, error="resolved_files_mismatch")["changed_upstream"], [name], "newer change")
+    dev.orc("work", "sync", error="sync_conflict")
+    dev.write(name, "SỬA GẤP\n1\n2\n3\n4\ncủa tôi và bạn\n")
+    dev.orc("work", "sync", listed)
+    dev.commit(name)
+    dev.deliver()
+    dev.git("fetch", "-q")
+    expect(dev.git("show", "origin/main:" + name), "SỬA GẤP\n1\n2\n3\n4\ncủa tôi và bạn", "combined content")
+    expect(dev.state(number)["state"], "closed", "feature issue")
+
+
+def race(make):
+    """Three people land at the same moment."""
+    clones = [make("race-%d" % index) for index in range(3)]
+
+    def prepare(clone):
+        number = clone.issue("feature", "Chạy đua " + clone.name)
+        clone.orc("work", "begin", "--issue=%d" % number)
+        clone.write("%s-%s.txt" % (clone.name, RUN), "x\n")
+        clone.commit("%s-%s.txt" % (clone.name, RUN))
+        return number
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        numbers = list(pool.map(prepare, clones))
+        list(pool.map(lambda clone: clone.deliver(), clones))
+    subjects = clones[0].git("fetch", "-q") or clones[0].git("log", "-60", "--format=%s", "origin/main").splitlines()
+    for clone, number in zip(clones, numbers):
+        assert clone.on_main("%s-%s.txt" % (clone.name, RUN)), "%s lost its work" % clone.name
+        expect(len([line for line in subjects if line.startswith("feat: #%d " % number)]), 1, "commits of #%d" % number)
+        expect(clone.state(number)["state"], "closed", "issue #%d" % number)
+
+
+def issues(make):
+    """Relations, people, labels, search, refusals that must create nothing."""
+    clone = make("issues")
+    assert clone.orc("env", "check")["repository"]["private"] is True
+    me = clone.orc("account", "list")["accounts"][0]["login"]
+    assert me in [person["login"] for person in clone.orc("issue", "people")["people"]]
+    parent = clone.issue("feature", "Việc lớn")
+    first = clone.issue("chore", "Việc trước", "--parent=%d" % parent, "--ready")
+    second = clone.issue("feature", "Việc sau, closes #%d" % first, "--parent=%d" % parent, "--blocked-by", first, "--assignee", me)
+    issue = clone.state(second)
+    expect((issue["parent"]["number"], [item["number"] for item in issue["blocked_by"]], issue["assignees"]), (parent, [first], [me]), "relations")
+    clone.orc("work", "begin", "--issue=%d" % second, error="issue_blocked")
+    clone.orc("work", "begin", "--issue=%d" % second, "--ignore-blocked")
+    clone.write("issues-%s.txt" % RUN, "x\n")
+    assert "closes issue #%d" % first in clone.commit("issues-%s.txt" % RUN)["subject"]
+    clone.deliver()
+    time.sleep(4)
+    expect(clone.state(first)["state"], "open", "an issue that is only mentioned")
+    clone.orc("issue", "edit", first, "--kind=bug", "--severity=critical", "--title-file=" + clone.file("[e2e %s] Đổi tên" % RUN))
+    clone.orc("issue", "status", first, "--to=blocked")
+    issue = clone.state(first)
+    expect((issue["kind"], issue["severity"], issue["status"]), ("bug", "critical", "blocked"), "edited issue")
+    assert until(lambda: first in [item["number"] for item in clone.orc("issue", "list", "--severity=critical")["issues"]])
+    for error, options, body in (
+            ("assignee_not_found", ["--assignee", "khong-co-ai-ten-nay-%s" % RUN], "x"), ("possible_secrets", [], "mật khẩu: Hunter2secret"),
+            ("secret_found", ["--confirm-secrets"], "token ghp_" + "aB3dE5fG7h" * 3 + "Zq9XwV"),
+            ("file_type_not_supported", [clone.attachments({"path": clone.file(b"not a picture", ".png")})], "x")):
+        clone.issue("bug", "KHÔNG ĐƯỢC TẠO", *options, body=body, error=error)
+    time.sleep(3)
+    found = clone.gh("issue", "list", "--state", "all", "--limit", "60", "--json", "title", "-q", ".[].title")
+    assert "[e2e %s] KHÔNG ĐƯỢC TẠO" % RUN not in found, "a refused issue was created"
+    clone.orc("issue", "comment", first, "--body-file=" + clone.file("Bình luận"))
+    clone.orc("issue", "verify", first, "--result=passed", error="not_waiting_for_verification")
+    for number in (first, parent):
+        clone.orc("issue", "close", number, "--reason=not-planned")
+    expect(clone.state(first)["status"], None, "status of a closed issue")
+
+
+def safety(make):
+    """A token never leaves the computer; files nobody approved are refused; work without an issue only for chores."""
+    clone, name = make("safety"), "safety-%s.txt" % RUN
+    clone.orc("work", "begin", "--kind=feature", "--title-file=" + clone.file("x"), error="issue_required")
+    clone.orc("work", "begin", "--kind=chore", "--title-file=" + clone.file("[e2e %s] Dọn dẹp" % RUN))
+    clone.write(name, "token = 'ghp_" + "aB3dE5fG7h" * 3 + "Zq9XwV'\n")
+    clone.commit(name, error="secret_found")
+    clone.write(name, "sạch\n")
+    clone.write(PRIVATE, "x\n")
+    clone.review(name)
+    clone.orc("submit", "commit", "--files-from=" + clone.file(name + "\n" + PRIVATE), error="files_not_approved")
+    clone.write(name, "sửa sau review\n")
+    clone.orc("submit", "commit", "--files-from=" + clone.file(name), error="review_stale")
+    clone.commit(name)
+    clone.deliver()
+    assert clone.on_main(name) and not clone.on_main(PRIVATE)
+    expect(clone.read(PRIVATE), "x\n", "the private file")
+
+
+def shared_branch(make):
+    """Somebody else already pushed work for the issue: nothing of theirs is rewritten."""
+    dev, other, name = make("shared"), make("shared-other"), "shared-%s.txt" % RUN
+    number = dev.issue("feature", "Làm chung")
+    branch = "feature/%d-lam-chung" % number
+    other.git("checkout", "-qb", branch)
+    other.write(name, "của người kia\n")
+    other.git("add", name)
+    other.git("commit", "-qm", "feat: phần của người kia")
+    other.git("push", "-q", "origin", branch)
+    theirs = other.git("rev-parse", "HEAD")
+    dev.orc("work", "begin", "--issue=%d" % number, error="issue_branch_on_github")
+    begun = dev.orc("work", "begin", "--issue=%d" % number, "--continue")
+    expect((begun["branch"], begun["may_rewrite"]), (branch, False), "continued branch")
+    dev.write("shared-mine-%s.txt" % RUN, "của tôi\n")
+    other.git("fetch", "-q")
+    other.push_as_colleague("shared-main-%s.txt" % RUN, "x\n")
+    dev.commit("shared-mine-%s.txt" % RUN, committed=[name])  # the reviewers see the work of the other person too
+    delivered = dev.deliver("--mode=pr")
+    dev.git("fetch", "-q")
+    dev.git("merge-base", "--is-ancestor", theirs, "origin/" + branch)
+    dev.merge(delivered["number"])
+    dev.git("push", "-q", "origin", "--delete", branch)
+    assert dev.on_main(name) and dev.on_main("shared-mine-%s.txt" % RUN)
+
+
+SCENARIOS = [direct, pull_request, conflict, race, issues, safety, shared_branch]
+
+
+def main():
+    if len(sys.argv) < 2 or "/" not in sys.argv[1]:
+        sys.exit(__doc__)
+    if not shutil.which("gh"):
+        sys.exit("gh is not on the PATH")
+    repository, names = sys.argv[1], sys.argv[2:]
+    chosen = [item for item in SCENARIOS if not names or item.__name__ in names]
+    folder = tempfile.mkdtemp(prefix="orc-sandbox-")
+
+    def run(scenario):
+        start = time.time()
+        try:
+            scenario(lambda name: Clone(folder, repository, name))
+            problem = None
+        except Exception as error:  # noqa: BLE001 - reported below
+            where = [line for line in traceback.extract_tb(error.__traceback__) if line.filename == __file__ and line.name == scenario.__name__]
+            problem = "line %s: %s" % (where[-1].lineno if where else "?", error or type(error).__name__)
+        print("%-5s %-14s %5.1fs  %s" % ("ok" if not problem else "FAIL", scenario.__name__, time.time() - start, problem or ""), flush=True)
+        return problem
+    with concurrent.futures.ThreadPoolExecutor(len(chosen)) as pool:
+        failed = [item for item in pool.map(run, chosen) if item]
+    print("%d scenarios, %d failed; clones in %s" % (len(chosen), len(failed), folder))
+    sys.exit(bool(failed))
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    main()

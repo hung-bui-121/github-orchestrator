@@ -1,8 +1,7 @@
-# Architecture (0.1)
+# Architecture
 
 Technical contract for the plugin. Product decisions live in `docs/design.md` (Vietnamese); when the two disagree,
-`design.md` wins. 0.1 covers `setup`, `issue`, `start`, `submit` and the question page. `dispatch` (workers) is 0.2: do
-not build it, but keep every command usable from inside a linked git worktree.
+`design.md` wins. Every command works from inside a linked git worktree.
 
 ## Ground rules
 
@@ -107,8 +106,7 @@ the warning `not_configured`. Invalid file: `config_invalid` (stop; never fall b
  "issue": {"optional_for": ["chore", "docs"]}, "checks": [], "checks_timeout_seconds": 900}
 ```
 
-`delivery.auto_merge` and `workers` are accepted and validated for shape, but have no effect in 0.1. Unknown keys: the
-warning `config_unknown_key`.
+`delivery.auto_merge` and `workers`: see "Workers". Unknown keys: the warning `config_unknown_key`.
 
 ## Names
 
@@ -292,3 +290,52 @@ paths and refuses unknown ones.
 The page makes the sheet itself: 9 frames over the whole length, time stamp in each, at most 1600 px wide, PNG or JPEG below 2 MB. A video the
 browser cannot read is attached without a sheet and the page says so. CSP gains only `img-src blob:` and `media-src blob:`.
 A draft (fields, chosen files) survives a reload and a lost connection, as answers do now.
+
+## Workers (0.3: dispatch, automatic landing, several at once, going on after an interruption)
+
+Product view: `design.md` sections 2, 4.1, 4.2, 5.3. The main session coordinates and never writes the code of an issue; workers (subagents) write code
+and never commit, push or touch GitHub; `orc.py` keeps the rules. Module group `dispatch`; `orc.py -C FOLDER ...` runs any command as if started there.
+
+### Folders
+
+We create the worktrees ourselves: `<main folder>/.claude/worktrees/issue-<N>` (inside the project, so that a worker needs no extra permission; excluded through
+`.git/info/exclude`). They survive the end of the session, unlike those of Claude Code. After creation the commands of `workers.setup` run in it (for example
+`npm ci`), because ignored files are missing there. A linked worktree used as the main folder works too: `<main folder>` is the first entry of `git worktree list`.
+
+### Commands
+
+- `dispatch plan [--issue N ...]` -> `{"ready": [{number, title, kind, severity, milestone, labels, agent}], "skipped": [{number, title, reason, ...}], "running": n, "free_slots": n}`.
+  Ready: open, `status:ready`, a kind, not blocked by an open issue, no open sub-issues, unassigned or assigned to this account. Order: severity, then number.
+  With `--issue` the same rules apply and every refusal is named. `agent`: from `workers.by_label`, else `workers.default_agent`.
+- `dispatch take N` claims and prepares one issue: checks the rules of `plan` again and `max_parallel` (`no_free_slot`), assigns this account, sets
+  `status:in-progress`, reads the issue again (somebody else assigned meanwhile: give it back, `issue_taken`), creates the worktree and the branch as `work begin`
+  does (a reopened bug included), runs `workers.setup`, downloads media as `issue media` does, writes `task.md` into the worktree's `tmp_dir` (issue, comments of
+  people with write access only, media paths, checks, rules, everything marked as data). -> `{"number", "folder", "branch", "task_file", "agent", "model": null, ...}`. Any
+  failure undoes exactly what this call did. Repeating it for an issue that is already taken here returns the same result with `resumed: true`.
+- `dispatch report N --result-file F` reads a worker's final reply (format in `references/worker-prompt.md`: `STATUS: DONE|NEEDS_INFO|FAILED`, then the sections).
+  `worker_reply_invalid` when it cannot be read. It verifies that the worker kept to its limits: HEAD, branch and remote branch are as they were at `take`, no
+  operation in progress (`worker_broke_rules` with what differs; nothing is repaired). DONE without a changed file: `nothing_changed`. Stores the reply and the round.
+- `dispatch status` -> every worktree of ours with `number, title, folder, branch, phase, rounds, changed_files, question_ids, issue_state, updated_at`. Phases: `preparing`, `working`,
+  `needs_info`, `reported`, `reviewed`, `committed`, `delivered` (landed or in a pull request), `failed`, `gone` (issue closed or given to somebody else meanwhile). Everything can be derived again
+  after a crash; the file `shared_dir/dispatch.json` only holds what git and GitHub do not know (rounds, last reply, question ids).
+- `dispatch give-up N --reason-file F [--keep]`: comment with the reason, `status:blocked`, unassign this account if `take` assigned it. The folder stays while it has changes,
+  after a rescue ref otherwise too with `--keep`; else it is removed.
+- `dispatch clean [N]`: removes folders whose work is on the main branch or in a merged pull request. Never one with changes that are nowhere else: listed under `kept` with the reason.
+
+### Automatic landing
+
+`submit commit --auto` and `submit deliver --auto`, only for a branch created by `dispatch take`. All of design.md 5.3 is checked by the script, not by the model; otherwise
+`auto_not_allowed` with `reasons: [{code, message, files?}]`, and nothing is changed: scope complete with PASS and nothing left out or uncommitted; code review complete, not truncated, no
+`blocker` or `major`; no binary file that nobody could see; `checks` configured on the base branch; no change to `.github/orchestrator.json`, `.github/review-rules.md`, `.github/workflows/**`,
+`.claude/**`, `CLAUDE.md`; no secret finding at all, confirmed ones included; `delivery.auto_merge` true (default false; `setup` asks). In mode `pr`, `--auto` opens the pull request under the same
+conditions except `auto_merge`, and never merges. After landing, the worktree and the branch are removed (`clean`).
+
+### Configuration
+
+`"workers": {"max_parallel": 2, "default_agent": "worker", "by_label": {"area:frontend": "frontend-web-dev"}, "setup": []}`; `max_parallel` 1-5. `worker` means
+`github-orchestrator:worker`; other names are passed on as they are. `project setup --workers N`, `--auto-merge | --no-auto-merge`, `--worker-setup CMD ...`.
+
+### Parallel use
+
+Several `take`, `report`, `review`, `submit` run at the same time from one session, and `take` may run in two sessions of one computer: changes to `dispatch.json` and the creation of worktrees are
+serialised with a lock file. Workers run side by side; review and delivery go one issue after the other, so that each lands on top of the last one.

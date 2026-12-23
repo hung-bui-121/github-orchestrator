@@ -1,6 +1,6 @@
 # Thiết kế github-orchestrator
 
-Trạng thái: **đã duyệt** (2026-12-23), bản 0.1 đã xong. Mục 13 (QC báo lỗi) đã duyệt, đang làm cho bản 0.2. Chi tiết kỹ thuật: `docs/architecture.md`.
+Trạng thái: **đã duyệt** (2026-12-23), bản 0.1 và 0.2 đã xong, đang làm bản 0.3. Chi tiết kỹ thuật: `docs/architecture.md`.
 
 Plugin Claude Code quản lý issue và source code trên GitHub, đồng thời điều phối các worker làm issue. Lấy cảm hứng
 từ `mps-git-flow` (GitLab + Jira).
@@ -74,12 +74,13 @@ issue (status:ready)
    chặn thật. Người dùng duyệt danh sách một lần trước khi chạy.
 3. **Nhận việc:** gán người dùng vào issue, đổi sang `status:in-progress`, đọc lại để chắc không ai vừa nhận. GitHub
    không có khóa nên hai máy vẫn có thể nhận trùng trong tích tắc.
-4. **Giao việc:** gọi worker với `isolation: worktree`. Việc đầu tiên của worker là chạy `orc.py work begin`, lệnh này
-   tạo nhánh issue từ nhánh gốc mới nhất trên GitHub.
+4. **Giao việc:** script tạo thư mục riêng `.claude/worktrees/issue-12` và nhánh issue từ nhánh gốc mới nhất, chạy lệnh chuẩn bị
+   của dự án (`workers.setup`, ví dụ `npm ci`), tải ảnh của issue, rồi điều phối gọi worker trong thư mục đó. Không dùng `isolation:
+   worktree` của Claude Code vì thư mục đó có thể tự mất khi phiên kết thúc.
 5. **Nhận kết quả:** worker trả về một trong ba trạng thái:
    - `DONE`: tóm tắt thay đổi, cách thử, kết quả kiểm tra -> sang `submit`.
    - `NEEDS_INFO`: kèm câu hỏi. Điều phối đưa lên trang câu hỏi, có câu trả lời thì gửi tiếp cho chính worker đó.
-     Nếu worker chưa sửa gì, Claude Code có thể đã dọn worktree; khi đó giao worker mới kèm phần hỏi đáp.
+     Worker không còn (phiên đã đóng) thì giao worker mới trong đúng thư mục cũ, kèm phần hỏi đáp.
    - `FAILED`: chuyển `status:blocked`, ghi lý do vào issue.
 6. **Sửa sau review:** trả nhận xét cho worker, tối đa 2 vòng, sau đó hỏi trên trang câu hỏi.
 
@@ -128,8 +129,10 @@ Chỉ áp dụng cho issue do worker làm qua `dispatch`. Phải đủ **tất c
 - Review phạm vi `PASS`, không còn file ngoài phạm vi (worker phải gỡ ra, để thứ được test đúng là thứ được merge).
 - Review code không có lỗi `blocker` hoặc `major`. Lỗi `minor` được ghi vào issue.
 - Dự án có khai báo `checks` và tất cả đều chạy thành công.
-- Không sửa file quyết định luật chơi: `.github/orchestrator.json`, `.github/review-rules.md`, `.github/workflows/**`.
-- Không có nghi vấn lộ secret.
+- Không sửa file quyết định luật chơi: `.github/orchestrator.json`, `.github/review-rules.md`, `.github/workflows/**`,
+  `.claude/**`, `CLAUDE.md`.
+- Không có nghi vấn lộ secret, và không có file (như file nhị phân) mà reviewer không xem được nội dung.
+- `delivery.auto_merge` đang bật. Mặc định tắt; `setup` hỏi.
 
 Thiếu điều kiện nào thì điều phối đưa câu hỏi lên trang, nêu rõ lý do. Người dùng tự làm rồi `submit` thì vẫn xác nhận
 danh sách file, vì thư mục của họ có thể lẫn thay đổi khác.
@@ -191,7 +194,8 @@ trong nhánh của mình không có tác dụng.
   "workers": {
     "max_parallel": 2,
     "default_agent": "worker",
-    "by_label": { "area:frontend": "frontend-web-dev" }
+    "by_label": { "area:frontend": "frontend-web-dev" },
+    "setup": ["npm ci"]
   }
 }
 ```
@@ -267,11 +271,8 @@ tests/
 | Bản | Nội dung | Dùng được gì |
 |---|---|---|
 | 0.1 | `setup`, `issue`, `start`, `submit` (cả `pr` và `direct`), trang câu hỏi | Quản lý issue, đưa code lên, trả lời trên trang |
-| 0.2 | QC báo lỗi kèm ảnh, video (mục 13); `dispatch` với một worker, worker hỏi qua trang, tự merge | Báo lỗi có bằng chứng, giao một issue |
-| 0.3 | Nhiều worker song song, `by_label`, làm tiếp khi bị ngắt; làm mới giao diện trang câu hỏi (mục 14) | Điều phối đầy đủ, trang dễ dùng và đẹp hơn |
-
-Cần thử sớm ở 0.2: worker trong worktree tự tạo nhánh issue từ nhánh gốc tùy chọn, và worktree còn thay đổi chưa commit
-được giữ lại tới khi `submit` xong.
+| 0.2 | QC báo lỗi kèm ảnh, video, giao người, kiểm tra lại (mục 13) | Báo lỗi có bằng chứng |
+| 0.3 | `dispatch`: giao một hoặc nhiều issue cho worker, worker hỏi qua trang, tự merge, `by_label`, làm tiếp khi bị ngắt; làm mới giao diện trang câu hỏi (mục 14) | Điều phối đầy đủ, trang dễ dùng và đẹp hơn |
 
 ## 12. Cài đặt khi repo private
 
