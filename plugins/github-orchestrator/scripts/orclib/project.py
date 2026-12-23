@@ -46,6 +46,17 @@ def _register_project(commands):
     verify.add_argument("--verify", nargs="+", action="extend", choices=list(text.KINDS), metavar="KIND",
                         help="kinds of issues that a tester checks after they are finished, replaces the list")
     verify.add_argument("--no-verify", action="store_true", help="finished issues wait for nobody")
+    setup.add_argument("--workers", type=int, choices=range(1, config.MAX_WORKERS + 1), metavar="N",
+                       help="how many issues workers may do side by side, 1 to %d" % config.MAX_WORKERS)
+    prepare = setup.add_mutually_exclusive_group()
+    prepare.add_argument("--worker-setup", nargs="+", action="extend", metavar="CMD",
+                         help="commands that prepare a fresh copy of the project, replaces the list")
+    prepare.add_argument("--worker-setup-file", metavar="FILE", help="the same, one command per line")
+    prepare.add_argument("--no-worker-setup", action="store_true", help="a fresh copy needs no commands")
+    auto_merge = setup.add_mutually_exclusive_group()
+    auto_merge.add_argument("--auto-merge", action="store_true", default=None, dest="auto_merge",
+                            help="with --mode=direct: work of a worker may land without a person looking at it")
+    auto_merge.add_argument("--no-auto-merge", action="store_false", default=None, dest="auto_merge")
     setup.add_argument("--review-rules", action="store_true", help="also create " + RULES_PATH)
     setup.set_defaults(func=project_setup)
 
@@ -165,8 +176,9 @@ def project_setup(args):
     """Write the project's files (working folder only, nothing is committed) and create the missing labels."""
     root = gitrepo.repo_root()
     account.require_write(root)
-    checks = _wanted_checks(args)
-    data, rendered = _new_config(root, args, checks)
+    checks = _wanted_commands(args.check, args.check_file, args.no_checks, "no_checks_in_file", "kiểm tra")
+    prepare = _wanted_commands(args.worker_setup, args.worker_setup_file, args.no_worker_setup, "no_commands_in_file", "chuẩn bị")
+    data, rendered = _new_config(root, args, checks, prepare)
     warnings = config.validate(data)
     takes_effect_on = config.branches_needing(root, data.get("base_branch", config.default_branch(root)))
     base = fetch_branch(root, takes_effect_on[0])
@@ -190,16 +202,16 @@ def _our_paths():
     return [config.CONFIG_PATH, RULES_PATH] + _issue_template_paths()
 
 
-def _wanted_checks(args):
-    """The new list of checks, or None to leave it alone."""
-    if args.no_checks:
+def _wanted_commands(named, path, none, error, purpose):
+    """The new list of commands, or None to leave it alone. error: the code for a file without any."""
+    if none:
         return []
-    if not args.check_file:
-        return args.check
-    checks = [line.strip() for line in read_text(args.check_file).splitlines() if line.strip()]
-    if not checks:
-        raise OrcError("no_checks_in_file", "File %s không có lệnh kiểm tra nào." % args.check_file, path=args.check_file)
-    return checks
+    if not path:
+        return named
+    commands = [line.strip() for line in read_text(path).splitlines() if line.strip()]
+    if not commands:
+        raise OrcError(error, "File %s không có lệnh %s nào." % (path, purpose), path=path)
+    return commands
 
 
 def _ensure_no_other_work(root, base_branches, base):
@@ -228,7 +240,7 @@ def _has_landed(root, branch, origin):
     return not merged.conflicts and merged.tree == replay.tree_of(root, origin)
 
 
-def _new_config(root, args, checks):
+def _new_config(root, args, checks, prepare):
     """(data, file text): the project's config with the given options applied, other keys and formatting kept."""
     path = os.path.join(root, *config.CONFIG_PATH.split("/"))
     current = ""
@@ -248,6 +260,12 @@ def _new_config(root, args, checks):
         data["checks"] = checks
     if args.verify or args.no_verify:
         data.setdefault("issue", {})["verify"] = list(dict.fromkeys(args.verify or []))
+    if args.auto_merge is not None:
+        data.setdefault("delivery", {})["auto_merge"] = args.auto_merge
+    if args.workers:
+        data.setdefault("workers", {})["max_parallel"] = args.workers
+    if prepare is not None:
+        data.setdefault("workers", {})["setup"] = prepare
     return data, current if current and json.dumps(data) == before else _render_json(data, current)
 
 

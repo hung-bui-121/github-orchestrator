@@ -34,16 +34,19 @@ def _related(raw):
     return {"number": raw["number"], "title": raw["title"], "state": raw["state"].lower(), "url": raw["url"]}
 
 
+def relations(raw):
+    return {"sub_issues": [_related(item) for item in raw["subIssues"]["nodes"]],
+            "blocked_by": [_related(item) for item in raw["blockedBy"]["nodes"]]}
+
+
 def _details(raw):
-    result = summary(raw)
+    result = dict(summary(raw), **relations(raw))
     result.update({
         "body": raw["body"], "author": raw["author"]["login"], "created_at": raw["createdAt"], "closed_at": raw["closedAt"],
         "comments": [{"author": item["author"]["login"], "association": item["authorAssociation"],
                       "created_at": item["createdAt"], "body": item["body"], "url": item["url"]}
                      for item in raw["comments"]],
         "parent": _related(raw["parent"]) if raw.get("parent") else None,
-        "sub_issues": [_related(item) for item in raw["subIssues"]["nodes"]],
-        "blocked_by": [_related(item) for item in raw["blockedBy"]["nodes"]],
     })
     return result
 
@@ -60,6 +63,17 @@ def author_association(root, number):
     """GitHub's word on who the author is: OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE..."""
     path = "repos/%s/issues/%d" % (account.repository_name(root), number)
     return account.gh(root, ["api", path, "--jq", ".author_association"]).out.strip()
+
+
+def is_mine(issue, login):
+    return login.lower() in [name.lower() for name in issue["assignees"]]
+
+
+def logins_with_write_access(root):
+    """In lower case. `authorAssociation` does not tell: a MEMBER of an organisation may only be allowed to read."""
+    path = "repos/%s/collaborators?per_page=100" % account.repository_name(root)
+    output = account.gh(root, ["api", path, "--paginate", "--jq", ".[] | select(.permissions.push) | .login"]).out
+    return {login.lower() for login in output.split()}
 
 
 # --- writing ----------------------------------------------------------------------------------------------------------

@@ -218,6 +218,12 @@ def _remove(root, path):
 # --- rescue refs ------------------------------------------------------------------------------------------------------
 
 
+def keep_uncommitted(root):
+    """Keep everything that is not committed reachable for some weeks. Returns the ref."""
+    with TemporaryIndex(root) as index:
+        return _keep_rescue(root, index.write_tree(), commit_id(root), {})[0]
+
+
 def _keep_rescue(root, before, head, own_index):
     """Keep the work `before`, the branch tip `head` and what was staged reachable for some weeks, like a stash does.
     Returns (ref, commit); there is one ref per event."""

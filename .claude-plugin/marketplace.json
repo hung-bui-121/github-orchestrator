@@ -8,7 +8,7 @@
     {
       "name": "github-orchestrator",
       "source": "./plugins/github-orchestrator",
-      "description": "Quản lý issue và source code trên GitHub: tạo issue, tạo nhánh từ issue, review thay đổi, commit, rồi mở pull request hoặc đưa thẳng vào nhánh chính."
+      "description": "Quản lý issue và source code trên GitHub: tạo issue, tạo nhánh từ issue, review thay đổi, commit, rồi mở pull request hoặc đưa thẳng vào nhánh chính. Giao issue cho nhiều worker làm song song."
     }
   ]
 }

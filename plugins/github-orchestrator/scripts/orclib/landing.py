@@ -7,8 +7,8 @@ nothing lands twice. The issue comment carries the commit id, so it is written o
 import json
 from urllib.parse import quote
 
-from . import (account, changes, folderupdate, gitrepo, issues, pushing, replay, reviewstate, secretgate, text, treesync,
-               verification)
+from . import (account, changes, folderupdate, gitrepo, issues, pushing, replay, reviewstate, secretgate, setaside, text,
+               treesync, verification)
 from .core import OrcError, warning
 
 COMMENT_MARKER = "<!-- github-orchestrator:landed %s -->"
@@ -161,13 +161,25 @@ def _finish_issue(job, landed, result):
         if issue["state"] == "open":  # GitHub closes it by itself only on the default branch, and a moment later
             account.gh(job.root, ["issue", "close", str(number), "--reason", "completed"])
         result["issue_closed"] = True
-        issues.set_status(job.root, number, job.final_status, issue["labels"])
-        result["issue_status"] = job.final_status
+        result["issue_status"] = _set_final_status(job, issue, result["warnings"])
         return True
     except OrcError as exc:
         result["warnings"].append(warning("issue_update_failed", "Chưa cập nhật xong issue #%d." % number, number=number,
                                           cause=exc.code, details=exc.details.get("details")))
         return exc.code in ("issue_not_found", "not_an_issue")  # it will never work, so do not wait for it
+
+
+def _set_final_status(job, issue, warnings):
+    """A status that somebody else set since this command read the issue stays; then only ours goes. Returns the status."""
+    news = [label for label in issue["labels"] if label not in job.issue["labels"]]
+    status = text.status_of(news)
+    if status in (None, job.final_status):
+        issues.set_status(job.root, issue["number"], job.final_status, issue["labels"])
+        return job.final_status
+    issues.set_status(job.root, issue["number"], None, [label for label in issue["labels"] if label not in news])
+    warnings.append(warning("issue_status_changed", "Có người vừa đổi trạng thái issue #%d sang %s nên trạng thái đó được giữ "
+                            "nguyên." % (issue["number"], text.status_label(status)), number=issue["number"], status=status))
+    return status
 
 
 def _tester_has_answered(issue, landed_comment):
@@ -237,3 +249,22 @@ def _local_base_usable(job, commit, warnings):
     warnings.append(warning("local_base_has_commits", "Nhánh %s trên máy có commit chưa đưa lên GitHub nên được giữ nguyên. "
                             "Thư mục đang ở bản mới nhất nhưng không thuộc nhánh nào." % base, base=base))
     return False
+
+
+# --- the folder of a worker -------------------------------------------------------------------------------------------
+
+
+def remove_folder(root, issue, result):
+    """Take the worktree away once its branch has been left. The code has landed: whatever goes wrong is a warning."""
+    result.update(folder=root, folder_removed=False)
+    if result["folder_branch"] == result["branch"]:  # something is left to do in it
+        return
+    try:
+        from .dispatchfolders import remove_landed
+        result["folder_removed"], warnings = remove_landed(root, issue)
+    except Exception as exc:  # also a bug in there must not hide that the code is on the base branch
+        warnings = [warning("folder_not_removed", "Code đã được đưa lên nhưng chưa xóa được thư mục làm việc %s." % root,
+                            folder=root, details="%s: %s" % (type(exc).__name__, exc))]
+    if result["folder_removed"]:  # and with it what was kept in there
+        result["warnings"] = [item for item in result["warnings"] if item["code"] != setaside.KEPT]
+    result["warnings"] += warnings

@@ -2,14 +2,17 @@
 
 from . import account, changes, folderupdate, obstacles, replay
 from .core import OrcError
-from .gitrepo import commit_id, current_branch, ensure_git_version, ensure_ready, git, head_commit, origin_ref
+from .gitrepo import commit_id, current_branch, ensure_git_version, ensure_ready, git, head_commit, origin_ref, \
+    repeat_while_locked
 from .tempindex import TemporaryIndex
 
 
 def fetch_branch(root, branch):
     """Update origin/<branch> and return its commit. Raises `base_not_found`."""
     refspec = "+refs/heads/%s:%s" % (branch, origin_ref(branch))
-    result = account.git_network(root, ["fetch", "--quiet", "origin", refspec], check=False)
+    # Commands for other issues may be fetching the same branch right now.
+    result = repeat_while_locked(lambda: account.git_network(root, ["fetch", "--quiet", "origin", refspec], check=False),
+                                 "cannot lock ref")
     if result.code != 0:
         if "couldn't find remote ref" in result.err:
             raise OrcError("base_not_found", "Trên GitHub không có nhánh %s." % branch, branch=branch)

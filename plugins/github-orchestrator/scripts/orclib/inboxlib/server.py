@@ -19,7 +19,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .. import VERSION, media
+from .. import VERSION, filelock, media
 from ..core import OrcError, read_json, write_json
 from .hub import Hub
 from .store import Store
@@ -309,24 +309,7 @@ class Server(ThreadingHTTPServer):
 
 def acquire_lock(directory, seconds=LOCK_WAIT_SECONDS, give_up=lambda: False):
     """An open file holding an OS lock until this process ends, or None while another server has it."""
-    path = os.path.join(directory, LOCK_NAME)
-    handle = open(path, "a+b")
-    deadline = time.monotonic() + seconds
-    while True:
-        try:
-            if os.name == "nt":
-                import msvcrt
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return handle
-        except OSError:
-            if time.monotonic() >= deadline or give_up():
-                handle.close()
-                return None
-            time.sleep(0.05)
+    return filelock.acquire(os.path.join(directory, LOCK_NAME), seconds, give_up)
 
 
 def project_name(directory):

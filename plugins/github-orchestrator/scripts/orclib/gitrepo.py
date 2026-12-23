@@ -12,8 +12,9 @@ MIN_GIT_VERSION = (2, 38)
 WINDOWS_GIT_FOLDERS = (("ProgramFiles", "Git\\cmd"), ("ProgramFiles(x86)", "Git\\cmd"),
                        ("LOCALAPPDATA", "Programs\\Git\\cmd"))
 ORC_FOLDER = "orc"
-META_KEYS = ("base", "issue", "kind", "pushed", "created", "conflict")
-INDEX_ATTEMPTS = 5
+META_KEYS = ("base", "issue", "kind", "pushed", "created", "conflict", "dispatch")
+OUR_MOVE = "orc:"  # how the plugin's own steps begin in git's log of HEAD
+INDEX_ATTEMPTS = 5  # also for git's other lock files
 INDEX_RETRY_SECONDS = 0.2
 UNMERGED_CODES = frozenset(["DD", "AU", "UD", "UA", "DU", "AA", "UU"])
 OPERATION_MARKERS = (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"), ("rebase-apply", "rebase"),
@@ -55,14 +56,20 @@ def git(args, cwd=None, check=True, env=None, input=None, raw=False):
 
 def git_on_index(args, root, check=True, input=None):
     """A command that changes the folder's own index. An editor or another git may hold its lock for a moment."""
+    result = repeat_while_locked(lambda: git(args, root, check=False, input=input), "index.lock")
+    if check and result.code != 0:
+        raise git_failed(args, result)
+    return result
+
+
+def repeat_while_locked(run, marker):
+    """The GitResult of `run()`, which is tried again while git complains with `marker` that somebody else is writing."""
     for attempt in range(INDEX_ATTEMPTS):
         if attempt:
             time.sleep(INDEX_RETRY_SECONDS)
-        result = git(args, root, check=False, input=input)
-        if result.code == 0 or "index.lock" not in result.err:
+        result = run()
+        if result.code == 0 or marker not in result.err:
             break
-    if check and result.code != 0:
-        raise git_failed(args, result)
     return result
 
 
@@ -212,6 +219,12 @@ def operations_in_progress(root):
     return sorted({name for marker, name in OPERATION_MARKERS if os.path.exists(os.path.join(folder, marker))})
 
 
+def last_own_move(root):
+    """The commit that the plugin put this folder on last: it started a branch, took in newer source or committed."""
+    log = git(["log", "--walk-reflogs", "--format=%H %gs", "HEAD", "--"], root, check=False).out
+    return next((line[:40] for line in log.split("\n") if line[41:].startswith(OUR_MOVE)), None)
+
+
 def ensure_ready(root):
     """Stop when git is in the middle of something, or files still have conflicts."""
     operations = operations_in_progress(root)
@@ -233,15 +246,22 @@ def ensure_identity(root):
         raise OrcError("git_identity_missing", "Git chưa có tên và email người commit.")
 
 
+def worktrees(root):
+    """[{"folder", "head", "branch", "lock"}] of every working folder of the repository, the main one first. `branch` is None
+    with a detached HEAD, `lock` the reason why git keeps its hands off the folder, or None."""
+    found = []
+    for record in git(["worktree", "list", "--porcelain", "-z"], root).out.split("\0\0"):
+        lines = dict(line.partition(" ")[::2] for line in split_z(record))
+        if lines:
+            branch = lines.get("branch")
+            found.append({"folder": os.path.normpath(lines["worktree"]), "head": lines.get("HEAD"), "lock": lines.get("locked"),
+                          "branch": branch[len("refs/heads/"):] if branch else None})
+    return found
+
+
 def worktree_of(root, branch):
     """Folder of the worktree that has `branch` checked out, or None."""
-    folder = None
-    for line in git(["worktree", "list", "--porcelain"], root).out.splitlines():
-        if line.startswith("worktree "):
-            folder = os.path.normpath(line[len("worktree "):])
-        elif line == "branch refs/heads/" + branch:
-            return folder
-    return None
+    return next((item["folder"] for item in worktrees(root) if item["branch"] == branch), None)
 
 
 # --- branch metadata --------------------------------------------------------------------------------------------------
@@ -259,13 +279,14 @@ def _branch_config(root):
 
 
 def branch_meta(root, branch):
-    """What the plugin recorded for a branch: {"base", "issue" (int), "kind", "pushed", "created", "conflict"}, missing
-    values are None. `created` is True only for a branch the plugin itself created and that nobody else's commits came
-    into. `conflict` is the base commit with which a conflict was reported last."""
+    """What the plugin recorded for a branch: {"base", "issue" (int), "kind", "pushed", "created", "conflict", "dispatch"},
+    missing values are None. `created` is True only for a branch the plugin itself created and that nobody else's commits
+    came into. `conflict` is the base commit with which a conflict was reported last. `dispatch` is the issue (int) for which
+    `dispatch take` made the branch."""
     meta = dict.fromkeys(META_KEYS)
     meta.update({key: value for name, key, value in _branch_config(root) if name == branch and key in meta})
-    if meta["issue"] is not None:
-        meta["issue"] = int(meta["issue"])
+    for key in ("issue", "dispatch"):
+        meta[key] = int(meta[key]) if meta[key] is not None else None
     meta["created"] = bool(meta["created"])
     return meta
 
@@ -276,10 +297,10 @@ def set_branch_meta(root, branch, **values):
         if key not in META_KEYS:
             raise ValueError("unknown branch meta: " + key)
         name = "branch.%s.orc-%s" % (branch, key)
-        if value is None:
-            git(["config", "--local", "--unset-all", name], root, check=False)
-        else:
-            git(["config", "--local", name, str(value)], root)
+        args = ["config", "--local"] + (["--unset-all", name] if value is None else [name, str(value)])
+        result = repeat_while_locked(lambda: git(args, root, check=False), "could not lock config file")
+        if value is not None and result.code != 0:
+            raise git_failed(args, result)
 
 
 def branches_of_issue(root, issue):

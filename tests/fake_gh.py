@@ -7,6 +7,7 @@ State lives in the JSON file named by ORC_FAKE_GH_STATE (see helpers.FakeGitHub)
 <state>.calls. Unknown flags and unknown JSON fields fail like in the real gh, so tests catch typos.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -207,12 +208,16 @@ class FakeGh(object):
         return self.login + "\n"
 
     def api_repos(self, args):
-        """`gh api repos/OWNER/REPO/...`: a branch, its rulesets and classic protection, an issue, a comment."""
-        (path,), flags = parse(args, ("--jq", "--method", "--input"))
+        """`gh api repos/OWNER/REPO/...`: a branch, its rulesets and classic protection, an issue, a comment, who may write."""
+        (path,), flags = parse(args, ("--jq", "--method", "--input"), ("--paginate",))
         _, owner, name, rest = path.split("/", 3)
         repo = self.repo("%s/%s" % (owner, name))
         if rest.startswith("issues/"):
             return self.api_text(repo, rest[len("issues/"):], flags)
+        if rest == "collaborators?per_page=100":
+            assert "--paginate" in flags and last(flags, "--jq") == ".[] | select(.permissions.push) | .login"
+            return "".join(login + "\n" for login, permission in repo["permissions"].items()
+                           if permission in ("WRITE", "MAINTAIN", "ADMIN"))
         if rest.startswith("rules/branches/"):
             branch = unquote(rest[len("rules/branches/"):].partition("?")[0])
             return repo.get("rules", {}).get(branch, [])
@@ -474,9 +479,30 @@ def answer(args, env, stdin, cwd):
     return code, (output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)).encode("utf-8"), error
 
 
+@contextlib.contextmanager
+def one_at_a_time(path):
+    """Several commands may call at the same time. Nothing from orclib: a test runs a copy of this file elsewhere."""
+    with open(path, "a+b") as handle:
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle, fcntl.LOCK_EX)
+                break
+            except OSError:
+                time.sleep(0.02)
+        yield
+
+
 def main(args):
     needs_input = "-" in args or "git-credential" in args
-    code, out, err = answer(args, os.environ, sys.stdin.buffer.read() if needs_input else b"", os.getcwd())
+    given = sys.stdin.buffer.read() if needs_input else b""
+    with one_at_a_time(os.environ["ORC_FAKE_GH_STATE"] + ".lock"):
+        code, out, err = answer(args, os.environ, given, os.getcwd())
     sys.stdout.buffer.write(out)
     sys.stderr.buffer.write(err)
     return code

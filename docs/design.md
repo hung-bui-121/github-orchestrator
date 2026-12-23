@@ -129,7 +129,7 @@ Chỉ áp dụng cho issue do worker làm qua `dispatch`. Phải đủ **tất c
 - Review phạm vi `PASS`, không còn file ngoài phạm vi (worker phải gỡ ra, để thứ được test đúng là thứ được merge).
 - Review code không có lỗi `blocker` hoặc `major`. Lỗi `minor` được ghi vào issue.
 - Dự án có khai báo `checks` và tất cả đều chạy thành công.
-- Không sửa file quyết định luật chơi: `.github/orchestrator.json`, `.github/review-rules.md`, `.github/workflows/**`,
+- Không sửa file quyết định luật chơi: `.github/orchestrator.json`, `.github/review-rules.md`, `.github/workflows/**`, `.github/actions/**`,
   `.claude/**`, `CLAUDE.md`.
 - Không có nghi vấn lộ secret, và không có file (như file nhị phân) mà reviewer không xem được nội dung.
 - `delivery.auto_merge` đang bật. Mặc định tắt; `setup` hỏi.

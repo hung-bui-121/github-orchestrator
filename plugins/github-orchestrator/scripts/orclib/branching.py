@@ -197,6 +197,10 @@ def _commits_only_here(root, branch):
     """[{"id", "subject"}] of commits in HEAD that no branch on GitHub has or had."""
     if branch and gitrepo.branch_meta(root, branch)["pushed"] == gitrepo.commit_id(root):
         return []  # the branch may be gone from GitHub since: that is normal after its pull request was merged
-    output = gitrepo.git(["log", "-z", "--format=%h %s", "HEAD", "--not", "--remotes=origin", "-%d" % COMMITS_SHOWN],
-                         root).out
+    return commits_only_here(root, "HEAD")
+
+
+def commits_only_here(root, commit):
+    """The same for any commit."""
+    output = gitrepo.git(["log", "-z", "--format=%h %s", commit, "--not", "--remotes=origin", "-%d" % COMMITS_SHOWN], root).out
     return [dict(zip(("id", "subject"), line.split(" ", 1))) for line in gitrepo.split_z(output)]

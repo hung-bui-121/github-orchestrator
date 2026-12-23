@@ -69,8 +69,12 @@ def _files_of(root, issue):
 
 def download(args):
     root = gitrepo.repo_root()
-    issue = issues.fetch_issue(root, args.number)
-    folder = os.path.join(gitrepo.tmp_dir(root), FOLDER, str(args.number))
+    return fetch(root, issues.fetch_issue(root, args.number))
+
+
+def fetch(root, issue):
+    """Download the images of the body and the given comments into `tmp_dir` of this folder."""
+    folder = os.path.join(gitrepo.tmp_dir(root), FOLDER, str(issue["number"]))
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder, exist_ok=True)
     entries, warnings, tried, skipped, offline = _files_of(root, issue), [], 0, 0, False
@@ -91,7 +95,7 @@ def download(args):
     if skipped:
         warnings.append(warning("media_not_downloaded", "Còn %d file chưa được tải về (tối đa %d ảnh mỗi issue, và dừng khi mất "
                                 "kết nối)." % (skipped, MAX_IMAGES), count=skipped))
-    return {"number": args.number, "folder": folder, "files": list(entries.values()), "warnings": warnings}
+    return {"number": issue["number"], "folder": folder, "files": list(entries.values()), "warnings": warnings}
 
 
 def _failed(entry, reason):

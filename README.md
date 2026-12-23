@@ -7,9 +7,11 @@ Plugin Claude Code giúp team nhỏ quản lý issue và source code trên GitHu
 - **Nhánh:** tạo từ issue, luôn dựa trên source mới nhất, mang theo thay đổi đang có.
 - **Review trước khi commit:** một lượt xét đúng phạm vi issue, một lượt xét theo quy tắc code. Chỉ commit file đã duyệt.
 - **Đưa code lên:** mở pull request, hoặc đưa thẳng vào nhánh chính thành một commit cho mỗi issue.
+- **Giao việc cho worker:** Claude điều phối, các worker viết code song song, mỗi issue một thư mục riêng. Worker thiếu thông tin thì hỏi bạn; code
+  qua review và test mới được đưa lên.
 - **Trang câu hỏi:** Claude hỏi trên một trang web trên máy bạn, có số báo câu chưa trả lời. Bạn trả lời ở đó, Claude tự làm tiếp.
 
-Chưa có phần giao issue cho worker tự làm; phần này đang làm tiếp cho bản 0.2. Xem [thiết kế](docs/design.md).
+Xem [thiết kế](docs/design.md).
 
 ## Cài đặt
 
@@ -43,6 +45,8 @@ Mở project trong Claude Code rồi nói bình thường:
 | "có bug nào cần kiểm tra lại?" | Liệt kê bug đã sửa; chưa đạt thì mở lại kèm bằng chứng mới |
 | "còn việc gì làm được?" | Liệt kê issue sẵn sàng |
 | "bắt đầu làm issue 12" | Tạo nhánh, nhận issue |
+| "giao worker làm issue 12 và 15" | Hỏi bạn duyệt danh sách, cho worker làm song song, review rồi đưa lên từng issue |
+| "làm tiếp việc đang dở" | Tiếp tục các issue bị ngắt giữa chừng |
 | "xong rồi, đẩy code lên" | Review, hỏi bạn xác nhận, commit, test, rồi mở PR hoặc đưa vào nhánh chính |
 
 ## Cấu hình
@@ -55,13 +59,17 @@ Mở project trong Claude Code rồi nói bình thường:
   "base_branch": "main",
   "delivery": { "mode": "direct" },
   "issue": { "optional_for": ["chore", "docs"] },
-  "checks": ["npm test"]
+  "checks": ["npm test"],
+  "workers": { "max_parallel": 2, "setup": ["npm ci"] }
 }
 ```
 
 - `delivery.mode`: `pr` (mặc định) hoặc `direct`. Với `direct`, không có người thứ hai xem code và GitHub Actions chỉ chạy sau khi
   code đã vào nhánh chính, nên hãy khai báo `checks`.
 - `checks`: lệnh phải chạy thành công trước khi đưa code lên.
+- `workers`: số worker chạy cùng lúc (1 đến 5), lệnh chuẩn bị cho mỗi thư mục mới, `by_label` để chọn agent theo label.
+- `delivery.auto_merge`: mặc định tắt. Bật cùng `direct` thì code của worker tự vào nhánh chính khi review và `checks` đều đạt, không có người xem
+  trước. Chỉ nên bật khi `checks` bao được những phần quan trọng.
 - Quy tắc review riêng của dự án: `.github/review-rules.md`. Chỉ quy tắc mức `blocker` mới chặn commit.
 
 **Nhiều account GitHub:** mỗi repo ghi nhớ một account, plugin tự dùng đúng account đó và không tự đổi account đang chọn của máy.
@@ -77,6 +85,7 @@ Nhánh `feature/12-dang-nhap-google`, commit `feat: #12 Đăng nhập Google`. N
 python tests/run.py                # toàn bộ test, chạy song song
 python tests/run.py test_account   # một module
 claude --plugin-dir plugins/github-orchestrator
+python tests/sandbox/run.py OWNER/REPO   # thử trên GitHub thật, chỉ dùng repo nháp
 ```
 
 Hợp đồng kỹ thuật: [docs/architecture.md](docs/architecture.md).

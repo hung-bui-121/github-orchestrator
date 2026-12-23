@@ -1,6 +1,7 @@
 """Command group `submit`: commit what was reviewed, then deliver it (see `delivery`)."""
 
-from . import changes, delivery, exactcommit, findings, gitrepo, options, reviewstate, scope, secretgate, work
+from . import (autoland, changes, delivery, exactcommit, findings, gitrepo, options, reviewstate, scope, secretgate, setaside,
+               work)
 from .core import OrcError, warning
 from .secretscan import is_env_file
 
@@ -15,13 +16,20 @@ def register(_group_name, parser):
                       "files the user wants although the scope review did not approve them")
     command.add_argument("--type", help="commit type, when it is not the usual one for this kind of work")
     options.add_title(command)
+    _add_auto(command)
     _add_confirm_secret(command)
     command.set_defaults(func=commit)
 
     command = commands.add_parser("deliver")
     command.add_argument("--mode", choices=["pr"], help="open a pull request although the project lands directly")
+    _add_auto(command)
     _add_confirm_secret(command)
     command.set_defaults(func=delivery.deliver)
+
+
+def _add_auto(command):
+    command.add_argument("--auto", action="store_true",
+                         help="nobody has looked at this work of a dispatched worker: go on only when every condition holds")
 
 
 def _add_confirm_secret(command):
@@ -37,15 +45,20 @@ def commit(args):
     root = gitrepo.repo_root()
     gitrepo.ensure_git_version()
     gitrepo.ensure_ready(root)
+    recovered = setaside.recover(root)
     branch, meta = work.current_work(root)
     snapshot = reviewstate.take_snapshot(root, branch, meta["base"])
     record, scope_result, code_result = reviewstate.require_review(root, branch, snapshot)
+    state = reviewstate.load_branch(root, branch)
+    if args.auto:
+        autoland.ensure_commit_allowed(
+            root, branch, meta, snapshot, (record, scope_result, code_result), options.paths_of(args.files, args.files_from),
+            options.paths_of(args.include_out_of_scope, args.include_from), args.confirm_secret,
+            _naming(args, root, branch, meta, state)[2])
     paths, already_committed = _approved_paths(args, record, scope_result, snapshot)
     _ensure_no_blockers(code_result, record, paths)
 
-    state = reviewstate.load_branch(root, branch)
-    title, commit_type = options.title_of(args) or state["title"], args.type or state["commit_type"]
-    subject = work.subject_of(root, branch, meta, title, commit_type)
+    title, commit_type, subject = _naming(args, root, branch, meta, state)
     pending = {path: snapshot.pending[path] for path in paths}
     if pending:
         gitrepo.ensure_identity(root)
@@ -61,13 +74,21 @@ def commit(args):
         secrets=secretgate.enforce(secrets, args.confirm_secret, state["secrets"])))
     commit_id, warnings = exactcommit.commit(root, snapshot.head, pending, subject + "\n") if pending else (None, [])
 
+    if args.auto:
+        warnings += autoland.review_notes(code_result)
     left = sorted(set(snapshot.pending) - set(paths))
     unreviewed = reviewstate.not_reviewed(root, branch, changes.raw_changes(root, snapshot.base_commit, "HEAD"))
     if unreviewed:
         warnings.append(warning("commits_not_reviewed", "Nhánh còn file trong commit cũ khác với bản vừa review, nên chưa "
                                 "đưa lên được. Hãy commit luôn bản đã review hoặc review lại.", files=unreviewed))
     return {"commit": commit_id, "subject": subject, "branch": branch, "files": paths, "left_uncommitted": left,
-            "already_committed": already_committed, "warnings": warnings}
+            "already_committed": already_committed, "warnings": recovered + warnings}
+
+
+def _naming(args, root, branch, meta, state):
+    """(title, commit type, subject)"""
+    title, commit_type = options.title_of(args) or state["title"], args.type or state["commit_type"]
+    return title, commit_type, work.subject_of(root, branch, meta, title, commit_type)
 
 
 def _secrets_after(root, snapshot, pending):

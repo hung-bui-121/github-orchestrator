@@ -96,7 +96,7 @@ request this time; switching the other way needs the setup skill.
 | `branch_push_refused`, `github_found_secret`, `file_too_large` | Explain `details`; nothing was published. A secret in an older commit needs a developer. |
 | `nothing_to_deliver` | Commit first, or the work is already on the main branch. |
 
-Warnings `issue_update_failed` and `finish_later`: the code IS on the main branch, only the follow-up is missing; run
+Warning `issue_status_changed`: somebody set another status meanwhile; it was left as it is, name it. Warnings `issue_update_failed` and `finish_later`: the code IS on the main branch, only the follow-up is missing; run
 `submit deliver` again. Tell the user about `no_checks`, `checks_saw_uncommitted_files` and `rules_bypassed` in plain words.
 
 ## 7. Report

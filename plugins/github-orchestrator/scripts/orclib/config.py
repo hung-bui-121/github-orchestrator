@@ -13,6 +13,9 @@ CONFIG_VERSION = 1
 MODES = ("pr", "direct")
 DEFAULT_CHECKS_TIMEOUT_SECONDS = 900
 DEFAULT_OPTIONAL_KINDS = ("chore", "docs")
+MAX_WORKERS = 5
+DEFAULT_WORKERS = 2
+DEFAULT_AGENT = "worker"
 
 
 def _is_text(value):
@@ -35,6 +38,14 @@ def _is_text_map(value):
     return isinstance(value, dict) and all(_is_text(item) for item in value.values())
 
 
+def _is_worker_count(value):
+    return _is_positive_int(value) and value <= MAX_WORKERS
+
+
+def _is_command_list(value):
+    return isinstance(value, list) and all(_is_text(item) for item in value)
+
+
 _KIND_LIST = (_is_kind_list, "phải là danh sách gồm: " + ", ".join(KINDS))
 
 # key -> (check, what is expected) or a nested table
@@ -49,13 +60,13 @@ _SHAPE = {
         "optional_for": _KIND_LIST,
         "verify": _KIND_LIST,
     },
-    "checks": (lambda value: isinstance(value, list) and all(_is_text(item) for item in value),
-               "phải là danh sách lệnh"),
+    "checks": (_is_command_list, "phải là danh sách lệnh"),
     "checks_timeout_seconds": (_is_positive_int, "phải là số giây lớn hơn 0"),
     "workers": {
-        "max_parallel": (_is_positive_int, "phải là số nguyên lớn hơn 0"),
+        "max_parallel": (_is_worker_count, "phải là số nguyên từ 1 đến %d" % MAX_WORKERS),
         "default_agent": (_is_text, "phải là tên agent"),
         "by_label": (_is_text_map, "phải là bảng label -> tên agent"),
+        "setup": (_is_command_list, "phải là danh sách lệnh"),
     },
 }
 
@@ -100,7 +111,7 @@ def validate(data):
 
 def with_defaults(data, default_branch):
     """The settings every command uses, all keys present."""
-    delivery, issue = data.get("delivery", {}), data.get("issue", {})
+    delivery, issue, workers = data.get("delivery", {}), data.get("issue", {}), data.get("workers", {})
     return {
         "base_branch": data.get("base_branch", default_branch),
         "delivery": {"mode": delivery.get("mode", "pr"), "auto_merge": delivery.get("auto_merge", False)},
@@ -108,7 +119,9 @@ def with_defaults(data, default_branch):
                   "verify": issue.get("verify", [])},
         "checks": data.get("checks", []),
         "checks_timeout_seconds": data.get("checks_timeout_seconds", DEFAULT_CHECKS_TIMEOUT_SECONDS),
-        "workers": data.get("workers", {}),
+        "workers": {"max_parallel": workers.get("max_parallel", DEFAULT_WORKERS),
+                    "default_agent": workers.get("default_agent", DEFAULT_AGENT),
+                    "by_label": workers.get("by_label", {}), "setup": workers.get("setup", [])},
     }
 
 

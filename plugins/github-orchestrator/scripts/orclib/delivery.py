@@ -1,25 +1,28 @@
 """`submit deliver`: bring the reviewed branch up to date, run the project's checks, then open a pull request or land it."""
 
 import collections
+import functools
 
-from . import (account, changes, checks, config, findings, gitrepo, issues, landing, pullrequest, reviewstate, secretgate,
-               text, work)
+from . import (account, autoland, changes, checks, config, findings, gitrepo, issues, landing, pullrequest, reviewstate,
+               secretgate, setaside, text, work)
 from .core import OrcError, warning
 from .secretscan import is_env_file
 
 MAX_ATTEMPTS = 3
 
 # What one run delivers. issue: `issues.fetch_issue` details, or None for work without an issue. final_status: of the issue
-# once its code has landed.
-Job = collections.namedtuple("Job", "root branch base default_branch issue meta confirmed final_status")
+# once its code has landed. mode: pr or direct. auto: nobody has looked at it, see `autoland`.
+Job = collections.namedtuple("Job", "root branch base default_branch issue meta confirmed final_status mode auto")
 # A branch that may be published: `head` sits on `base_commit`, all of `files` are reviewed, checks passed.
-Ready = collections.namedtuple("Ready", "head base_commit files subject report warnings checks")
+# ignored: files of the worker that do not land because .gitignore hides them; only looked for with `auto`.
+Ready = collections.namedtuple("Ready", "head base_commit files subject report warnings checks ignored")
 
 
 def deliver(args):
     root = gitrepo.repo_root()
     gitrepo.ensure_git_version()
     gitrepo.ensure_ready(root)
+    recovered = setaside.recover(root)
     branch, meta = work.current_work(root)
     account.require_write(root)
     settings, warnings = config.load(root)
@@ -27,21 +30,31 @@ def deliver(args):
     if branch in (meta["base"], default_branch):  # an issue branch may be force-pushed, these never
         raise OrcError("branch_is_base", "Nhánh %s là nhánh gốc nên không thể đưa lên như một nhánh làm việc." % branch,
                        branch=branch)
-    warnings = warnings + account.remote_warnings(root) + _base_warnings(meta["base"], settings["base_branch"])
+    warnings = recovered + warnings + account.remote_warnings(root) + _base_warnings(meta["base"], settings["base_branch"])
     issue = issues.fetch_issue(root, meta["issue"]) if meta["issue"] else None
     waits = bool(issue) and issue["kind"] in settings["issue"]["verify"]
     job = Job(root, branch, meta["base"], default_branch, issue, meta, args.confirm_secret,
-              text.NEEDS_VERIFY if waits else None)
+              text.NEEDS_VERIFY if waits else None, args.mode or settings["delivery"]["mode"], args.auto)
+    auto_folder = job.auto and autoland.is_dispatched(meta)
 
     landed = landing.find_landed(job)
     if landed:  # an earlier run was interrupted after its push
+        ignored = setaside.without_caches(autoland.new_ignored(root, meta["issue"])) if auto_folder else []
         result = landing.finish(job, landed)
-    elif (args.mode or settings["delivery"]["mode"]) == "pr":
-        result = pullrequest.publish(job, prepare(job, settings))
     else:
-        result = _land(job, settings)
+        if job.auto:
+            _refuse_early(job, settings)
+        result, ignored = _publish(job, prepare(job, settings)) if job.mode == "pr" else _land(job, settings)
     result["warnings"] = warnings + result["warnings"]
+    if job.auto:
+        result["ignored_files"] = ignored
+    if auto_folder and result["mode"] == "direct":
+        landing.remove_folder(root, meta["issue"], result)
     return result
+
+
+def _publish(job, ready):
+    return pullrequest.publish(job, ready), ready.ignored
 
 
 def _base_warnings(base, configured):
@@ -56,17 +69,36 @@ def _land(job, settings):
     for attempt in range(MAX_ATTEMPTS):
         if attempt:  # the base has moved, and with it maybe the checks
             settings = config.load(job.root)[0]
-        ready = prepare(job, settings)
+        ready = prepare(_with_issue_as_it_is(job) if attempt else job, settings)
         landed = landing.push_squash(job, ready)
         if landed:
             result = landing.finish(job, landed)
             result["warnings"] = ready.warnings + result["warnings"]
-            return dict(result, checks=ready.checks)
+            return dict(result, checks=ready.checks), ready.ignored
     raise OrcError("base_keeps_moving", "Nhánh %s liên tục có thay đổi mới nên chưa đưa lên được sau %d lần thử. Hãy thử "
                    "lại sau ít phút." % (job.base, MAX_ATTEMPTS), base=job.base, attempts=MAX_ATTEMPTS)
 
 
 # --- before anything is published -------------------------------------------------------------------------------------
+
+
+def _refuse_early(job, settings):
+    """The conditions of `--auto` before anything moves. `prepare` looks again at what really lands; it is also the one to
+    say that a review is needed or that there is nothing to deliver."""
+    root, head = job.root, gitrepo.head_commit(job.root)
+    base_commit = changes.base_of(root, head, job.base)
+    net = changes.raw_changes(root, base_commit, head)
+    needs_review = (reviewstate.not_reviewed(root, job.branch, net)
+                    or reviewstate.approved_but_gone(root, job.branch, net, base_commit)
+                    or set(net).intersection(changes.raw_changes(root, base_commit, gitrepo.origin_ref(job.base))))
+    if net and not needs_review:
+        autoland.ensure_delivery_allowed(job, settings, base_commit, head, _subject(job))
+
+
+def _subject(job):
+    state = reviewstate.load_branch(job.root, job.branch)
+    return work.subject_of(job.root, job.branch, job.meta, state["title"] or (job.issue or {}).get("title"),
+                           state["commit_type"])
 
 
 def prepare(job, settings):
@@ -80,12 +112,22 @@ def prepare(job, settings):
         raise OrcError("nothing_to_deliver", "Nhánh này không có thay đổi nào đã commit so với %s." % job.base,
                        branch=job.branch, uncommitted_files=leftovers)
     _ensure_reviewed(job, net, synced["upstream_paths"], base_commit)
-    warnings, passed = _run_checks(job, settings, head, leftovers)
+    if job.auto:
+        if synced["moved"]:  # and with the base maybe what it allows and which checks it wants
+            settings = config.load(root)[0]
+        autoland.ensure_delivery_allowed(job, settings, base_commit, head, _subject(job))
+    warnings, passed, ignored = _run_checks(job, settings, head, leftovers)
+    if job.auto:
+        autoland.ensure_issue_allowed(_with_issue_as_it_is(job))
     warnings = work.ignored_warning(synced["now_ignored"]) + warnings
     state = reviewstate.load_branch(root, job.branch)
-    subject = work.subject_of(root, job.branch, job.meta, state["title"] or (job.issue or {}).get("title"),
-                              state["commit_type"])
-    return Ready(head, base_commit, sorted(net), subject, _report(state, sorted(net), passed), warnings, passed)
+    notes = autoland.review_notes(state["code"]) if job.auto else []
+    return Ready(head, base_commit, sorted(net), _subject(job), _report(state, sorted(net), passed, notes), warnings + notes,
+                 passed, ignored)
+
+
+def _with_issue_as_it_is(job):
+    return job._replace(issue=issues.fetch_issue(job.root, job.issue["number"])) if job.issue else job
 
 
 def _ensure_reviewed(job, net, upstream_paths, base_commit):
@@ -102,31 +144,33 @@ def _ensure_reviewed(job, net, upstream_paths, base_commit):
 
 
 def _run_checks(job, settings, head, leftovers):
-    """(warnings, results). What gets published is `head`, whatever the commands do to the folder."""
+    """(warnings, results, ignored files that were not there). What gets published is `head`, whatever the commands do to the folder."""
     if not settings["checks"]:
-        return [warning("no_checks", "Dự án chưa khai báo bước kiểm tra tự động nào.")], []
-    before = gitrepo.snapshot_tree(job.root)
-    passed = checks.run(job.root, settings["checks"], settings["checks_timeout_seconds"])
+        return [warning("no_checks", "Dự án chưa khai báo bước kiểm tra tự động nào.")], [], []
+    before = head if job.auto else gitrepo.snapshot_tree(job.root)
+    run = functools.partial(checks.run, job.root, settings["checks"], settings["checks_timeout_seconds"])
+    passed, ignored, warnings = autoland.run_on_what_lands(job.root, job.meta["issue"], run) if job.auto else (run(), [], [])
     account.forget()  # the login may have been renewed meanwhile, and then the token in memory is no longer valid
     if gitrepo.commit_id(job.root) != head or gitrepo.current_branch(job.root) != job.branch:
         raise OrcError("branch_changed_meanwhile", "Nhánh đã bị thay đổi trong lúc chạy kiểm tra. Hãy chạy lại.",
                        branch=job.branch)
-    warnings = []
     if leftovers:
         warnings.append(warning("checks_saw_uncommitted_files", "Lúc chạy kiểm tra, trên máy còn file chưa commit nên kết "
                                 "quả có thể khác với bản được đưa lên.", files=leftovers))
     changed = sorted(changes.raw_changes(job.root, before, gitrepo.snapshot_tree(job.root)))
+    if job.auto:
+        autoland.ensure_checks_left_folder_alone(changed)
     if changed:
         warnings.append(warning("checks_changed_files", "Bước kiểm tra đã sửa file trên máy. Các sửa đổi này không được "
                                 "đưa lên.", files=changed))
-    return warnings, passed
+    return warnings, passed, ignored
 
 
-def _report(state, files, passed):
+def _report(state, files, passed, notes):
     """Markdown for the pull request or the issue. Reviewers' words may quote a secret, so it goes through `hide`."""
     # Only the removal of .env files gets this far without a review.
     review = findings.render_report(state["scope"], state["code"], files) if state["scope"] else "Chỉ gỡ file .env."
-    lines = [review.rstrip("\n"), "", "**Kiểm tra tự động:** "
+    lines = [review.rstrip("\n")] + autoland.notes_as_markdown(notes) + ["", "**Kiểm tra tự động:** "
              + ("%d bước đều đạt." % len(passed) if passed else "dự án chưa khai báo.")]
     lines += ["- %s (%s giây)" % (findings.md_code(item["command"]), item["seconds"]) for item in passed]
     return secretgate.hide("\n".join(lines)) + "\n"

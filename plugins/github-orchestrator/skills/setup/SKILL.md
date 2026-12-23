@@ -25,8 +25,11 @@ description: >-
    - The base branch, only when it is not the default branch.
    - Whether a tester checks fixed bugs again (`--verify bug`): a bug then closes as usual and waits with `status:needs-verify`. Recommend it only when
      the team has a tester.
+   - Only when the user wants workers to do issues: how many side by side (`--workers`, 1 to 5, recommend 2), which commands prepare a fresh copy of the project
+     (`--worker-setup`, for example `npm ci`; files that git ignores are missing there), and, with `direct` and test commands, whether their work may land without a person looking
+     at it (`--auto-merge`). Say plainly that the tests are then the main protection. Recommend it only when the tests cover the important behaviour.
    - Whether to add a file for the project's own code review rules.
-3. `project setup --mode=... [--base=...] [--check-file=<one command per line> | --no-checks] [--verify bug | --no-verify] [--review-rules]`. It writes files in the working folder and
+3. `project setup --mode=... [--base=...] [--check-file=<one command per line> | --no-checks] [--verify bug | --no-verify] [--workers=N] [--worker-setup ...] [--auto-merge | --no-auto-merge] [--review-rules]`. It writes files in the working folder and
    creates missing labels; it commits nothing and overwrites no template or rules file.
    `not_on_base_branch`: the folder is on a branch with other work (`files`). Finish that first; settings must not mix into it.
 4. **Rules**, only when the user describes some: write exactly those into `.github/review-rules.md`, in the format the file

@@ -24,7 +24,8 @@ class BeginTest(helpers.RepoTestCase):
         self.assertEqual(self.read("README.md"), LINES.replace("one", "ONE").replace("five", "FIVE"))
         self.assertEqual(gitrepo.status(self.repo)["paths"], ["README.md", "ghi chú.txt"])
         self.assertEqual(gitrepo.branch_meta(self.repo, result["branch"]),
-                         {"base": "main", "issue": 12, "kind": "feature", "pushed": None, "created": True, "conflict": None})
+                         {"base": "main", "issue": 12, "kind": "feature", "pushed": None, "created": True, "conflict": None,
+                          "dispatch": None})
         self.assertEqual(self.github.assignees_of(12), ["alice"])
         self.assertEqual(self.github.labels_of(12), ["enhancement", "status:in-progress"])
 

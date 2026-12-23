@@ -2,10 +2,11 @@
 
     python tests/sandbox/run.py OWNER/REPO [scenario ...]
 
-Only for a private throwaway repository set up with `--mode=direct --verify bug`. Scenarios run side by side, each in clones of its own.
+Only for a private throwaway repository set up with `--mode=direct --verify bug --auto-merge --workers 2`. Scenarios run side by side, each in clones of its own.
 Reviewer replies are written by the script; the reviewers themselves are not tested here.
 """
 import concurrent.futures
+import copy
 import hashlib
 import json
 import os
@@ -57,7 +58,13 @@ class Clone:
         self.command(["git", "clone", "-q", "https://github.com/%s.git" % repository, self.path], folder)
         self.git("config", "user.name", "Sandbox " + name)
         self.git("config", "user.email", name + "@example.com")
-        self.count = 0
+        self.scratch = os.path.join(self.path, ".git", "orc")
+
+    def worktree(self, folder):
+        """The same clone, seen from the folder of a worker."""
+        other = copy.copy(self)
+        other.path = folder
+        return other
 
     @staticmethod
     def command(args, cwd):
@@ -85,10 +92,9 @@ class Clone:
 
     def file(self, content, suffix=".txt"):
         """A file outside the working folder."""
-        self.count += 1
-        path = os.path.join(self.path, ".git", "orc", "e2e-%d%s" % (self.count, suffix))
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as handle:
+        os.makedirs(self.scratch, exist_ok=True)
+        number, path = tempfile.mkstemp(prefix="e2e-", suffix=suffix, dir=self.scratch)
+        with os.fdopen(number, "wb") as handle:
             handle.write(content if isinstance(content, bytes) else content.encode("utf-8"))
         return path
 
@@ -371,7 +377,62 @@ def shared_branch(make):
     assert dev.on_main(name) and dev.on_main("shared-mine-%s.txt" % RUN)
 
 
-SCENARIOS = [direct, pull_request, conflict, race, issues, safety, shared_branch]
+def workers(make):
+    """Two workers side by side: one lands on its own, one breaks rules, fails, and comes back through a pull request."""
+    main, scratch = make("workers"), "workers-%s-%%s.txt" % RUN
+    main.write(PRIVATE, "của người dùng\n")
+    first, second, third = (main.issue("feature", "Worker " + name, "--ready") for name in ("một", "hai", "ba"))
+    planned = until(lambda: {first, second} <= {item["number"] for item in main.orc("dispatch", "plan")["ready"]})
+    assert planned, "new issues are not in the plan"
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        one, two = pool.map(lambda number: main.orc("dispatch", "take", number), (first, second))
+    main.orc("dispatch", "take", third, error="no_free_slot")
+    one, two = main.worktree(one["folder"]), main.worktree(two["folder"])
+
+    def report(clone, number, reply, error=None):
+        return main.orc("dispatch", "report", number, "--result-file=" + main.file(reply), error=error)
+    done = "STATUS: DONE\nSUMMARY:\nXong.\nCHECKS:\nĐạt.\n"
+    report(one, first, done, error="nothing_changed")
+    one.write(scratch % 1, "x\n")
+    expect(report(one, first, done)["changed_files"], [scratch % 1], "files of the first worker")
+    one.review(scratch % 1)
+    one.orc("submit", "commit", "--auto", "--files-from=" + one.file(scratch % 1))
+    os.chdir(ROOT)
+    landed = one.deliver("--auto")
+    expect((landed["issue_closed"], landed["folder_removed"], os.path.exists(one.path)), (True, True, False), "automatic landing")
+    assert main.on_main(scratch % 1)
+
+    asked = report(two, second, "STATUS: NEEDS_INFO\nSUMMARY:\nx\nQUESTION: Màu nào?\nCONTEXT: Nút Lưu.\nOPTION*: Xanh | như cũ\nOPTION: Đỏ | nổi bật\n")
+    expect([len(item["options"]) for item in asked["questions"]], [2], "questions of the worker")
+    os.makedirs(os.path.join(two.path, ".claude"), exist_ok=True)
+    two.write(".claude/settings-%s.json" % RUN, "{}\n")
+    two.write(scratch % 2, "x\n")
+    report(two, second, done)
+    both = (".claude/settings-%s.json" % RUN, scratch % 2)
+    two.review(*both)
+    refused = two.orc("submit", "commit", "--auto", "--files-from=" + two.file("\n".join(both)), error="auto_not_allowed")
+    expect([item["code"] for item in refused["reasons"]], ["protected_files"], "reasons")
+    expect(two.git("rev-list", "--count", "origin/main..HEAD"), "0", "commits after the refusal")
+    os.remove(os.path.join(two.path, both[0]))
+    two.review(scratch % 2)
+    two.orc("submit", "commit", "--auto", "--files-from=" + two.file(scratch % 2))
+    delivered = two.deliver("--auto", "--mode=pr")
+    expect((delivered["mode"], delivered["action"], main.state(second)["status"]), ("pr", "created", "in-review"), "pull request")
+    assert [item["number"] for item in main.orc("dispatch", "clean")["kept"]] == [second]
+    two.merge(delivered["number"])
+    expect(until(lambda: [item["number"] for item in main.orc("dispatch", "clean")["removed"]]), [second], "cleaned after the merge")
+
+    folder = main.orc("dispatch", "take", third)["folder"]
+    report(main, third, "STATUS: FAILED\nREASON:\nThiếu quyền.\n")
+    gone = main.orc("dispatch", "give-up", third, "--reason-file=" + main.file("Thiếu quyền"))
+    issue = main.state(third)
+    expect((gone["folder_removed"], os.path.exists(folder), issue["status"], issue["assignees"]), (True, False, "blocked", []), "given up")
+    main.orc("issue", "close", third, "--reason=not-planned")
+    expect((main.read(PRIVATE), main.git("status", "--porcelain", "--untracked-files=all").count("\n")), ("của người dùng\n", 0), "main folder")
+    main.git("push", "-q", "origin", "--delete", delivered.get("branch") or two.name) if delivered.get("branch") else None
+
+
+SCENARIOS = [workers, direct, pull_request, conflict, race, issues, safety, shared_branch]
 
 
 def main():

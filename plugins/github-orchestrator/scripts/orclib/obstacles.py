@@ -56,9 +56,13 @@ def _flagged(root, index, delta):
                if change.old_mode != changes.ABSENT_MODE and os.path.lexists(os.path.join(root, path))]
     if not tracked:
         return []
-    entries = split_z(git(["ls-files", "-v", "-z"], root, env=index.env).out)
-    flagged = {entry[2:] for entry in entries if entry[0] == "S" or entry[0].islower()}
-    return sorted(flagged.intersection(tracked))
+    return sorted(flagged_files(root, index.env).intersection(tracked))
+
+
+def flagged_files(root, env=None):
+    """Tracked files whose changes on disk git does not report."""
+    entries = split_z(git(["ls-files", "-v", "-z"], root, env=env).out)
+    return {entry[2:] for entry in entries if entry[0] == "S" or entry[0].islower()}
 
 
 def ensure_free(way):

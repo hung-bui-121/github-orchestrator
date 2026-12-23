@@ -1,7 +1,10 @@
-"""Command line: maps a group name to its module, loads only that module, prints one JSON object."""
+"""Command line: [-C FOLDER] <group> <command> [args]. Maps a group name to its module, loads only that module, prints one
+JSON object."""
 
 import argparse
+import contextlib
 import importlib
+import os
 import sys
 
 from .core import OrcError, emit
@@ -18,6 +21,7 @@ GROUP_MODULES = {
     "work": "work",
     "review": "reviewcmd",
     "submit": "submit",
+    "dispatch": "dispatchcmd",
     "inbox": "inboxlib.commands",
 }
 
@@ -36,7 +40,7 @@ class JsonArgumentParser(argparse.ArgumentParser):
 
 
 def _parse(argv):
-    top = JsonArgumentParser(prog="orc.py", description="GitHub issues and source code from Claude Code.")
+    top = JsonArgumentParser(prog="orc.py [-C FOLDER]", description="GitHub issues and source code from Claude Code.")
     top.add_argument("group", choices=list(GROUP_MODULES))
     group = top.parse_args(argv[:1]).group
     parser = JsonArgumentParser(prog="orc.py " + group)
@@ -45,11 +49,30 @@ def _parse(argv):
     return parser.parse_args(argv[1:])
 
 
+@contextlib.contextmanager
+def _started_in(argv):
+    """Go to the folder of `-C FOLDER`, as git does; yields the other arguments."""
+    if argv[:1] != ["-C"]:
+        yield argv
+        return
+    folder, before = (argv[1:2] or [""])[0], os.getcwd()
+    try:
+        os.chdir(folder)
+    except OSError as exc:
+        raise OrcError("folder_not_found", "Không mở được thư mục %s." % folder, folder=folder, details=str(exc))
+    try:
+        yield argv[2:]
+    finally:
+        with contextlib.suppress(OSError):  # the command may have removed it
+            os.chdir(before)
+
+
 def _run(argv):
     try:
-        args = _parse(argv)
-        result = {"ok": True}
-        result.update(args.func(args) or {})
+        with _started_in(argv) as rest:
+            args = _parse(rest)
+            result = {"ok": True}
+            result.update(args.func(args) or {})
         return 0, result
     except OrcError as exc:
         return EXIT_FAILURE, exc.payload()

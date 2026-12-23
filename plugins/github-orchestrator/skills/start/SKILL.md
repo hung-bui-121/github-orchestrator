@@ -37,7 +37,8 @@ description: >-
 
 3. Tell the user the branch, which changes were carried over, and that they can now work. When they are done: the submit skill.
 
-If the user wants you to write the code as well, do it now on this branch, limited to what the issue asks for.
+If the user wants you to write the code as well, do it now on this branch, limited to what the issue asks for. Several issues at once, or work that should run
+on its own: the dispatch skill.
 
 ## Update
 

@@ -122,6 +122,22 @@ class SetupTest(helpers.RepoTestCase):
         self.fails("no_checks_in_file", "project", "setup", "--check-file", self.folder + "/checks.txt")
         self.fails("usage_error", "project", "setup", "--no-checks", "--check", "x")
 
+    def test_workers(self):
+        self.assertNotIn("workers", self.ok("project", "setup")["config"])
+        result = self.ok("project", "setup", "--mode", "direct", "--workers", 3, "--auto-merge", "--worker-setup", "npm ci", "make x")
+        self.assertEqual((result["config"]["workers"], result["config"]["delivery"]),
+                         ({"max_parallel": 3, "setup": ["npm ci", "make x"]}, {"mode": "direct", "auto_merge": True}))
+        self.assertFalse(self.ok("project", "setup")["config_changed"])
+        helpers.write_file(self.folder, "setup.txt", 'npm ci --cache "a b"\r\n\r\n')
+        result = self.ok("project", "setup", "--no-auto-merge", "--worker-setup-file", self.folder + "/setup.txt")
+        self.assertEqual((result["config"]["workers"]["setup"], result["config"]["delivery"]["auto_merge"]),
+                         (['npm ci --cache "a b"'], False))
+        self.assertEqual(self.ok("project", "setup", "--no-worker-setup")["config"]["workers"]["setup"], [])
+        helpers.write_file(self.folder, "setup.txt", "")
+        self.fails("no_commands_in_file", "project", "setup", "--worker-setup-file", self.folder + "/setup.txt")
+        for options in (("--workers", 0), ("--workers", 6), ("--auto-merge", "--no-auto-merge")):
+            self.fails("usage_error", "project", "setup", *options)
+
     def test_kinds_that_a_tester_checks(self):
         self.assertNotIn("verify", self.ok("project", "setup")["config"]["issue"])
         result = self.ok("project", "setup", "--verify", "bug", "feature", "bug")

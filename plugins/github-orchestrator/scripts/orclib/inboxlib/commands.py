@@ -10,11 +10,10 @@ from .. import gitrepo
 from ..core import OrcError, read_text, warning
 from . import client
 from .hub import describe
-from .sessions import Sessions
+from .sessions import Sessions, claude_pid
 from .store import ANSWERED, OPEN, Store
 
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # set by Claude Code, the same value that hooks receive
-PID_ENV = "CLAUDE_PID"  # the Claude Code process, from v2.1.214 on: proof that a session is still there
 
 
 def state_dir():
@@ -50,11 +49,6 @@ def register(group_name, parser):
     add("stop", stop, "stop the server")
 
 
-def _pid():
-    value = os.environ.get(PID_ENV, "")
-    return int(value) if value.isdigit() else None
-
-
 def _show(inbox, ticket):
     """Open the page when the server gave out a ticket because nobody is looking at one."""
     if not ticket or client.open_browser(inbox.page_url(ticket)):
@@ -67,7 +61,7 @@ def _show(inbox, ticket):
 
 def start(args):
     inbox, started = client.ensure(state_dir())
-    state = inbox.call("register", {"session": args.session, "pid": _pid(), "open_page": True})
+    state = inbox.call("register", {"session": args.session, "pid": claude_pid(), "open_page": True})
     warnings = _show(inbox, state["page_ticket"])
     if started and state["recovered_from"]:
         warnings.append(warning("store_recovered", "File câu hỏi cũ bị hỏng nên đã được cất riêng, trang bắt đầu lại "
@@ -91,7 +85,7 @@ def ask(args):
     if not isinstance(data, dict):
         raise OrcError("question_file_invalid", "File câu hỏi phải là một object có `questions`.", path=args.file)
     inbox = client.require(state_dir())
-    result = inbox.call("ask", {"session": args.session, "pid": _pid(), "questions": data.get("questions"),
+    result = inbox.call("ask", {"session": args.session, "pid": claude_pid(), "questions": data.get("questions"),
                                 "folder": os.getcwd()})  # for relative paths; the server runs somewhere else
     warnings = _show(inbox, result["page_ticket"])
     return {"ids": result["ids"], "open": result["open"],
@@ -99,7 +93,7 @@ def ask(args):
 
 
 def wait(args):
-    inbox, result = client.wait(state_dir(), args.session, _pid(), uuid.uuid4().hex)
+    inbox, result = client.wait(state_dir(), args.session, claude_pid(), uuid.uuid4().hex)
     if result["answers"]:
         # Only after the answers are printed: printing them twice is better than losing one.
         atexit.register(_confirm, inbox, [answer["id"] for answer in result["answers"]])
@@ -172,4 +166,4 @@ def notify(args):
 
 def session_end(args):
     _, session, _ = _hook_input()
-    return _from_hook("session-end", {"session": session, "pid": _pid()})
+    return _from_hook("session-end", {"session": session, "pid": claude_pid()})

@@ -97,6 +97,13 @@ def diff_files(root, old, new):
     return entries
 
 
+def binary_paths(root, old, new):
+    """Changed files that git shows without content; a rename counts as two files. `diff_files` may show them as text."""
+    output = git(["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                  old, new], root, env=_NO_ATTRIBUTES).out
+    return [item.split("\t", 2)[2] for item in split_z(output) if item.startswith("-\t-\t")]
+
+
 def _old_id(raw, entry):
     """The content a renamed file had under its old name, or None."""
     return raw[entry["old_path"]].old_id if entry["old_path"] in raw else None

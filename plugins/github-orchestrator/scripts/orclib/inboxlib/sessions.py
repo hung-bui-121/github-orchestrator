@@ -7,6 +7,7 @@ because ids are reused. Without a process id only contact can prove life: see QU
 import os
 import subprocess
 
+PID_ENV = "CLAUDE_PID"
 GONE = "gone"
 # For sessions without a known process. Their `wait` returns after WAIT_LEASE_SECONDS so that Claude has to run it
 # again, which renews the session; a session that is alive and waiting therefore never reaches the limit.
@@ -17,6 +18,11 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 ERROR_INVALID_PARAMETER = 87
 STILL_ACTIVE = 259
 PS_TIMEOUT = 5
+
+
+def claude_pid():
+    value = os.environ.get(PID_ENV, "")
+    return int(value) if value.isdigit() else None
 
 
 def process_stamp(pid):

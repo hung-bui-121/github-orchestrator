@@ -20,14 +20,16 @@ Technical contract for the plugin. Product decisions live in `docs/design.md` (V
 ```
 .claude-plugin/marketplace.json
 plugins/github-orchestrator/
-  .claude-plugin/plugin.json            name github-orchestrator, version 0.2.0
+  .claude-plugin/plugin.json            name github-orchestrator, version 0.3.0
   hooks/hooks.json, hooks/orc-hook.sh   [inbox]
   inbox/index.html                      [inbox]
   rules/{base,python,web,unity-csharp}.md                       [review]
   templates/review-rules.md                                     [review]
   references/{scope-review-prompt,code-review-prompt}.md        [review]
   references/common.md                  steps shared by all skills [skills]
+  references/worker-prompt.md           rules and reply format for workers [skills]
   agents/{scope-reviewer,code-reviewer}.md  read-only reviewers  [skills]
+  agents/worker.md                      writes the code of one issue [skills]
   scripts/orc.py                        entry point             [core]
   scripts/bootstrap.ps1, bootstrap.sh   installs git, Python, gh [bootstrap]
   scripts/orclib/
@@ -41,13 +43,15 @@ plugins/github-orchestrator/
     secretscan.py, scope.py, rules.py, findings.py, bundles.py  pure review engine [review]
     inboxlib/     store.py, server.py, client.py, commands.py   [inbox]
     reviewcmd.py, submit.py          command groups             [delivery]
-  skills/{setup,issue,start,submit}/SKILL.md                    [skills]
-tests/test_<module>.py, tests/helpers.py (helpers: core)
+    dispatch*.py, worktrees.py, taskfile.py, workerreply.py, filelock.py   workers [dispatch]
+    autoland.py, protectedfiles.py, setaside.py   conditions for automatic landing [delivery]
+  skills/{setup,issue,bug,start,submit,dispatch}/SKILL.md                    [skills]
+tests/test_<module>.py, tests/helpers.py (helpers: core); tests/sandbox/run.py: trials on the real GitHub, throwaway repository only
 ```
 
 `cli.py` maps a group name to a module and imports only the one being used, so groups can be built independently:
-`env`, `account`, `project` -> `project`; `issue` -> `issues`; `work` -> `work`; `review` -> `reviewcmd`; `submit` ->
-`submit`; `inbox` -> `inboxlib.commands`. Each module exposes `register(group_name, parser)`, which adds its
+`env`, `account`, `project` -> `project`; `issue` -> `issuecmd`; `work` -> `work`; `review` -> `reviewcmd`; `submit` ->
+`submit`; `inbox` -> `inboxlib.commands`; `dispatch` -> `dispatchcmd`. Each module exposes `register(group_name, parser)`, which adds its
 subcommands and sets `func` with `parser.set_defaults(func=...)`. `func(args)` returns the result dict (without `ok`) or
 raises `OrcError`.
 
@@ -311,24 +315,28 @@ We create the worktrees ourselves: `<main folder>/.claude/worktrees/issue-<N>` (
   `status:in-progress`, reads the issue again (somebody else assigned meanwhile: give it back, `issue_taken`), creates the worktree and the branch as `work begin`
   does (a reopened bug included), runs `workers.setup`, downloads media as `issue media` does, writes `task.md` into the worktree's `tmp_dir` (issue, comments of
   people with write access only, media paths, checks, rules, everything marked as data). -> `{"number", "folder", "branch", "task_file", "agent", "model": null, ...}`. Any
-  failure undoes exactly what this call did. Repeating it for an issue that is already taken here returns the same result with `resumed: true`.
+  failure undoes exactly what this call did (`not_undone` lists what GitHub could not be reached for; `take` or `clean` finishes it). Repeating it for an issue that is already taken here returns the same result with `resumed: true`.
 - `dispatch report N --result-file F` reads a worker's final reply (format in `references/worker-prompt.md`: `STATUS: DONE|NEEDS_INFO|FAILED`, then the sections).
-  `worker_reply_invalid` when it cannot be read. It verifies that the worker kept to its limits: HEAD, branch and remote branch are as they were at `take`, no
+  `worker_reply_invalid` when it cannot be read. Returns `status`, `sections`, `questions` (ready for `inbox ask`: `text`, `context`, `issue`, `asked_by`, `options` with `recommended`), `changed_files`, `round`. It verifies that the worker kept to its limits: HEAD, branch and remote branch are as they were at `take`, no
   operation in progress (`worker_broke_rules` with what differs; nothing is repaired). DONE without a changed file: `nothing_changed`. Stores the reply and the round.
 - `dispatch status` -> every worktree of ours with `number, title, folder, branch, phase, rounds, changed_files, question_ids, issue_state, updated_at`. Phases: `preparing`, `working`,
   `needs_info`, `reported`, `reviewed`, `committed`, `delivered` (landed or in a pull request), `failed`, `gone` (issue closed or given to somebody else meanwhile). Everything can be derived again
   after a crash; the file `shared_dir/dispatch.json` only holds what git and GitHub do not know (rounds, last reply, question ids).
 - `dispatch give-up N --reason-file F [--keep]`: comment with the reason, `status:blocked`, unassign this account if `take` assigned it. The folder stays while it has changes,
   after a rescue ref otherwise too with `--keep`; else it is removed.
-- `dispatch clean [N]`: removes folders whose work is on the main branch or in a merged pull request. Never one with changes that are nowhere else: listed under `kept` with the reason.
+- `dispatch clean [N]`: removes folders whose work is on the main branch or in a merged pull request, and those of closed, reassigned or given-up issues that hold nothing of their own.
+  Files that git ignores do not count as work; those that are new since `take` are reported by `report` (`new_ignored_files`), and `deliver --auto` runs the checks without them.
+- One issue belongs to one Claude process: `take` refuses while another live one holds it (`held_by_other_session`). Never one with changes that are nowhere else: listed under `kept` with the reason.
 
 ### Automatic landing
 
 `submit commit --auto` and `submit deliver --auto`, only for a branch created by `dispatch take`. All of design.md 5.3 is checked by the script, not by the model; otherwise
-`auto_not_allowed` with `reasons: [{code, message, files?}]`, and nothing is changed: scope complete with PASS and nothing left out or uncommitted; code review complete, not truncated, no
-`blocker` or `major`; no binary file that nobody could see; `checks` configured on the base branch; no change to `.github/orchestrator.json`, `.github/review-rules.md`, `.github/workflows/**`,
+`auto_not_allowed` with `reasons: [{code, message, files?, findings?}]`, and nothing is committed or published. `commit` checks the content, `deliver` checks it again together with settings, issue
+and checks (`autoland.py`, `protectedfiles.py`). Conditions: scope complete with PASS and nothing left out or uncommitted; code review complete, not truncated, no
+`blocker` or `major`; no binary file that nobody could see; `checks` configured on the base branch; no change to `.github/orchestrator.json`, `.github/review-rules.md`, `.github/workflows/**`, `.github/actions/**`,
 `.claude/**`, `CLAUDE.md`; no secret finding at all, confirmed ones included; `delivery.auto_merge` true (default false; `setup` asks). In mode `pr`, `--auto` opens the pull request under the same
-conditions except `auto_merge`, and never merges. After landing, the worktree and the branch are removed (`clean`).
+conditions except `auto_merge`, and never merges. After landing, the worktree and the branch are removed (`clean`). A branch made by `take` carries `branch.<name>.orc-dispatch = <issue>`
+(`branch_meta`), written by `take` and read by `--auto`; that is the only thing the two parts share.
 
 ### Configuration
 

@@ -10,7 +10,7 @@ class ValidateTest(unittest.TestCase):
     def test_complete_file_is_accepted(self):
         data = {"version": 1, "base_branch": "main", "delivery": {"mode": "direct", "auto_merge": True},
                 "issue": {"optional_for": ["chore"], "verify": ["bug"]}, "checks": ["npm test"], "checks_timeout_seconds": 60,
-                "workers": {"max_parallel": 2, "default_agent": "worker", "by_label": {"area:ui": "frontend"}}}
+                "workers": {"max_parallel": 2, "default_agent": "worker", "by_label": {"area:ui": "frontend"}, "setup": ["npm ci"]}}
         self.assertEqual(config.validate(data), [])
 
     def test_unknown_keys_are_warnings(self):
@@ -24,7 +24,9 @@ class ValidateTest(unittest.TestCase):
                           ({"issue": {"optional_for": ["other"]}}, "issue.optional_for"), ({"checks": "npm test"}, "checks"),
                           ({"issue": {"verify": "bug"}}, "issue.verify"), ({"issue": {"verify": ["lỗi"]}}, "issue.verify"),
                           ({"checks": [1]}, "checks"), ({"checks_timeout_seconds": True}, "checks_timeout_seconds"),
-                          ({"workers": {"by_label": {"a": 1}}}, "workers.by_label")):
+                          ({"workers": {"by_label": {"a": 1}}}, "workers.by_label"), ({"workers": {"setup": "x"}}, "workers.setup"),
+                          ({"workers": {"max_parallel": 0}}, "workers.max_parallel"),
+                          ({"workers": {"max_parallel": 6}}, "workers.max_parallel")):
             with self.assertRaises(OrcError) as caught:
                 config.validate(data)
             self.assertEqual((caught.exception.code, caught.exception.details["key"]), ("config_invalid", key))
@@ -40,6 +42,7 @@ class LoadTest(helpers.RepoTestCase):
         self.assertEqual([item["code"] for item in warnings], ["not_configured"])
         self.assertEqual((settings["base_branch"], settings["delivery"]["mode"], settings["checks"],
                           settings["issue"]), ("main", "pr", [], {"optional_for": ["chore", "docs"], "verify": []}))
+        self.assertEqual(settings["workers"], {"max_parallel": 2, "default_agent": "worker", "by_label": {}, "setup": []})
 
     def test_newest_file_on_github_counts_not_the_working_folder(self):
         self.push_upstream({config.CONFIG_PATH: json.dumps({"delivery": {"mode": "direct"}, "checks": ["make"]})})

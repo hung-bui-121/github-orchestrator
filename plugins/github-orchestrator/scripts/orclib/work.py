@@ -49,15 +49,22 @@ def begin(args):
     else:
         kind, title = args.kind, _title_without_issue(args, settings)
 
-    place = branching.switch(root, settings["base_branch"], kind, title, issue, args)
+    result = put_on_branch(root, settings["base_branch"], kind, title, issue, args)
+    if issue:
+        warnings += _claim(root, issue)
+    return dict(result, warnings=warnings + result["warnings"])
+
+
+def put_on_branch(root, base, kind, title, issue, args):
+    """Put the folder on the branch for this work and record what the branch is for. Returns the result of `begin`; GitHub is
+    not changed. args: the options of `begin`."""
+    place = branching.switch(root, base, kind, title, issue, args)
     branch = place["branch"]
     gitrepo.set_branch_meta(root, branch, issue=args.issue, kind=kind)
     meta = gitrepo.branch_meta(root, branch)
     if not issue:
         set_title(root, branch, title)
-    if issue:
-        warnings += _claim(root, issue)
-    warnings += ignored_warning(place.pop("now_ignored"))
+    warnings = ignored_warning(place.pop("now_ignored"))
     for name, commits in place.pop("unlanded").items():
         warnings.append(warning("branch_has_unlanded_commits", "Phần sửa lần trước trên nhánh %s đã vào %s, nhưng nhánh còn có "
                                 "commit làm thêm sau đó, có thể là commit gỡ phần sửa." % (name, meta["base"]), branch=name,
@@ -85,11 +92,16 @@ def _title_without_issue(args, settings):
 
 
 def _claimable_issue(root, number, take, ignore_blocked):
-    """(issue, warnings), or an error when the issue should not be worked on by this account."""
     issue = issues.fetch_issue(root, number)
+    return issue, ensure_claimable(root, issue, take, ignore_blocked)
+
+
+def ensure_claimable(root, issue, take=False, ignore_blocked=False):
+    """Warnings, or an error when the issue should not be worked on by this account."""
+    number = issue["number"]
     if issue["state"] != "open":
         raise OrcError("issue_closed", "Issue #%d đã đóng." % number, number=number, url=issue["url"])
-    if issue["assignees"] and not _is_mine(root, issue) and not take:
+    if issue["assignees"] and not issues.is_mine(issue, account.resolve(root).login) and not take:
         raise OrcError("issue_assigned_to_others", "Issue #%d đang do %s làm."
                        % (number, ", ".join(issue["assignees"])), number=number, assignees=issue["assignees"])
     if not issue["kind"]:
@@ -97,15 +109,11 @@ def _claimable_issue(root, number, take, ignore_blocked):
                        % number, number=number, kinds={name: kind.label for name, kind in text.KINDS.items()})
     blockers = [item for item in issue["blocked_by"] if item["state"] == "open"]
     if not blockers:
-        return issue, []
+        return []
     message = "Issue #%d đang phải chờ issue khác xong: %s." % (number, ", ".join("#%d" % item["number"] for item in blockers))
     if not ignore_blocked:
         raise OrcError("issue_blocked", message, number=number, blocked_by=blockers)
-    return issue, [warning("issue_blocked", message, blocked_by=blockers)]
-
-
-def _is_mine(root, issue):
-    return account.resolve(root).login.lower() in [person.lower() for person in issue["assignees"]]
+    return [warning("issue_blocked", message, blocked_by=blockers)]
 
 
 def _claim(root, issue):
@@ -114,7 +122,7 @@ def _claim(root, issue):
     login = account.resolve(root).login
     steps = [("status_update_failed", "Chưa đổi được trạng thái issue sang đang làm.",
               lambda: issues.set_status(root, issue["number"], "in-progress", issue["labels"]))]
-    if not _is_mine(root, issue):
+    if not issues.is_mine(issue, login):
         steps.insert(0, ("assign_failed", "Chưa gán được issue cho %s." % login,
                          lambda: issues.assign(root, issue["number"], login)))
     for code, message, run in steps:

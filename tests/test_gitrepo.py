@@ -55,7 +55,8 @@ class GitRepoTest(helpers.RepoTestCase):
         self.git("branch", branch)
         gitrepo.set_branch_meta(self.repo, branch, base="main", issue=12, kind="feature")
         self.assertEqual(gitrepo.branch_meta(self.repo, branch),
-                         {"base": "main", "issue": 12, "kind": "feature", "pushed": None, "created": False, "conflict": None})
+                         {"base": "main", "issue": 12, "kind": "feature", "pushed": None, "created": False, "conflict": None,
+                          "dispatch": None})
         gitrepo.set_branch_meta(self.repo, branch, created=True)
         self.assertIs(gitrepo.branch_meta(self.repo, branch)["created"], True)
         self.assertEqual(gitrepo.branches_of_issue(self.repo, 12), [branch])

@@ -4,7 +4,7 @@ import os
 import shutil
 import tempfile
 
-from . import changes
+from . import changes, gitrepo
 from .core import OrcError, warning
 from .gitrepo import commit_id, git, git_dir, git_on_index, snapshot_tree, tmp_dir
 from .secretgate import hide
@@ -18,7 +18,8 @@ def commit(root, head, pending, message):
     before = snapshot_tree(root)
     folder = tempfile.mkdtemp(prefix="commit-", dir=tmp_dir(root))
     try:
-        env = {"GIT_INDEX_FILE": os.path.join(folder, "index")}
+        env = {"GIT_INDEX_FILE": os.path.join(folder, "index"),
+               "GIT_REFLOG_ACTION": gitrepo.OUR_MOVE + " commit"}  # tells this commit from one that a worker made
         tree = _prepare_index(root, head, pending, env)
         result = git(["commit", "--quiet", "--cleanup=whitespace", "-F", "-"], root, check=False, env=env, input=message)
     finally:
