@@ -154,13 +154,28 @@ def _find(root, args, state, status):
     return found, warnings
 
 
-def people(root):
-    """[{"login", "name"}] of everybody an issue can be assigned to; `name` may be None."""
+def people(root, most_pages=None):
+    """[{"login", "name"}] of everybody an issue can be assigned to; `name` may be None. `most_pages`: stop after so many
+    pages of 100."""
     owner, name = account.repository_name(root).split("/")
-    pages = account.gh_json(root, ["api", "graphql", "--paginate", "--slurp", "-f", "owner=" + owner, "-f", "name=" + name,
-                                   "-f", "query=" + PEOPLE_QUERY])
+    command = ["api", "graphql", "-f", "owner=" + owner, "-f", "name=" + name, "-f", "query=" + PEOPLE_QUERY]
+    if most_pages is None:
+        pages = account.gh_json(root, command + ["--paginate", "--slurp"])
+    else:
+        pages = _first_pages(root, command, most_pages)
     return [{"login": person["login"], "name": person["name"] or None}
             for page in pages for person in page["data"]["repository"]["assignableUsers"]["nodes"]]
+
+
+def _first_pages(root, command, count):
+    pages, cursor = [], []
+    while len(pages) < count:
+        pages.append(account.gh_json(root, command + cursor))
+        following = pages[-1]["data"]["repository"]["assignableUsers"]["pageInfo"]
+        if not following["hasNextPage"]:
+            break
+        cursor = ["-f", "endCursor=" + following["endCursor"]]
+    return pages
 
 
 def list_issues(args):

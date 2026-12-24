@@ -20,7 +20,7 @@ Technical contract for the plugin. Product decisions live in `docs/design.md` (V
 ```
 .claude-plugin/marketplace.json
 plugins/github-orchestrator/
-  .claude-plugin/plugin.json            name github-orchestrator, version 0.4.0
+  .claude-plugin/plugin.json            name github-orchestrator, version 0.5.0
   hooks/hooks.json, hooks/orc-hook.sh   [inbox]
   inbox/index.html                      [inbox]
   rules/{base,python,web,unity-csharp}.md                       [review]
@@ -219,7 +219,7 @@ Re-running `deliver` after an interruption must not land or create anything twic
 - `inbox ask --file F`: `{"questions": [{"text", "context", "issue", "asked_by", "options": [{"label", "description",
   "recommended"}], "multi", "allow_text"}]}`. Returns ids. Opens the browser again when no page is connected.
 - `inbox wait`: blocks until at least one answer is undelivered, prints them, marks them delivered. Claude runs it in the
-  background and is woken when it exits. Returns at once with `nothing_pending` when no question is open; fails with
+  background and is woken when it exits. Without a session id it returns at once with `nothing_pending` when no question is open; fails with
   `inbox_stopped` when the server is gone. Answers survive a restart, and one printed twice is better than one lost.
 - `inbox resolve ID --answer-file F | --answer T | --outdated`: answered in chat, or no longer needed; the page shows it as closed.
 - Sessions: a session lives as long as its Claude process (`CLAUDE_PID` + start time); without that information, 40 minutes after
@@ -374,7 +374,7 @@ Product view: `design.md` section 14. One server per user of the computer shows 
 - Every command names its project: `register` carries `{"directory", "name", "repository", "folder"}` and returns `project` (id: 12 hex digits of a hash of the normalised directory); the other routes
   carry `project`. Question ids stay per project. The browser never sends a directory, and `register` is refused for requests that carry an `Origin`.
 - A project is open while one of its sessions lives. After that it stays on the page as `ended` with its open questions, which can still be answered (the next session reads them) and do not count in
-  the badge; it leaves within 30 seconds after the last answer, or with the server. `inbox stop` takes one project off the page. The server stops when no project has a live session. A project folder that was deleted closes only that project. A damaged store or a full disk concerns only its own project.
+  the badge; it leaves right after the last answer (perhaps before the page has the reply), or with the server. `inbox stop` takes one project off the page. The server stops when no project has a live session. A project folder that was deleted closes only that project. A damaged store or a full disk concerns only its own project.
 - `start` opens the browser only when no page is connected, whichever project the page was opened for.
 
 ### Page state and routes
@@ -394,3 +394,42 @@ The user talks to the orchestrator only. New optional keys of a question:
 - `worker`: issue number of the worker the question comes from. The page writes "Điều phối", and "câu hỏi từ worker #12" beside it. `asked_by` is accepted and ignored.
 - `holds`: up to 10 `{"issue", "title"}`: what stands still until the answer is there, the own issue first.
 `dispatch report` returns its questions with `worker`, not with `asked_by`.
+
+## One orchestrator and one bug form per project (0.5)
+
+Product view: `design.md` section 15. Replaces what 0.4 says about `kind`.
+
+### The standing form
+
+- Every project on the page has exactly one open question of kind `report` in its store, made by the server and never by `ask`: when a store is opened, and again in the same change in which one was
+  answered (new id). It is an ordinary question for uploads, drafts, answers, history and files, with `session` "". A form that a 0.4 session left open is closed as `outdated`; one without a session id becomes the standing form.
+  A form whose definition changed is updated under the same id.
+- It is not a question that waits: `open`, `waiting`, `earlier_open`, the badge, `list --earlier` and the decision whether an `ended` project may leave the page ignore it. `resolve` and `discard` refuse it (`report_form`). An answered report counts
+  as `undelivered` like any answer.
+- The definition (fields, texts, `files.max` 10) lives in Python, `inboxlib/reportform.py`: `what` (lines, required), `expected`, `steps` (lines), `environment` (text), `severity` (select, required, no preset), `assignee` (select, left out while no names are known).
+- The names for `assignee` come from GitHub. `inbox start` opens the page first, then asks for them at most once a day per project (also when the last try failed: after 10 minutes) (the server decides: `people_wanted` in the reply to
+  `register`), waits 10 s at most, and sends them to the server
+  (`POST /api/people`), which keeps at most 500 in the project's store. No network, no login, no GitHub remote: no error and no warning, the form just lacks the names. The server accepts
+  any well-formed login, because the list may change while somebody is writing; `issue create` checks it.
+- Files that were uploaded into the open form and not sent within 30 days are deleted.
+- `ask` accepts the key `kind` and ignores it, so a 0.4 session can still ask with a form; its question is one of the orchestrator like any other. `fields` and `files` stay available for questions.
+
+### Page state
+
+`questions` no longer contains the form. Each entry of `projects` has `report`: `{"id", "text", "context", "fields", "files", "submit"}`. `waiting` counts questions and reminders. The page answers and uploads with that id as before.
+When the form was answered, the next state carries the new one. `people` changing alters `fields` under the same id: the page must not lose what is typed.
+
+### Delivery
+
+- `inbox wait` stays open while its session lives, also with nothing asked, because a report can come at any time. `nothing_pending` is gone for sessions; without a session id it stays.
+- An answered report is handed to one session of the project only: the first `wait` that takes it and is still connected. The session is saved with the report (`taken_by`) before it is handed out, so the
+  next server knows it too. The `delivered` call saves that this session has read it (`read_by`): its `wait` does not return it again, and the history shows it as read. In the store and in `inbox list` it stays undelivered until `inbox resolve ID --done`, which only reports
+  accept (`not_a_report`); when the session ends before that, the next one gets it. A `wait` without a session id gets no report while a session is alive.
+- A report that `wait` returns is never `from_earlier_session`; one that no living session has counts in `earlier_undelivered` and `list --earlier`.
+- In the result of `wait` and `list` every item has `kind`, so that Claude can tell a report from an answer.
+- `PROTOCOL` stays 2: 0.4 commands work with a 0.5 server. The version decides that a 0.4 server is replaced.
+
+### Skills
+
+`references/common.md`: after `inbox start` always run `inbox wait` in the background, and start it again after everything it returns. A `report` is handled by the bug skill from "look at every image" on, after the current step.
+The bug skill no longer asks with a form: it points the tester to "Báo lỗi" on the page.

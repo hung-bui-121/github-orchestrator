@@ -1,8 +1,10 @@
 """`orc.py inbox ...`: the question page as seen by Claude and by the plugin's hooks."""
 import atexit
+import contextlib
 import json
 import os
 import sys
+import threading
 import time
 import uuid
 
@@ -10,11 +12,13 @@ from .. import gitrepo, remotes
 from ..core import OrcError, read_text, warning
 from . import client
 from .hub import describe
+from .reportform import PEOPLE_PAGES
 from .sessions import Sessions, claude_pid
 from .store import ANSWERED, OPEN, Saved
 from .userfiles import display_folder
 
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # set by Claude Code, the same value that hooks receive
+PEOPLE_TIMEOUT = 10  # asking GitHub for names; the user looks at the page by then, but Claude waits
 
 
 class Project:
@@ -23,18 +27,18 @@ class Project:
     def __init__(self, session=None):
         self.session = os.environ.get(SESSION_ENV, "") if session is None else session
         self.pid = claude_pid()
-        self._root = gitrepo.repo_root()
-        self.directory = os.path.join(gitrepo.shared_dir(self._root), "inbox")
+        self.root = gitrepo.repo_root()
+        self.directory = os.path.join(gitrepo.shared_dir(self.root), "inbox")
 
     def details(self):
         """How the page names it: the same from every worktree."""
-        common = gitrepo.common_dir(self._root)
+        common = gitrepo.common_dir(self.root)
         if os.path.basename(common) == ".git":
             folder = os.path.dirname(common)
         else:  # a submodule is known by its own folder, a bare repository with worktrees by that of the repository
-            folder = common if gitrepo.is_linked_worktree(self._root) else self._root
+            folder = common if gitrepo.is_linked_worktree(self.root) else self.root
         try:
-            repository = remotes.repository_name(self._root)
+            repository = remotes.repository_name(self.root)
         except OrcError:  # not on GitHub yet: the page works all the same
             repository = None
         folder = display_folder(folder)
@@ -56,7 +60,7 @@ def register(group_name, parser):
     add("start", start, "start the question page, or reuse the running one", session=True)
     ask_parser = add("ask", ask, "put questions on the page", session=True)
     ask_parser.add_argument("--file", required=True, help='JSON file: {"questions": [...]}')
-    add("wait", wait, "block until the user has answered; run it in the background", session=True)
+    add("wait", wait, "block until the user has answered or reported a bug; run it in the background", session=True)
     list_parser = add("list", list_questions, "all questions and their answers", session=True)
     list_parser.add_argument("--earlier", action="store_true",
                              help="only what earlier sessions left behind: open, or answered but never read")
@@ -66,6 +70,7 @@ def register(group_name, parser):
     how.add_argument("--answer-file", help="UTF-8 file with what the user answered in chat")
     how.add_argument("--answer", help="the same for simple text without shell characters")
     how.add_argument("--outdated", action="store_true", help="nobody needs the answer any more")
+    how.add_argument("--done", action="store_true", help="a bug report: there is an issue for it now, or nobody wants one")
     add("notify", notify, "hook: reads the hook's JSON on stdin and updates the permission reminder")
     add("session-end", session_end, "hook: reads the hook's JSON on stdin and unregisters the session")
     add("stop", stop, "take this project off the question page; the server stops with the last one")
@@ -82,8 +87,11 @@ def _show(inbox, ticket):
 
 
 def start(args):
-    inbox, started, state = client.start(Project(args.session))
+    project = Project(args.session)
+    inbox, started, state = client.start(project)
     warnings = _show(inbox, state["page_ticket"])
+    if state.get("people_wanted"):
+        _send_people(project, inbox)
     if state["recovered_from"]:
         warnings.append(warning("store_recovered", "File câu hỏi cũ bị hỏng nên đã được cất riêng, trang bắt đầu lại "
                                                    "từ đầu.", path=state["recovered_from"]))
@@ -91,6 +99,23 @@ def start(args):
             "opened_page": bool(state["page_ticket"]) and not _has(warnings, "browser_not_opened"),
             "open": state["open"], "undelivered": state["undelivered"], "earlier_open": state["earlier_open"],
             "earlier_undelivered": state["earlier_undelivered"], "warnings": warnings}
+
+
+def _send_people(project, inbox):
+    """Whom a bug can be assigned to. Without a network or a login the form for bug reports just lacks the names. After the
+    timeout gh is left to end by itself: killing it can cost the user's login, see ghtool.run_gh."""
+    from .. import issuecmd  # here, because the hooks have to be fast
+    found = []
+
+    def ask():
+        with contextlib.suppress(Exception):
+            found.append(issuecmd.people(project.root, PEOPLE_PAGES))
+    thread = threading.Thread(target=ask, daemon=True)
+    thread.start()
+    thread.join(PEOPLE_TIMEOUT)
+    if found:
+        with contextlib.suppress(OrcError):
+            inbox.call("people", {"people": found[0]})
 
 
 def _has(warnings, code):
@@ -115,17 +140,18 @@ def ask(args):
 
 
 def wait(args):
-    inbox, result = client.wait(Project(args.session), uuid.uuid4().hex)
+    project = Project(args.session)
+    inbox, result = client.wait(project, uuid.uuid4().hex)
     if result["answers"]:
         # Only after the answers are printed: printing them twice is better than losing one.
-        atexit.register(_confirm, inbox, [answer["id"] for answer in result["answers"]])
+        atexit.register(_confirm, inbox, project.session, [answer["id"] for answer in result["answers"]])
     return result
 
 
-def _confirm(inbox, ids):
+def _confirm(inbox, session, ids):
     try:
         sys.stdout.flush()
-        inbox.call("delivered", {"ids": ids})
+        inbox.call("delivered", {"ids": ids, "session": session})
     except (OSError, ValueError, OrcError):
         pass  # not confirmed: the next `wait` returns them again
 
@@ -148,7 +174,9 @@ def list_questions(args):
 
 def resolve(args):
     inbox = client.require(Project())
-    if args.outdated:
+    if args.done:
+        inbox.call("done", {"id": args.id})
+    elif args.outdated:
         inbox.call("discard", {"id": args.id})
     else:
         answer = read_text(args.answer_file) if args.answer_file else args.answer

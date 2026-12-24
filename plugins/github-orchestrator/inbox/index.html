@@ -12,7 +12,7 @@
 :root[data-theme="dark"] { color-scheme: dark; }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
-h1, h2, h3, p, dl, dd, ul, ol, figure, fieldset, legend { margin: 0; padding: 0; }
+h1, h2, h3, h4, p, ul, ol, fieldset, legend { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
 fieldset { min-width: 0; border: 0; }
 button, textarea, input, select { font: inherit; color: inherit; letter-spacing: inherit; }
@@ -117,7 +117,7 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 @keyframes appear { from { opacity: 0; } }
 .yard { padding: 1rem 0.75rem 3rem; }
 
-/* the list: one line per project, its stops wait for the user */
+/* the list: for every project its orchestrator and its bug form, two stops on one line */
 .queue-head { display: grid; gap: 0.5rem; padding: 0 0.75rem 0.75rem; }
 .queue-head h2 { font: 600 1.0625rem/1.4 var(--display); }
 .filter select, .search input {
@@ -129,14 +129,13 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
   border-radius: var(--radius); background: none; font-size: 0.9375rem; text-align: left;
 }
 .arrival:hover { background: var(--hover); }
-.project { margin-bottom: 0.75rem; }
+.project { margin-bottom: 1rem; }
 .project-head {
   display: flex; flex-wrap: wrap; gap: 0 0.75rem; align-items: baseline; justify-content: space-between; padding: 0.375rem 0.75rem;
   border-top: 0.125rem solid var(--ink); background: var(--page);
 }
 .project-head h3 { font: 600 1.0625rem/1.4 var(--display); }
 .project-state { display: inline-flex; gap: 0.4375rem; align-items: center; font-size: 0.875rem; color: var(--muted); white-space: nowrap; }
-.project-state.is-waiting { color: var(--ink); font-weight: 600; }
 .lamp { width: 0.5rem; height: 0.5rem; border-radius: 0.125rem; background: var(--go); }
 .lamp.is-off { background: none; border: 0.125rem solid var(--control); }
 .stop-item { position: relative; }
@@ -145,7 +144,6 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 }
 .stop-item:first-child::before { top: 1.5rem; }
 .stop-item:last-child::before { bottom: auto; height: 1.5rem; }
-.stop-item:only-child::before { display: none; }
 .stop {
   position: relative; display: flex; gap: 0.75rem; align-items: flex-start; width: 100%; padding: 0.5625rem 0.75rem; text-align: left;
   border: 0; background: none; border-radius: var(--radius);
@@ -158,32 +156,13 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 }
 .pictogram .icon { width: 1.5rem; height: 1.5rem; stroke-width: 1.8; }
 .stop-text { flex: 1; min-width: 0; }
-.stop-meta { display: flex; gap: 0.5rem; justify-content: space-between; font-size: 0.8125rem; line-height: 1.5; color: var(--muted); }
-.leftover { display: inline-block; margin-top: 0.25rem; padding: 0 0.4375rem; border: 0.0625rem dashed var(--control); border-radius: 0.125rem; font-size: 0.8125rem; }
-.stop-wait { display: inline-flex; gap: 0.375rem; align-items: center; height: 1.25rem; white-space: nowrap; }
-.stop-wait .need { width: 0.4375rem; height: 0.4375rem; }
-.stop-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 0.9375rem; font-weight: 600; line-height: 1.45; }
-.held { display: inline-block; margin-top: 0.25rem; padding: 0 0.4375rem; font-size: 0.8125rem; font-weight: 600; background: var(--signal); color: var(--on-signal); border-radius: 0.125rem; }
-.new { margin-right: 0.4375rem; padding: 0 0.375rem; font-size: 0.8125rem; font-weight: 600; border: 0.0625rem solid currentColor; border-radius: 0.125rem; }
-.is-dense .stop { padding-block: 0.4375rem; }
-.is-dense .stop-text { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 0.5rem; align-items: center; }
-.is-dense .stop-meta { grid-column: 1 / -1; }
-.is-dense .stop-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.is-dense .held, .is-dense .leftover { margin: 0; font-size: 0.75rem; }
-.is-dense .stop-item:first-child::before { top: 1.25rem; }
+.stop-line { display: flex; gap: 0.5rem; align-items: center; justify-content: space-between; }
+.stop-name { font-weight: 600; line-height: 1.45; }
+.stop-line :is(.hint, .wait) { font-size: 0.8125rem; line-height: 1.5; color: var(--muted); white-space: nowrap; }
+.stop-line .badge { min-width: 1.375rem; padding: 0 0.375rem; font-size: 0.875rem; font-weight: 600; line-height: 1.375rem; }
 .is-ended .project-head { border-top: 0.125rem dashed var(--control); }
 .is-ended h3 { color: var(--muted); }
-.is-ended .stop-item, .is-over { --kind: light-dark(#66757f, #56656f); }
-.is-ended .stop-title, .is-over .stop-title { font-weight: 400; }
-.is-ended .held { background: none; color: var(--muted); padding: 0; font-weight: 400; }
-.idle { border-top: 0.125rem solid var(--rule); padding: 0.375rem 0.75rem; }
-.idle li { display: flex; gap: 0.75rem; justify-content: space-between; padding: 0.1875rem 0; font-size: 0.9375rem; }
-.idle .is-ended { color: var(--muted); }
-.elsewhere { padding: 0.5rem 0.75rem; }
-.link { padding: 0; border: 0; background: none; color: inherit; text-decoration: underline; text-underline-offset: 0.1875rem; }
-.link:hover { color: var(--ink); }
-.is-arriving .stop { animation: arrive 500ms ease-out; }
-@keyframes arrive { from { opacity: 0; transform: translateY(-0.75rem); } }
+.is-ended .stop-item { --kind: light-dark(#66757f, #56656f); }
 .queue-toggle {
   display: flex; gap: 0.5rem; align-items: center; width: 100%; min-height: 2.75rem; margin-bottom: 0.75rem; padding: 0.375rem 1rem;
   border: 0.0625rem solid var(--control); border-radius: var(--radius); background: none; font-weight: 600; text-align: left;
@@ -192,22 +171,62 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 .queue-toggle .icon { margin-left: auto; transition: transform 150ms; }
 .queue-toggle[aria-expanded="true"] .icon, [aria-expanded="true"] > .icon { transform: rotate(180deg); }
 
-/* the platform: the one thing to answer now */
+/* the platform: the questions of one project, or its bug form */
 .card { background: var(--sheet); border-radius: var(--radius); }
 .card:focus { outline: none; }
 .band { display: flex; gap: 0.75rem; align-items: center; min-height: 3.25rem; padding: 0.4375rem 1rem; background: var(--kind); color: var(--on-kind); border-radius: var(--radius) var(--radius) 0 0; }
 .band .pictogram { width: 2rem; height: 2rem; background: none; }
 .band .pictogram .icon { width: 1.75rem; height: 1.75rem; }
-.band-text { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 0.875rem; align-items: baseline; font-size: 0.9375rem; }
+.band-text { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 0.875rem; align-items: baseline; font-size: 1rem; font-weight: 400; }
 .band-text strong { font: 600 1.25rem/1.4 var(--display); }
-.band a { color: inherit; }
-.band :focus-visible { outline-color: currentColor; }
-.band .wait { font: 600 1rem/1.4 var(--display); white-space: nowrap; }
+.band-count { font: 600 1rem/1.4 var(--display); white-space: nowrap; }
 .card-body { padding: 1.25rem 1rem 0; }
+.card-body:has(> .sent-mark), .empty .card-body { padding-bottom: 1.5rem; }
 .question { max-width: 34em; font: 600 1.5rem/1.35 var(--display); text-wrap: balance; }
-.question:focus { outline: none; }
 .context { max-width: 44rem; margin-top: 0.5rem; }
-.closed-note { max-width: 44rem; margin-top: 0.75rem; padding: 0.5rem 0.875rem; border: 0.0625rem dashed var(--control); border-radius: var(--radius); }
+.closed-note { margin: 1rem; padding: 0.5rem 0.875rem; border: 0.0625rem dashed var(--control); border-radius: var(--radius); }
+
+.closed-note.is-warning { border: 0; background: var(--signal); color: var(--on-signal); }
+
+/* one numbered stop per question; it opens in place */
+.ask { --edge: 1rem; --stop: 2rem; --head: 1.75rem; position: relative; border-top: 0.0625rem solid var(--rule); }
+.ask:nth-child(1 of :not([hidden])) { border-top: 0; }
+.ask:focus { outline: none; }
+.ask h3 { font: inherit; }
+.ask::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: calc(var(--edge) + (var(--stop) - 0.25rem) / 2); width: 0.25rem; background: var(--rule);
+}
+.ask:nth-child(1 of :not([hidden]))::before { top: var(--head); }
+.ask:nth-last-child(1 of :not([hidden]))::before { bottom: auto; height: var(--head); }
+.ask:nth-child(1 of :not([hidden])):nth-last-child(1 of :not([hidden]))::before { display: none; }
+.ask-head {
+  position: relative; display: grid; grid-template-columns: var(--stop) auto minmax(0, 1fr) auto; gap: 0.125rem 0.875rem; align-items: start; width: 100%;
+  min-height: 3.5rem; padding: 0.75rem var(--edge); border: 0; background: none; text-align: left;
+}
+.ask-head:hover { background: var(--hover); }
+.ask-head:focus-visible { outline-offset: -0.1875rem; }
+.ask-number {
+  position: relative; display: grid; place-items: center; width: var(--stop); height: var(--stop); border-radius: 50%; background: var(--kind);
+  color: var(--on-kind); font: 600 1rem/1 var(--display); font-variant-numeric: tabular-nums;
+}
+.ask-title { grid-column: 2 / 4; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; padding-top: 0.1875rem; font-weight: 600; line-height: 1.6; }
+.ask-wait { grid-column: 2; }
+.ask-more { display: flex; flex-wrap: wrap; gap: 0 0.75rem; align-items: center; font-size: 0.875rem; color: var(--muted); }
+.ask-wait { display: inline-flex; gap: 0.4375rem; align-items: center; white-space: nowrap; }
+.ask-head > .icon { grid-area: 1 / 4; margin-top: 0.375rem; color: var(--muted); }
+.held { padding: 0 0.4375rem; font-size: 0.8125rem; font-weight: 600; background: var(--signal); color: var(--on-signal); border-radius: 0.125rem; }
+.new { padding: 0 0.375rem; font-weight: 600; color: var(--ink); border: 0.0625rem solid currentColor; border-radius: 0.125rem; }
+.ask-head[aria-expanded="true"] .ask-title { display: block; font: 600 1.375rem/1.35 var(--display); padding-top: 0.125rem; }
+.ask-head[aria-expanded="true"] :is(.ask-from, .held) { display: none; }
+.ask-body { position: relative; padding: 0 var(--edge) 0.5rem; background: var(--sheet); }
+.ask-body > :first-child, .ask-body > form:first-child > .controls > :first-child { margin-top: 0; }
+.ask-over { display: grid; grid-template-columns: var(--stop) minmax(0, 1fr); gap: 0 0.875rem; padding: 0.75rem var(--edge); }
+.ask-over .icon { width: 1.125rem; height: 1.125rem; stroke-width: 3; }
+.over-title { display: flex; flex-wrap: wrap; gap: 0 0.75rem; align-items: baseline; padding-top: 0.1875rem; }
+.over-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.9375rem; }
+.asks-end { padding: 1.25rem 1rem; border-top: 0.0625rem solid var(--rule); }
+.elsewhere { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 1rem; padding: 0.75rem 1rem; background: var(--sheet); border-radius: var(--radius); }
+.elsewhere p { flex: 1 1 14rem; }
 
 .choices { margin-top: 1.125rem; }
 .choices legend:not(.sr-only) { margin-bottom: 0.375rem; }
@@ -220,9 +239,10 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 .option:has(input:focus-visible) { outline: 0.1875rem solid var(--focus); outline-offset: -0.1875rem; }
 .option input:focus-visible { outline: none; }
 .option kbd {
-  align-self: center; min-width: 1.625rem; padding: 0 0.375rem; border: 0.0625rem solid var(--control); border-radius: var(--radius); color: var(--muted);
+  visibility: hidden;   align-self: center; min-width: 1.625rem; padding: 0 0.375rem; border: 0.0625rem solid var(--control); border-radius: var(--radius); color: var(--muted);
   font: 600 0.875rem/1.5rem var(--display); text-align: center;
 }
+.ask:focus-within kbd { visibility: visible; } /* the keys work in the question that has the focus */
 .option-label { font-weight: 600; }
 .recommended { margin-left: 0.625rem; padding: 0.0625rem 0.5rem; font-size: 0.875rem; font-weight: 600; white-space: nowrap; background: var(--go); color: var(--on-go); border-radius: 0.125rem; }
 .description { display: block; color: var(--muted); font-size: 0.9375rem; line-height: 1.5; }
@@ -247,7 +267,7 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 .group { padding: 1.125rem 0; border-top: 0.0625rem solid var(--rule); }
 .group:first-child { margin-top: 1.125rem; }
 .group-title { display: flex; flex-wrap: wrap; gap: 0.125rem 1rem; align-items: baseline; margin-bottom: 0.625rem; }
-.group h3 { font: 600 1.125rem/1.4 var(--display); }
+.group h4 { font: 600 1.125rem/1.4 var(--display); }
 .group-need { display: flex; gap: 0.4375rem; align-items: center; font-size: 0.875rem; }
 .group-fields { display: grid; gap: 1rem; min-width: 0; }
 .drop {
@@ -285,7 +305,8 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 .button.primary:hover { background: light-dark(#075c37, #63dba6); }
 .button.primary:disabled { background: light-dark(#c3ced5, #33434f); color: light-dark(#3f4e59, #bcc8d0); }
 .button-target { display: block; font-size: 0.875rem; font-weight: 400; }
-.next { display: inline-flex; gap: 0.75rem; align-items: center; }
+.buttons { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1.25rem; }
+.buttons .button { min-height: 3rem; }
 
 /* the send button is the head of the line it sets free */
 .actions { margin-top: 0.75rem; padding: 0.75rem 0 1rem; background: var(--sheet); }
@@ -300,24 +321,18 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 }
 .run-issue { font-weight: 600; }
 .run-state { display: block; color: var(--muted); }
-form:has(.option input:checked) .run, [data-kind="done"] .run { --state: var(--go); }
-form:has(.option input:checked) .run li::before, [data-kind="done"] .run li::before { border-left-style: solid; }
-[data-kind="done"] .run li::after { background: var(--go); }
+form:has(.option input:checked) .run { --state: var(--go); }
+form:has(.option input:checked) .run li::before { border-left-style: solid; }
 
-/* an item that is over: what became of it, and where to go on */
-[data-kind="done"] .card-body, [data-kind="over"] .card-body, .empty .card-body { padding-bottom: 1.5rem; }
-.outcome-text { max-width: 44rem; margin-top: 0.5rem; font-size: 1.0625rem; }
-.outcome-text strong { font-weight: 600; }
-[data-kind="done"] .run { margin-top: 1rem; }
-.card-body > [role="status"] { margin-top: 0.75rem; }
-.unsent { margin-top: 1.25rem; }
+/* what became of a report or a question, and what the user can still copy */
+.sent-mark { display: grid; place-items: center; width: 3rem; height: 3rem; margin-bottom: 0.75rem; border-radius: 50%; background: var(--go); color: var(--on-go); }
+.sent-mark .icon { width: 1.75rem; height: 1.75rem; stroke-width: 2.5; }
+.quote { max-width: 44rem; margin-top: 1rem; padding-left: 0.875rem; border-left: 0.25rem solid var(--rule); }
+.quote + .hint { margin-top: 0.75rem; }
+.unsent { margin-top: 0.75rem; }
 .draft { max-width: 44rem; max-height: 16rem; overflow-y: auto; margin: 0.375rem 0 0.75rem; padding: 0.625rem 0.875rem; border: 0.0625rem dashed var(--control); border-radius: var(--radius); background: var(--well); user-select: text; }
-.outcome-next { display: flex; flex-wrap: wrap; gap: 0.75rem 1rem; align-items: center; margin-top: 1.25rem; padding-top: 1.25rem; border-top: 0.0625rem solid var(--rule); }
-.outcome-next p { flex: 1 1 14rem; }
-.outcome-next p .hint { display: block; }
 
-.empty { overflow: hidden; }
-.empty .context + .hint { margin-top: 1rem; }
+.empty { overflow: hidden; border-radius: 0 0 var(--radius) var(--radius); }
 .clear-road { display: block; width: 100%; height: 6rem; background: var(--go-soft); }
 .rail { stroke: var(--go); stroke-width: 9; }
 .passed { fill: var(--go-soft); stroke: var(--go); stroke-width: 6; }
@@ -379,7 +394,7 @@ form:has(.option input:checked) .run li::before, [data-kind="done"] .run li::bef
   [data-view="message"] .banner { margin: 2rem 0.75rem 0; }
   .tab { flex: 1 1 auto; justify-content: center; padding-inline: 0.625rem; font-size: 1.0625rem; }
   .band-text { flex-direction: column; }
-  .actions-line .button, .outcome-next .button { width: 100%; justify-content: center; }
+  .actions-line .button, .buttons .button, .elsewhere .button { width: 100%; }
   .option kbd { display: none; }
   .upload { grid-template-columns: 5.5rem 1fr; }
   .upload .button { grid-column: 2; justify-self: start; }
@@ -389,6 +404,15 @@ form:has(.option input:checked) .run li::before, [data-kind="done"] .run li::bef
   .group-text .field:first-child, .group-text .field:last-child:nth-child(even) { grid-column: 1 / -1; }
   .group-choice .group-fields { grid-template-columns: 3fr 2fr; }
   .card-body { padding: 1.5rem 1.75rem 0; }
+  .ask { --edge: 1.25rem; }
+  .ask-head { grid-template-columns: var(--stop) minmax(0, 1fr) auto auto; }
+  .ask-title, .ask-more { grid-column: 2; }
+  .ask-wait { grid-area: 1 / 3; margin-top: 0.3125rem; }
+  .ask-head[aria-expanded="true"] { padding-bottom: 0.375rem; }
+  .ask-body { margin-left: calc(var(--edge) + var(--stop)); padding: 0 1.75rem 0.5rem 0.875rem; }
+  .closed-note { margin-inline: 1.25rem; }
+  .asks-end { padding-inline: 1.25rem; }
+  .elsewhere { padding-inline: 1.25rem; }
   .band { padding-inline: 1.25rem; }
   .question { font-size: 1.625rem; }
   .actions-line { display: flex; align-items: flex-start; }
@@ -400,10 +424,7 @@ form:has(.option input:checked) .run li::before, [data-kind="done"] .run li::bef
   .run li::before, .run li:last-child::before { left: 0; right: 0; top: 1.375rem; bottom: auto; height: 0; border-left: 0; border-top: 0.25rem dashed var(--state); }
   .run li:last-child::before { right: auto; width: 2rem; }
   .run li::after { left: 1.5rem; top: 1rem; }
-  form:has(.option input:checked) .run li::before, [data-kind="done"] .run li::before { border-top-style: solid; }
-  [data-kind="done"] .run li { padding-left: 0; }
-  [data-kind="done"] .run li::after { left: 0; }
-  [data-kind="done"] .run li:last-child::before { width: 0.5rem; }
+  form:has(.option input:checked) .run li::before { border-top-style: solid; }
   .done { padding: 1.25rem 1.5rem 5rem; }
   .done-tools { grid-template-columns: minmax(0, 1fr) 18rem; }
   .one-project .done-tools { grid-template-columns: minmax(0, 1fr); }
@@ -423,7 +444,6 @@ form:has(.option input:checked) .run li::before, [data-kind="done"] .run li::bef
   .queue-toggle { display: none; }
   .yard { display: grid; grid-template-columns: 22.5rem minmax(0, 1fr); padding: 0 1.5rem; }
   .queue-area, .platform { padding: 1.25rem 0 2rem; }
-  .queue-area[hidden] + .platform { grid-column: 1 / -1; }
   .stop { border-radius: var(--radius) 0 0 var(--radius); }
 }
 /* On a normal screen list and question scroll on their own: the question stays in place while the list is searched. */
@@ -440,7 +460,7 @@ form:has(.option input:checked) .run li::before, [data-kind="done"] .run li::bef
   .band { position: sticky; top: -1.25rem; z-index: 4; }
   .actions { position: sticky; bottom: -1rem; z-index: 3; }
   .actions::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 0.5rem; pointer-events: none; background: linear-gradient(to top, var(--sheet), transparent); }
-  .platform { scroll-padding: 4rem 0 8rem; }
+  .platform { scroll-padding: 4.5rem 0 8rem; }
   .queue-area { scroll-padding: 3.5rem 0 0.5rem; }
   .done { flex: 1; overflow-y: auto; }
 }
@@ -455,7 +475,7 @@ form:has(.option input:checked) .run li::before, [data-kind="done"] .run li::bef
   <symbol id="i-question" viewBox="0 0 24 24"><path d="M12 3v5M12 8 5 15M12 8l7 7M12 8v7"/><circle cx="5" cy="18" r="2.6"/><circle cx="12" cy="18" r="2.6"/><circle cx="19" cy="18" r="2.6"/></symbol>
   <symbol id="i-report" viewBox="0 0 24 24"><path d="M7 11a5 5 0 0 1 10 0v4a5 5 0 0 1-10 0zM12 10v10M9 6.500 7 3.500M15 6.500l2-3M7 13H3M21 13h-4M7.500 17 4 20M16.500 17 20 20M7.500 9.500 4 7M16.500 9.500 20 7"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.500 4.500 4.500L19 7.500"/></symbol>
-  <symbol id="i-next" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9.500 6 6 6-6"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.500" cy="10.500" r="6.500"/><path d="m15.500 15.500 5 5"/></symbol>
   <symbol id="i-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.500v2.500M12 19v2.500M2.500 12H5M19 12h2.500M5.300 5.300 7 7M17 17l1.700 1.700M18.700 5.300 17 7M7 17l-1.700 1.700"/></symbol>
@@ -494,29 +514,40 @@ form:has(.option input:checked) .run li::before, [data-kind="done"] .run li::bef
   <div id="panel-open" class="yard panel" role="tabpanel" aria-labelledby="tab-open">
     <button id="queue-toggle" class="queue-toggle" type="button" aria-expanded="false" aria-controls="queue-area" hidden><span class="need"></span><span id="queue-toggle-text"></span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
     <nav id="queue-area" class="queue-area" aria-labelledby="queue-title" hidden>
-      <div class="queue-head">
-        <h2 id="queue-title"></h2>
-        <label id="queue-filter" class="filter"><span class="sr-only">Chỉ xem dự án</span><select id="queue-project"></select></label>
-      </div>
+      <div class="queue-head"><h2 id="queue-title"></h2></div>
       <button id="arrival" class="arrival" type="button" hidden></button>
       <div id="queue"></div>
-      <p id="elsewhere" class="elsewhere hint" hidden><span id="elsewhere-text"></span> <button id="elsewhere-all" class="link" type="button">Xem mọi dự án</button></p>
     </nav>
     <div id="platform" class="platform">
-      <div id="questions"></div>
       <p id="loading" class="loading">Đang kết nối với Claude Code…</p>
-      <section id="empty" class="card empty" aria-labelledby="empty-title" hidden>
-        <svg class="clear-road" viewBox="0 0 720 96" preserveAspectRatio="xMinYMid slice" aria-hidden="true">
-          <path class="rail" d="M0 60H1600"/>
-          <circle class="passed" cx="90" cy="60" r="13"/><circle class="passed" cx="290" cy="60" r="13"/><circle class="passed" cx="490" cy="60" r="13"/>
-          <g class="train"><rect x="0" y="32" width="96" height="34" rx="9"/><rect class="glass" x="12" y="40" width="16" height="12" rx="3"/><rect class="glass" x="36" y="40" width="16" height="12" rx="3"/><rect class="glass" x="60" y="40" width="22" height="12" rx="3"/></g>
-        </svg>
-        <div class="card-body">
-          <h2 id="empty-title" class="question" tabindex="-1">Đường thông, không việc nào chờ bạn</h2>
-          <p class="context">Bạn cứ để trang này mở và làm việc của mình. Khi Claude cần hỏi, thẻ trình duyệt sẽ hiện số đếm và câu hỏi sẽ nằm ngay đây.</p>
-          <p class="hint">Muốn báo lỗi? Nói “báo bug” trong Claude Code, phiếu báo lỗi sẽ mở ra ở trang này.</p>
-        </div>
-      </section>
+      <article id="desk" class="card" data-kind="question" aria-labelledby="desk-title" hidden>
+        <header class="band"><span class="pictogram"><svg class="icon" aria-hidden="true"><use href="#i-question"/></svg></span>
+          <h2 id="desk-title" class="band-text" tabindex="-1"><strong id="desk-project"></strong> <span>Điều phối</span></h2><p id="desk-count" class="band-count"></p></header>
+        <p id="desk-closed" class="closed-note">Phiên Claude Code của dự án này đã đóng. Bạn vẫn trả lời được, điều phối sẽ đọc khi dự án được mở lại.</p>
+        <ol id="asks" class="asks"></ol>
+        <p id="asks-end" class="asks-end">Bạn đã xem hết. Khi điều phối cần hỏi thêm, câu mới sẽ hiện ngay ở đây.</p>
+        <section id="empty" class="empty" aria-labelledby="empty-title">
+          <svg class="clear-road" viewBox="0 0 720 96" preserveAspectRatio="xMinYMid slice" aria-hidden="true">
+            <path class="rail" d="M0 60H1600"/>
+            <circle class="passed" cx="90" cy="60" r="13"/><circle class="passed" cx="290" cy="60" r="13"/><circle class="passed" cx="490" cy="60" r="13"/>
+            <g class="train"><rect x="0" y="32" width="96" height="34" rx="9"/><rect class="glass" x="12" y="40" width="16" height="12" rx="3"/><rect class="glass" x="36" y="40" width="16" height="12" rx="3"/><rect class="glass" x="60" y="40" width="22" height="12" rx="3"/></g>
+          </svg>
+          <div class="card-body">
+            <h3 id="empty-title" class="question">Đường thông, không việc nào chờ bạn</h3>
+            <p class="context">Bạn cứ để trang này mở và làm việc của mình. Khi điều phối cần hỏi, thẻ trình duyệt sẽ hiện số đếm và câu hỏi sẽ nằm ngay đây.</p>
+            <p class="context">Bạn thấy lỗi trong dự án? Gửi ngay ở mục Báo lỗi, không cần đợi ai hỏi.</p>
+            <div class="buttons"><button id="empty-report" class="button" type="button">Mở phiếu báo lỗi</button></div>
+          </div>
+        </section>
+      </article>
+      <article id="report" class="card" data-kind="report" aria-labelledby="report-title" hidden>
+        <header class="band"><span class="pictogram"><svg class="icon" aria-hidden="true"><use href="#i-report"/></svg></span>
+          <h2 id="report-title" class="band-text" tabindex="-1"><strong id="report-project"></strong> <span>Báo lỗi</span></h2></header>
+        <p id="report-closed" class="closed-note"></p>
+        <div id="forms"></div>
+        <p id="report-wait" class="card-body hint">Đang chuẩn bị phiếu mới…</p>
+      </article>
+      <div id="elsewhere" class="elsewhere"><p id="elsewhere-text"></p><button id="elsewhere-go" class="button" type="button"></button></div>
       <p class="safety hint">Đừng nhập mật khẩu hay token vào trang này.</p>
     </div>
   </div>
@@ -546,7 +577,7 @@ const RETRY_MS = 1500;
 const ALARM_AFTER_MS = 5000;   // a server that is being replaced is back sooner than this
 const REOPENING_MS = 1500;     // a new server needs a moment to open the projects of the one before it
 const TOKEN_KEY = "token";
-const SELECTED_KEY = "selected";
+const PLACE_KEY = "place";
 const SEND_TIMEOUT_MS = 15000;
 const SEARCH_DELAY_MS = 250;
 const CLOCK_MS = 20000;
@@ -569,11 +600,13 @@ const LAST_FRAME_SECONDS = 0.05; // exactly at the end some browsers have no pic
 const BEYOND_ANY_END = 1e7;
 const NOTIFICATION_TEXT_LENGTH = 140;
 const FAVICON_SIZE = 64;
-const MANY_ITEMS = 10;   // more than this many in the list: one line per question
 const MANY_CHOICES = 6;  // up to this many, a list that has to be answered is shown as a whole
 const NUMBER_KEYS = 9;
+const MAX_OVER = 5;      // so many answered questions stay in the list of those that wait
 const NARROW = matchMedia("(max-width: 63.99rem)");
 const OTHER = "other";
+const DESK = "desk";     // the two parts of a project: what its orchestrator asks, and its bug form
+const REPORT = "report";
 const THEMES = ["light", "dark", "auto"];
 
 const CONNECTION_TEXT = {
@@ -585,13 +618,13 @@ const CONNECTION_TEXT = {
   paused: "Tạm dừng",
   forbidden: "Không kết nối được",
 };
-const KEEP_TEXT = "Nội dung bạn đang gõ dở vẫn còn trên trang này để sao chép.";
+const KEEP_TEXT = "Nội dung bạn đang gõ dở vẫn còn trên trang này, hãy sao chép lại trước khi đóng trang.";
 /** Connections that do not come back by themselves in a moment: [title, what to do]. */
 const BANNERS = {
   lost: ["Trang này đã mất kết nối với Claude Code",
     "Lúc này không gửi được câu trả lời. Hãy quay lại Claude Code để tiếp tục; khi cần, một trang mới sẽ được mở."],
   stopped: ["Phiên Claude Code của trang này đã kết thúc",
-    "Bạn có thể đóng trang này. Hãy quay lại Claude Code để tiếp tục; khi cần, một trang mới sẽ được mở."],
+    "Hãy quay lại Claude Code để tiếp tục; khi cần, một trang mới sẽ được mở."],
   paused: ["Trang này đang tạm dừng",
     "Bạn đang mở trang câu hỏi ở nhiều thẻ. Hãy dùng thẻ mới nhất, hoặc bấm nút này để dùng thẻ đang xem."],
   forbidden: ["Đường dẫn này đã cũ hoặc đã được dùng",
@@ -609,18 +642,19 @@ const OUTCOMES = {
   outdated: "Câu này không còn cần trả lời",
   closed: "Dự án của câu này đã đóng trên trang",
 };
+const REPORT_OUTCOMES = { sent: "Đã gửi cho điều phối", elsewhere: "Phiếu này đã được gửi ở nơi khác" };
 
 /* ---------- state ---------- */
 
 const $ = (id) => document.getElementById(id);
-const cards = new Map();   // keyOf(item) -> card, the longest waiting first
+const cards = new Map();   // keyOf(item) -> card: questions, reminders and bug forms, the longest waiting first
 const settled = new Set(); // keys of questions that are over, although the state on its way may still name them
 let token = "";
 let connection = "connecting";
 let snapshot = null;       // last state received from the server
-let selected = null;       // key of the card that is shown
-let projectFilter = "";    // id, or "" for all
-let projectOrder = [];     // ids as they are listed; a project keeps its place while something of it waits
+let place = null;          // { project: id, part: DESK or REPORT }: what the right side shows
+let arrivalKey = "";       // the last card that came in without being looked at
+let projectOrder = [];     // ids as they are listed; nothing moves while the page is open, except that closed ones go last
 let settledVersion = 0;    // history_version that `settle` has looked at
 let unsavedTheme = null;   // chosen here, not yet known to the server
 let shownFavicon = "";
@@ -631,6 +665,8 @@ const isOffline = () => connection in BANNERS;
 function keyOf(item) {
   return item.project + "-" + (item.text === undefined ? `reminder-${item.id}-${item.since}` : item.id);
 }
+
+const isOnPage = (project) => snapshot.projects.some((known) => known.id === project.id);
 
 /** The projects on the page, and those that just left it while something of them is still shown. */
 function allProjects() {
@@ -652,11 +688,20 @@ function projectLabel(project, among = allProjects()) {
 
 const isOpen = (card) => card.phase !== "done";
 /** Reminders are left out while the connection is lost: only the server knows whether Claude still waits. */
-const listedCards = () => [...cards.values()].filter((card) =>
-  isOpen(card) ? !(card.isReminder && isOffline()) : Boolean(card.unsent));
-/** What counts: a project without a session can still be answered, but nobody is waiting there. */
-const isWaiting = (card) => isOpen(card) && !projectOf(card.project.id).ended && !(card.isReminder && isOffline());
+const isListed = (card) => !(card.isReminder && isOpen(card) && isOffline());
+/** What counts: nobody waits for a bug form, nor in a project without a session, although both can be answered. */
+const isWaiting = (card) => isOpen(card) && isListed(card) && !card.isReport && !projectOf(card.project.id).ended;
 const waitingCards = () => [...cards.values()].filter(isWaiting);
+
+/** Questions and reminders of a project, also those that are over and still in the list. */
+const rowsOf = (id) => [...cards.values()].filter((card) => card.project.id === id && !card.isReport && isListed(card));
+const openRows = (id) => rowsOf(id).filter(isOpen);
+/** The bug form of a project. One that was sent is shown until the user wants the next. */
+const formOf = (id) => [...cards.values()].find((card) => card.isReport && card.project.id === id);
+
+const isInPlace = (card) => Boolean(place) && place.project === card.project.id && place.part === (card.isReport ? REPORT : DESK);
+/** The user sees all of it, not only its line in the list. */
+const isInView = (card) => isInPlace(card) && (card.isReport ? formOf(card.project.id) === card : card.isExpanded);
 
 /* ---------- small helpers ---------- */
 
@@ -729,11 +774,6 @@ function issueNumber(repository, number) {
   if (!/^[A-Za-z0-9][\w-]*\/(?!\.{1,2}$)[\w.-]+$/.test(repository || "") || !Number.isSafeInteger(number) || number < 1) return text;
   return el("a", { href: `https://github.com/${repository}/issues/${number}`, target: "_blank", rel: "noopener noreferrer",
     textContent: text, title: `Mở issue ${text} trên GitHub` });
-}
-
-function askerText(item) {
-  if (item.kind === "report") return "Phiếu báo lỗi";
-  return "Điều phối" + (item.window ? ` (cửa sổ ${item.window})` : "");
 }
 
 function answerText({ answer, fields = [], files = [] }) {
@@ -1111,7 +1151,7 @@ function createField(field, prefix, changed) {
   const hint = field.hint ? el("p", { id: id + "-hint", className: "hint", textContent: field.hint }) : null;
   const error = el("p", { id: id + "-error", className: "error" });
   const required = field.required ? el("span", { className: "required", textContent: " (bắt buộc)" }) : null;
-  let root, input, read, write;
+  let root, input, read, write, setOptions;
   if (asRadios) {
     root = el("fieldset", { className: "field" }, el("legend", { textContent: field.label }, required), hint,
       ...field.options.map((option) => {
@@ -1126,10 +1166,7 @@ function createField(field, prefix, changed) {
     read = () => radios.find((radio) => radio.checked)?.value || "";
     write = (value) => { for (const radio of radios) radio.checked = radio.value === value; };
   } else {
-    input = field.type === "select"
-      ? el("select", {}, el("option", { value: "", textContent: field.required ? "Hãy chọn" : "Để trống" }),
-        ...field.options.map((option) => el("option", { value: option.value, textContent: option.label })))
-      : el(field.type === "lines" ? "textarea" : "input", { maxLength: MAX_VALUE[field.type] });
+    input = field.type === "select" ? el("select") : el(field.type === "lines" ? "textarea" : "input", { maxLength: MAX_VALUE[field.type] });
     Object.assign(input, { id, required: field.required });
     if (field.type === "lines") input.rows = 2;
     input.setAttribute("aria-describedby", [hint && hint.id, error.id].filter(Boolean).join(" "));
@@ -1140,6 +1177,22 @@ function createField(field, prefix, changed) {
     root = el("div", { className: "field" }, el("label", { htmlFor: id, textContent: field.label }, required), hint, input, error);
     read = () => input.value;
     write = (value) => { input.value = value; };
+  }
+  if (input.matches("select")) {
+    /** A value that is not in the list (any more) stays: the user chose it when it was. */
+    const fill = (value) => {
+      const options = [{ value: "", label: field.required ? "Hãy chọn" : "Để trống" }, ...field.options];
+      if (!options.some((option) => option.value === value)) options.push({ value, label: value });
+      input.replaceChildren(...options.map((option) => el("option", { value: option.value, textContent: option.label })));
+      input.value = value;
+      root.hidden = options.length === 1; // nothing to choose from yet
+    };
+    write = fill;
+    setOptions = (options) => {
+      if (JSON.stringify(options) === JSON.stringify(field.options)) return; // rebuilding would close a list that is open
+      field = { ...field, options };
+      fill(read());
+    };
   }
   write(field.value);
   const isMissing = () => field.required && !read().trim();
@@ -1154,8 +1207,10 @@ function createField(field, prefix, changed) {
     changed();
   });
   return {
-    name: field.name, label: field.label, isChoice: field.type === "select", root, input, read, write, isMissing,
+    name: field.name, label: field.label, isChoice: field.type === "select", root, input, read, write, isMissing, setOptions,
     isTyped: () => read().trim() !== field.value,
+    /** What the user reads there: of a choice its label. */
+    words: () => (field.options || []).find((option) => option.value === read())?.label || read().trim(),
     check: () => mark(!isMissing() ? "" : field.type === "select" ? "Hãy chọn mục này." : "Hãy điền mục này."),
   };
 }
@@ -1164,10 +1219,10 @@ function createField(field, prefix, changed) {
 function createGroup(name, title, content, countMissing) {
   const words = el("span");
   const need = el("p", { className: "group-need" }, needDot(), words);
+  const box = el("div", { className: "group-fields" }, ...content);
   return {
-    root: el("section", { className: "group " + name }, el("div", { className: "group-title" }, el("h3", { textContent: title }), need),
-      el("div", { className: "group-fields" }, ...content)),
-    countMissing,
+    root: el("section", { className: "group " + name }, el("div", { className: "group-title" }, el("h4", { textContent: title }), need), box),
+    box, countMissing,
     refresh() {
       const missing = countMissing();
       need.hidden = !missing;
@@ -1252,7 +1307,7 @@ function createEntry(box, start) {
 function createFilesBox(question, urls, changed) {
   const wanted = question.files;
   const entries = [];
-  let resting = []; // files of a draft: looked at when the question is opened
+  let resting = []; // files of a draft: looked at when the user opens what they belong to
   const box = { question, urls, changed, add, remove, restore, message, abandon, open };
   const list = el("ul", { className: "uploads", ariaLabel: "File đã thêm" });
   const picker = el("input", { type: "file", multiple: wanted.max > 1, accept: ACCEPTED, hidden: true });
@@ -1298,7 +1353,7 @@ function createFilesBox(question, urls, changed) {
     message("");
     for (const file of files) {
       const entry = insert({ name: file.name, blob: file }, accepted().length >= wanted.max
-        ? `Câu hỏi này chỉ nhận tối đa ${wanted.max} file. Hãy bỏ bớt file khác rồi thêm lại.`
+        ? `Ở đây chỉ nhận tối đa ${wanted.max} file. Hãy bỏ bớt file khác rồi thêm lại.`
         : file.size > MAX_FILE_BYTES ? `File ${file.name} nặng ${sizeText(file.size)}, tối đa là 100 MB. Hãy quay ngắn lại.`
           : file.isFolder ? "Đây là một thư mục. Hãy mở thư mục rồi kéo từng ảnh, video vào đây." : "");
       if (entry) waitingFiles.push(entry);
@@ -1367,50 +1422,67 @@ function createChoices(question, name) {
 }
 
 /** What stands still until the answer is there, drawn as stations on the line that starts at the send button. */
-function createRun(holds, repository, isMoving) {
+function createRun(holds, repository) {
   if (!holds || !holds.length) return null;
   return el("ol", { className: "run", ariaLabel: "Việc đang chờ câu trả lời này" }, ...holds.map((hold, index) =>
     el("li", {}, el("span", { className: "run-issue" }, issueNumber(repository, hold.issue)), " ", el("span", { textContent: hold.title }),
-      isMoving ? null : el("span", { className: "run-state", textContent: index ? `đợi #${holds[0].issue} xong` : "đang dừng" }))));
+      el("span", { className: "run-state", textContent: index ? `đợi #${holds[0].issue} xong` : "đang dừng" }))));
 }
 
-/* ---------- one item that waits for the user ---------- */
+/* ---------- questions, reminders, bug forms ---------- */
 
 const createCard = (item) => item.text === undefined ? createReminder(item) : createQuestion(item);
 
-/** What questions and reminders have in common. `detail`: nodes for the end of the band. */
-function createShell(item, title, detail) {
+/** What all of them have in common. `heading` takes the focus, `body` holds what is asked. */
+function createBase(item, title, root, heading, body) {
+  return { key: keyOf(item), item, title, root, heading, body, project: projectOf(item.project), phase: "open", isReminder: false, isReport: false,
+    isExpanded: false, isNew: false, isStarted: false, number: 0, unsent: "", files: null, open() {}, refresh() {}, release() {}, setFields() {} };
+}
+
+/** A line in the list of a project that opens in place. */
+function createRow(item, title) {
   const key = keyOf(item);
-  const kind = item.kind === "report" ? "report" : "question"; // it chooses colour and picture
-  const heading = el("h2", { id: "title-" + key, className: "question keep-lines", tabIndex: -1, textContent: title });
-  const body = el("div", { className: "card-body" }, heading);
-  const root = el("article", { className: "card", tabIndex: -1, hidden: true }, body);
-  root.setAttribute("aria-labelledby", heading.id);
-  root.dataset.kind = kind;
-  const card = { key, item, kind, title, heading, root, body, project: projectOf(item.project), phase: "open", isReminder: false,
-    isNew: false, isArriving: false, unsent: "", files: null, open() {}, refresh() {}, release() {} };
-  card.band = createBand(card, kind, detail, waitTime(item));
-  root.prepend(card.band.root);
+  const held = (item.holds || []).length;
+  const number = el("span", { className: "ask-number" });
+  const isNew = el("span", { className: "new", textContent: "Mới" });
+  const from = el("span", { className: "ask-from" });
+  const dot = needDot();
+  const body = el("div", { id: "body-" + key, className: "ask-body", hidden: true });
+  const head = el("button", { type: "button", className: "ask-head", ariaExpanded: "false" }, number,
+    el("span", { id: "title-" + key, className: "ask-title keep-lines", textContent: title }),
+    el("span", { className: "ask-wait hint" }, dot, waitTime(item)),
+    el("span", { className: "ask-more" }, isNew, from, held > 1 ? el("span", { className: "held", textContent: `Giữ lại ${held} việc` }) : null),
+    icon("down"));
+  head.setAttribute("aria-controls", body.id);
+  const card = createBase(item, title, el("li", { className: "ask", tabIndex: -1 }, el("h3", {}, head), body), head, body);
+  head.addEventListener("click", () => {
+    expand(card, !card.isExpanded);
+    render();
+    if (card.isExpanded) focusCard(card); // and what just opened comes into sight
+  });
+  card.refreshHead = () => {
+    const source = item.worker ? `từ worker #${item.worker}` : item.issue ? `issue #${item.issue}` : card.isReminder ? "nhắc xin quyền" : "";
+    number.textContent = card.number;
+    isNew.hidden = !card.isNew;
+    dot.hidden = !isWaiting(card) || isOffline();
+    from.textContent = [source, windowText(item)].filter(Boolean).join(" · ");
+  };
   return card;
 }
 
-/** The project comes first and stays in sight: an answer to the wrong project would be the worst mistake here. */
-function createBand(card, picture, detail, side) {
-  const name = el("strong");
-  const asker = el("span");
-  return {
-    root: el("header", { className: "band" }, el("span", { className: "pictogram" }, icon(picture)),
-      el("p", { className: "band-text" }, name, asker, detail.length ? el("span", { className: "band-detail" }, ...detail) : null), side),
-    refresh() {
-      name.textContent = projectLabel(card.project);
-      asker.textContent = askerText(card.item);
-    },
-  };
+const windowText = ({ window }) => window ? `cửa sổ ${window}` : "";
+
+/** The bug form of a project: it is always there and nobody waits for it. */
+function createSheet(item) {
+  const heading = el("h3", { id: "title-" + keyOf(item), className: "sr-only", tabIndex: -1, textContent: item.text }); // the band says it already
+  const body = el("section", { className: "card-body" }, heading);
+  body.setAttribute("aria-labelledby", heading.id);
+  return Object.assign(createBase(item, item.text, body, heading, body), { isReport: true, refreshHead() {} });
 }
 
 function createReminder(item) {
   const name = projectLabel(projectOf(item.project));
-  const card = createShell(item, `Mở cửa sổ Claude Code của dự án ${name} và bấm cho phép`, ["nhắc xin quyền"]);
+  const card = createRow(item, `Mở cửa sổ Claude Code của dự án ${name} và bấm cho phép`);
   const dismiss = el("button", { type: "button", className: "button primary", textContent: "Đã xem" });
   const error = el("p", { className: "error", role: "alert" });
   dismiss.addEventListener("click", async () => {
@@ -1428,7 +1500,7 @@ function createReminder(item) {
     }
   });
   card.isReminder = true;
-  card.refresh = card.band.refresh;
+  card.refresh = card.refreshHead;
   card.body.append(el("p", { className: "context", textContent: "Claude muốn làm một việc cần bạn đồng ý. Trang này không bấm thay " +
     "được: hãy đọc yêu cầu trong Claude Code rồi chọn cho phép hoặc từ chối ở đó." }),
   item.folder && item.folder !== projectOf(item.project).folder.split("/").pop() ? el("p", { className: "context", textContent: "Thư mục đang mở: " + item.folder }) : "",
@@ -1449,7 +1521,7 @@ function describeSource(question, repository) {
 
 function createQuestion(question) {
   const { repository } = projectOf(question.project);
-  const card = createShell(question, question.text, describeSource(question, repository));
+  const card = question.kind === "report" ? createSheet(question) : createRow(question, question.text);
   const { key, root, body } = card;
   const urls = createUrls();
   const name = "answer-" + key;
@@ -1463,21 +1535,23 @@ function createQuestion(question) {
   const textarea = el("textarea", { id: name + "-text", rows: isPlainText ? 3 : 1, maxLength: MAX_ANSWER });
   const note = question.allow_text ? el("div", { className: "field note-field" }, el("label", { htmlFor: textarea.id,
     textContent: isPlainText ? "Câu trả lời của bạn" : "Viết thêm (không bắt buộc)" }), textarea) : null;
-  const closedNote = el("p", { className: "closed-note", textContent: "Phiên Claude Code của dự án này đã đóng. Bạn vẫn trả lời " +
-    "được, điều phối sẽ đọc khi dự án được mở lại." });
+  const sourceParts = card.isReport ? [] : describeSource(question, repository);
+  if (typeof sourceParts[0] === "string") sourceParts[0] = upperFirst(sourceParts[0]);
+  const where = el("span");
+  const source = el("p", { className: "hint" }, ...sourceParts, where);
   const sendText = el("span");
   const target = el("span", { className: "button-target" });
   const send = el("button", { type: "submit", className: "button primary" }, sendText, target);
   const hint = el("p", { className: "hint" });
   const error = el("p", { className: "error", role: "alert" });
   const messages = el("div", { className: "messages" }, hint, error);
-  const run = createRun(question.holds, repository, false);
+  const run = createRun(question.holds, repository);
   const controls = el("fieldset", { className: "controls" }, ...groups.map((group) => group.root), choices && choices.root, note);
   const form = el("form", { noValidate: true }, controls,
     el("div", { className: "actions" }, el("div", { className: "actions-line" }, send, run || messages), run && messages));
-  form.setAttribute("aria-labelledby", card.heading.id);
-  body.append(...[question.context ? el("p", { className: "context keep-lines", textContent: question.context }) : null,
-    gallery && gallery.root, closedNote, form].filter(Boolean));
+  form.setAttribute("aria-labelledby", "title-" + key);
+  body.append(...[card.isReport ? null : source, question.context ? el("p", { className: "context keep-lines", textContent: question.context }) : null,
+    gallery && gallery.root, form].filter(Boolean));
 
   function read() {
     return { checked: choices ? choices.checked() : [], text: textarea.value,
@@ -1491,6 +1565,8 @@ function createQuestion(question) {
     card.sent = null;
     drafts.save(key, read());
     refresh();
+    const isRestored = cards.get(key) === card; // before that the page does not know the card yet
+    if (isRestored && card.isReport && card.isStarted !== Boolean(unsentText())) showQueue(); // "Đang viết dở"
   }
 
   function restore(draft) {
@@ -1535,24 +1611,44 @@ function createQuestion(question) {
   /** What would be lost when the question is closed by somebody else. */
   function unsentText() {
     const lines = fields.filter((field) => field.isTyped() && field.read().trim())
-      .map((field) => labelled(field.label, field.read().trim()));
+      .map((field) => labelled(field.label, field.words()));
     if (files && files.count()) lines.push("File đã thêm: " + files.names().join(", "));
     return [textarea.value.trim(), ...lines].filter(Boolean).join("\n");
+  }
+
+  /** The names a bug can go to came or changed. Everything the user did stays as it is. */
+  function setFields(definitions) {
+    for (const field of fields.filter((field) => !definitions.some((definition) => definition.name === field.name))) {
+      field.root.remove(); // the server would refuse it
+      fields.splice(fields.indexOf(field), 1);
+    }
+    for (const definition of definitions) {
+      const known = fields.find((field) => field.name === definition.name);
+      if (known) {
+        known.setOptions?.(definition.options);
+        continue;
+      }
+      const field = createField(definition, name, changed);
+      fields.push(field);
+      groups.at(-1).box.append(field.root); // only the list of names comes later, and it stands at the end
+    }
   }
 
   function refresh() {
     const isSending = card.phase === "sending";
     const isUploading = Boolean(files && files.isBusy());
     const missing = groups.reduce((sum, group) => sum + group.countMissing(), 0);
-    card.band.refresh();
+    card.refreshHead();
+    where.textContent = !question.window ? "" : sourceParts.length ? " · " + windowText(question) : upperFirst(windowText(question));
+    source.hidden = !source.textContent;
     for (const group of groups) group.refresh();
-    closedNote.hidden = !projectOf(question.project).ended;
     controls.disabled = isSending;
-    send.disabled = isSending || isUploading || connection !== "connected";
+    send.disabled = isSending || isUploading || connection !== "connected" || !isOnPage(card.project);
     sendText.textContent = isSending ? "Đang gửi…" : question.submit || "Gửi câu trả lời";
     target.hidden = !severalProjects();
     target.textContent = "cho " + projectLabel(card.project);
-    hint.textContent = connection !== "connected" ? "Đang mất kết nối nên chưa gửi được. Nội dung của bạn vẫn còn ở đây."
+    hint.textContent = !isOnPage(card.project) ? "Chưa gửi được vì dự án này đã đóng. Nội dung của bạn vẫn còn ở đây."
+      : connection !== "connected" ? "Đang mất kết nối nên chưa gửi được. Nội dung của bạn vẫn còn ở đây."
       : isUploading ? "Đang tải file lên, xong là gửi được." : missing ? `Còn ${missing} mục bắt buộc chưa điền.` : "";
   }
 
@@ -1568,7 +1664,7 @@ function createQuestion(question) {
     const chosen = draft.checked.filter((value) => value !== OTHER).map(Number);
     card.phase = "sending";
     card.sent = { choices: chosen.map((index) => question.options[index].label), text: draft.text.trim(),
-      fields: fields.map((field) => [field.name, field.read().trim()]) };
+      fields: fields.map((field) => [field.name, field.read().trim()]), files: files ? files.count() : 0 };
     refresh();
     let failure = null;
     try {
@@ -1584,10 +1680,12 @@ function createQuestion(question) {
     card.phase = "open";
     if (failure.code === "already_answered") return finish(card, "elsewhere");
     if (failure.code === "no_longer_needed") return finish(card, "outdated");
+    if (!card.isReport && !isOnPage(card.project)) return finish(card, "closed");
     refresh();
     say(failure.code ? failure.message + " Nội dung của bạn vẫn còn ở đây."
       : "Chưa gửi được. Nội dung của bạn vẫn còn ở đây, hãy bấm gửi lại.");
-    if (card.key === selected) send.focus();
+    if (!card.isReport && !isInPlace(card)) expand(card, true); // so that he sees it when he comes back
+    if (isInView(card) && document.activeElement === document.body) send.focus();
     else announce("Chưa gửi được một câu trả lời cho " + projectLabel(card.project));
   }
 
@@ -1601,7 +1699,7 @@ function createQuestion(question) {
   });
   // Number keys choose an answer, but only while the focus is inside this question and not in a text box.
   root.addEventListener("keydown", (event) => {
-    if (!choices || card.phase !== "open" || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (!choices || !card.isExpanded || card.phase !== "open" || event.ctrlKey || event.altKey || event.metaKey) return;
     if (event.target.matches("textarea, select, input:not([type=radio], [type=checkbox])")) return;
     const input = /^[1-9]$/.test(event.key) && choices.inputs[Number(event.key) - 1];
     if (!input) return;
@@ -1611,7 +1709,7 @@ function createQuestion(question) {
   });
 
   let isOpened = false;
-  Object.assign(card, { files, refresh, unsentText, say,
+  Object.assign(card, { files, refresh, unsentText, say, setFields,
     open() { // files are fetched for the question the user looks at, not for all that wait
       if (isOpened) return;
       isOpened = true;
@@ -1631,23 +1729,45 @@ function createQuestion(question) {
 /** how: a key of OUTCOMES. "closed": the project left the page; the question comes back with it, so its draft is kept.
     `entry`: the question in the history, when that is known. */
 function finish(card, how, entry) {
-  const isShown = card.key === selected;
   const active = document.activeElement;
-  const hadFocus = isShown && (card.root.contains(active) || active === document.body);
-  card.unsent = how === "sent" || !card.unsentText ? "" : card.unsentText();
+  const wasInView = isInView(card);
+  const hadFocus = isInPlace(card) && (card.root.contains(active) || (wasInView && active === document.body));
+  const isDone = how === "sent" || how === "seen";
+  const next = card.isReport ? null : nextRow(card);
+  card.unsent = isDone || !card.unsentText ? "" : card.unsentText();
   card.phase = "done";
   card.how = how;
+  card.isExpanded = false;
   card.release();
   if (how !== "closed") {
     settled.add(card.key);
     if (!card.isReminder) drafts.drop(card.key);
   }
-  if (isShown || card.unsent) showOutcome(card, entry);
+  if (card.unsent || (wasInView && (isDone || !card.isReport))) (card.isReport ? showReportOutcome : showOutcome)(card, entry);
   else removeCard(card);
+  dropOldest(card.project.id);
+  announce((card.isReport && REPORT_OUTCOMES[how]) || OUTCOMES[how]);
+
+  // The next one opens, unless the user is busy in another one: then nothing moves.
+  const goesOn = isDone && hadFocus && next;
+  if (goesOn) expand(next, true);
+  else if (wasInView && !card.isReport && !isDone) openFirst(card.project.id);
   render();
-  if (isShown) $("platform").scrollTop = 0;
-  if (hadFocus) card.heading.focus({ preventScroll: true });
-  else announce(OUTCOMES[how]);
+  if (card.isReport && wasInView) $("platform").scrollTop = 0;
+  if (goesOn) focusCard(next);
+  else if (hadFocus && card.root.isConnected) card.heading.focus({ preventScroll: true });
+}
+
+/** The question below the one that is over; after the last one the longest waiting. */
+function nextRow(card) {
+  const rows = rowsOf(card.project.id);
+  return rows.slice(rows.indexOf(card) + 1).find(isOpen) || rows.find((other) => other !== card && isOpen(other));
+}
+
+/** A list that is never left would grow with every answer. */
+function dropOldest(project) {
+  const over = rowsOf(project).filter((card) => !isOpen(card) && !card.unsent);
+  over.slice(0, -MAX_OVER).forEach(removeCard);
 }
 
 /** An answer whose reply got lost, but which did arrive. */
@@ -1658,191 +1778,224 @@ function isWhatWasSent({ sent }, entry) {
 }
 
 function removeCard(card) {
+  card.release();
   card.root.remove();
   if (cards.get(card.key) === card) cards.delete(card.key);
 }
 
-/** The next item of the same project comes first, so that the user does not have to change the subject for nothing. */
-function nextCard(project) {
-  const waiting = waitingCards();
-  return waiting.find((card) => card.project.id === project.id) || waiting[0];
-}
-
-function describeOutcome({ how, item, project }) {
-  if (how === "seen") return "Nhớ bấm cho phép hoặc từ chối trong cửa sổ Claude Code, việc mới chạy tiếp được.";
-  if (how === "closed") return "Câu hỏi này hiện lại khi dự án được mở lại trong Claude Code.";
-  if (how !== "sent") return "";
-  if (projectOf(project.id).ended) return "Câu trả lời được giữ lại. Điều phối sẽ đọc khi dự án này được mở lại.";
-  if (item.kind === "report") {
-    return "Claude xem nội dung bạn gửi rồi soạn bản nháp. Bản nháp sẽ hiện ở đây để bạn xem lại trước khi đưa lên GitHub.";
+/** What is over leaves with the user, except for what he could not send. */
+function sweep() {
+  for (const card of [...cards.values()].filter((card) => !isInPlace(card))) {
+    const isNeeded = !isOpen(card) ? card.unsent : !card.isReport || isOnPage(card.project) || card.unsentText();
+    if (!isNeeded) removeCard(card);
   }
-  return item.holds ? "Những việc này không còn phải chờ bạn:" : "Điều phối sẽ làm tiếp theo câu trả lời của bạn.";
 }
 
-/** Takes the place of the question until the user goes on. */
-function showOutcome(card, entry) {
-  const { how, item, project, unsent, root } = card;
-  const isDone = how === "sent" || how === "seen";
-  const band = createBand(card, isDone ? "check" : card.kind, card.isReminder ? ["nhắc xin quyền"]
-    : describeSource({ ...item, holds: null }, project.repository));
-  const heading = el("h2", { id: "title-" + card.key, className: "question", tabIndex: -1, textContent: OUTCOMES[how] });
-  const sentText = how === "sent" && item.kind !== "report" ? answerText({ answer: card.sent }) : "";
-  const answered = how === "chat" && entry ? answerText(entry) : "";
-  const about = describeOutcome(card);
-  const status = el("p", { className: "hint", role: "status" });
-  const goOn = el("button", { type: "button", className: "button primary next" }, el("span", { textContent: "Xem việc tiếp theo" }), icon("next"));
-  const nextProject = el("strong");
-  const nextText = el("span", { className: "hint" });
-  const discard = el("button", { type: "button", className: "button", textContent: "Bỏ nội dung này" });
-  let next = null;
-  goOn.addEventListener("click", () => select(next.key, true));
+function deliveryText(card) {
+  return projectOf(card.project.id).ended ? "Đã lưu, chờ dự án được mở lại" : card.isDelivered ? "Điều phối đã nhận" : "Đang chờ điều phối nhận…";
+}
+
+/** Never throw away what the user typed, even though it can no longer be sent. */
+function createUnsent(card, buttonText, after) {
+  const discard = el("button", { type: "button", className: "button", textContent: buttonText });
   discard.addEventListener("click", () => {
     removeCard(card);
-    selected = null;
     render();
-    focusShown();
+    after();
   });
-  root.dataset.kind = isDone ? "done" : "over";
-  root.replaceChildren(band.root, el("div", { className: "card-body" }, heading,
-    isDone ? null : el("p", { className: "context keep-lines", textContent: shorten(card.title, 200) }),
-    sentText ? el("p", { className: "outcome-text keep-lines" }, "Bạn trả lời: ", el("strong", { textContent: sentText })) : null,
-    answered ? el("p", { className: "outcome-text keep-lines" }, "Câu trả lời: ", el("strong", { textContent: answered })) : null,
-    about ? el("p", { className: "outcome-text", textContent: about }) : null,
-    how === "sent" && !projectOf(project.id).ended ? createRun(item.holds, project.repository, true) : null, status,
-    // Never throw away what the user typed, even though it can no longer be sent.
-    unsent ? el("div", { className: "unsent" }, el("p", { textContent: "Phần bạn đang viết chưa được gửi, bạn có thể sao chép:" }),
-      el("p", { className: "draft keep-lines", textContent: unsent }), discard) : null,
-    el("div", { className: "outcome-next" }, goOn, el("p", {}, nextProject, nextText))));
-  card.heading = heading;
-  card.refresh = () => {
-    band.refresh();
-    if (how === "sent") {
-      status.textContent = projectOf(project.id).ended ? "Đã lưu, chờ dự án mở lại"
-        : card.isDelivered ? "Điều phối đã nhận" : "Đang chờ điều phối nhận…";
-    }
-    next = nextCard(project);
-    goOn.hidden = !next;
-    nextProject.hidden = !next || !severalProjects();
-    if (next) {
-      nextProject.textContent = (next.project.id === project.id ? "Vẫn ở dự án " : "Chuyển sang dự án ") + projectLabel(next.project);
-    }
-    nextText.textContent = next ? next.title : "Không còn việc nào chờ bạn. Bạn có thể quay lại việc của mình.";
-  };
+  return el("div", { className: "unsent" }, el("p", { textContent: "Phần bạn đang viết chưa được gửi, bạn có thể sao chép:" }),
+    el("p", { className: "draft keep-lines", textContent: card.unsent }), discard);
 }
 
-/* ---------- the list of what waits ---------- */
+/** Two or three lines take the place of the question. */
+function showOutcome(card, entry) {
+  const { how, unsent, root } = card;
+  const answered = how === "sent" ? answerText({ answer: card.sent }).replaceAll("\n", " · ") : how === "chat" && entry ? answerText(entry) : "";
+  const isDone = how === "sent" || how === "seen";
+  const status = el("span", { className: "hint", role: "status" });
+  const explained = { seen: "Nhớ bấm cho phép hoặc từ chối trong cửa sổ Claude Code, việc mới chạy tiếp được.",
+    closed: "Câu hỏi này hiện lại khi dự án được mở lại trong Claude Code." }[how];
+  card.heading = el("p", { className: "over-title", tabIndex: -1 }, el("strong", { textContent: OUTCOMES[how] }), status);
+  root.dataset.kind = isDone ? "done" : "over";
+  root.replaceChildren(el("div", { className: "ask-over" }, el("span", { className: "ask-number" }, icon(isDone || how === "chat" ? "check" : "minus")),
+    el("div", {}, card.heading,
+      card.isReminder ? null : el("p", { className: "over-line hint", textContent: card.title }),
+      answered ? el("p", { className: "over-line", textContent: "Trả lời: " + answered }) : null,
+      explained ? el("p", { className: "hint", textContent: explained }) : null,
+      unsent ? createUnsent(card, "Bỏ nội dung này", () => {
+        openFirst(place.project);
+        render();
+        focusPlace();
+      }) : null)));
+  card.refresh = () => { status.textContent = how === "sent" ? deliveryText(card) : ""; };
+}
 
-/** Shows an item because the user wants it, or because he answers nothing at the moment. */
-function select(key, focus) {
-  const left = cards.get(selected);
-  if (left && left.key !== key && !isOpen(left) && !left.unsent) removeCard(left);
-  selected = key;
-  const card = cards.get(key);
-  if (card.project.id !== projectFilter) projectFilter = "";
+/** Takes the place of the form until the user wants to report something else. */
+function showReportOutcome(card) {
+  const { sent, unsent, body, project } = card;
+  const heading = el("h3", { id: card.heading.id, className: "question", tabIndex: -1, textContent: REPORT_OUTCOMES[card.how] || OUTCOMES[card.how] });
+  card.heading = heading;
+  if (unsent) {
+    card.refresh = () => {};
+    body.replaceChildren(heading, createUnsent(card, "Bỏ và mở phiếu mới", focusPlace));
+  } else {
+    const about = el("p", { className: "context" });
+    const status = el("p", { className: "hint", role: "status" });
+    const what = shorten(sent.fields[0][1], 200);
+    const another = el("button", { type: "button", className: "button primary", textContent: "Báo lỗi khác" });
+    const toDesk = el("button", { type: "button", className: "button", textContent: "Xem mục Điều phối" });
+    another.addEventListener("click", () => {
+      removeCard(card);
+      render();
+      focusPlace();
+    });
+    toDesk.addEventListener("click", () => show(project.id, DESK));
+    body.replaceChildren(el("span", { className: "sent-mark" }, icon("check")), heading, about,
+      el("p", { className: "quote keep-lines", textContent: what + (sent.files ? ` (kèm ${sent.files} file)` : "") }), status,
+      el("div", { className: "buttons" }, another, toDesk));
+    card.refresh = () => {
+      about.textContent = (projectOf(project.id).ended ? "Phiếu được giữ lại, Claude nhận khi dự án này được mở lại. Khi đó điều phối"
+        : "Điều phối") + " sẽ soạn nội dung rồi hỏi lại bạn ở mục Điều phối trước khi tạo bug trên GitHub.";
+      status.textContent = deliveryText(card);
+    };
+  }
+}
+
+/* ---------- where the user is ---------- */
+
+/** Opens or closes a question in the list. `render` has to follow. */
+function expand(card, isExpanded) {
+  card.isExpanded = isExpanded;
+  if (isExpanded) card.isNew = false;
+  card.body.hidden = !isExpanded;
+  card.heading.setAttribute("aria-expanded", String(isExpanded));
+}
+
+/** The longest waiting question of a project is open, unless the user has opened another one. */
+function openFirst(id) {
+  const rows = openRows(id);
+  if (rows.length && !rows.some((card) => card.isExpanded)) expand(rows[0], true);
+}
+
+/** Shows a part of a project because the user wants it, or because he is not working on anything. `card`: the question to open. */
+function show(project, part, { card, focus = true } = {}) {
+  for (const other of cards.values()) {
+    if (isInPlace(other)) other.isNew = false; // he has seen the list
+    other.number = 0;
+  }
+  if (cards.get(arrivalKey)?.project.id === project && part === DESK) arrivalKey = "";
+  place = { project, part };
+  if (card) expand(card, true);
+  if (part === DESK) openFirst(project);
   showList(false);
   render();
   $("platform").scrollTop = 0;
   if (!NARROW.matches) $("queue").querySelector(".stop[aria-current]")?.scrollIntoView({ block: "nearest" });
   if (!focus) return;
-  focusShown();
-  if (NARROW.matches) card.root.scrollIntoView({ block: "start" });
+  if (NARROW.matches) $("platform").scrollIntoView({ block: "start" });
+  if (card) focusCard(card);
+  else focusPlace();
 }
 
-function focusShown() {
-  const card = cards.get(selected);
-  (card ? card.heading : $("empty-title")).focus({ preventScroll: true });
+/** The open question, so that its number keys work at once; the form; or the name of the place. */
+function focusPlace() {
+  const card = place.part === REPORT ? formOf(place.project) : openRows(place.project).find((row) => row.isExpanded);
+  if (card) focusCard(card);
+  else $(place.part === REPORT ? "report-title" : "desk-title").focus({ preventScroll: true });
 }
+
+function focusCard(card) {
+  card.heading.focus({ preventScroll: true });
+  if (card.isReport) return;
+  const space = NARROW.matches ? innerHeight : $("platform").clientHeight;
+  card.root.scrollIntoView({ block: card.root.offsetHeight > space * 0.75 ? "start" : "nearest" });
+}
+
+function restorePlace() {
+  try {
+    const saved = JSON.parse(storage.get(PLACE_KEY));
+    if (!saved || !projectOf(saved.project)) return;
+    place = { project: saved.project, part: saved.part === REPORT ? REPORT : DESK };
+    for (const card of cards.values()) if (!card.isReport && saved.expanded.includes(card.key)) expand(card, true);
+  } catch { /* saved by a page of another version */ }
+}
+
+/* ---------- the list on the left ---------- */
 
 function showList(open) {
   $("queue-area").classList.toggle("is-open", open);
   $("queue-toggle").setAttribute("aria-expanded", String(open));
 }
 
-function createStop(card) {
-  const { item, key } = card;
-  const held = (item.holds || []).length;
-  const source = item.worker ? `từ worker #${item.worker}` : item.issue ? `issue #${item.issue}` : card.isReminder ? "nhắc xin quyền" : "";
-  const button = el("button", { type: "button", className: "stop" }, el("span", { className: "pictogram" }, icon(card.kind)),
-    el("span", { className: "stop-text" },
-      el("span", { className: "stop-meta" }, el("span", { textContent: [askerText(item), source].filter(Boolean).join(" · ") }),
-        el("span", { className: "stop-wait" }, isWaiting(card) && !isOffline() ? needDot() : null,
-          isOpen(card) ? waitTime(item) : el("span", { textContent: "đã đóng" }))),
-      el("span", { className: "stop-title" }, card.isNew ? el("span", { className: "new", textContent: "Mới" }) : null, card.title),
-      !isOpen(card) ? el("span", { className: "leftover", textContent: "Còn phần chưa gửi" })
-        : held > 1 ? el("span", { className: "held", textContent: `Giữ lại ${held} việc` }) : null));
-  if (key === selected) button.setAttribute("aria-current", "true");
-  button.addEventListener("click", () => select(key, true));
-  button.dataset.key = key;
-  const node = el("li", { className: "stop-item" + (card.isArriving ? " is-arriving" : "") + (isOpen(card) ? "" : " is-over") }, button);
-  card.isArriving = false; // the list is built again and again, the item comes in once
-  node.dataset.kind = card.kind;
+/** `hint`: how things are there; `side`: a number or a time. */
+function createStop(project, part, name, hint, badge, side) {
+  const button = el("button", { type: "button", className: "stop" }, el("span", { className: "pictogram" }, icon(part === DESK ? "question" : "report")),
+    el("span", { className: "stop-text" }, el("span", { className: "stop-line" }, el("span", { className: "stop-name", textContent: name }), badge),
+      el("span", { className: "stop-line" }, el("span", { className: "hint", textContent: hint }), side)));
+  if (place.project === project.id && place.part === part) button.setAttribute("aria-current", "true");
+  button.addEventListener("click", () => show(project.id, part));
+  button.dataset.key = project.id + "/" + part;
+  const node = el("li", { className: "stop-item" }, button);
+  node.dataset.kind = part === DESK ? "question" : "report";
   return node;
 }
 
-/** The state of a project in words; red only where the user is waited for. */
-function projectState(project, count) {
-  if (isOffline()) return el("span", { className: "project-state", textContent: "không rõ" });
-  if (project.ended) return el("span", { className: "project-state" }, el("span", { className: "lamp is-off" }), "đã đóng phiên");
-  if (count) return el("span", { className: "project-state is-waiting" }, needDot(), `${count} việc chờ bạn`);
-  return el("span", { className: "project-state" }, el("span", { className: "lamp" }), "đang chạy");
+function createDeskStop(project) {
+  const rows = rowsOf(project.id);
+  const open = rows.filter(isOpen).length;
+  const waiting = rows.filter(isWaiting);
+  const count = waiting.length && !isOffline() ? el("span", { className: "badge", textContent: waiting.length }) : null;
+  const hint = waiting.length ? "Đang chờ bạn" : open ? `Còn ${open} câu chưa trả lời`
+    : rows.some((card) => card.unsent) ? "Còn phần chưa gửi" : "Không có câu hỏi nào";
+  return createStop(project, DESK, "Điều phối", hint, count, waiting.length ? waitTime(waiting[0].item) : null);
 }
 
-function createProjectList(project, items) {
-  const list = el("ol", {}, ...items.map(createStop));
-  if (!severalProjects()) return list;
+function createReportStop(project) {
+  const form = formOf(project.id);
+  const isStarted = Boolean(form && (isOpen(form) ? form.unsentText() : form.unsent));
+  if (form) form.isStarted = isStarted;
+  return createStop(project, REPORT, "Báo lỗi", !isStarted ? "Gửi lỗi cho dự án này" : isOnPage(project) ? "Đang viết dở" : "Viết dở, chưa gửi");
+}
+
+function createProjectList(project) {
   const heading = el("h3", { id: "project-" + project.id, textContent: projectLabel(project) });
+  const [state, lamp] = isOffline() ? ["không rõ", null] : project.ended ? ["đã đóng phiên", "lamp is-off"] : ["đang chạy", "lamp"];
+  const list = el("ol", {}, createDeskStop(project), createReportStop(project));
   list.setAttribute("aria-labelledby", heading.id);
   return el("section", { className: "project" + (project.ended ? " is-ended" : "") },
-    el("div", { className: "project-head" }, heading, projectState(project, items.filter(isWaiting).length)), list);
+    el("div", { className: "project-head" }, heading,
+      el("span", { className: "project-state" }, lamp && el("span", { className: lamp }), state)), list);
 }
 
 function showQueue() {
-  const shown = listedCards();
   const waiting = waitingCards();
   const projects = allProjects();
-  if (!projects.some((project) => project.id === projectFilter)) projectFilter = "";
-  const wanted = projects.filter((project) => !projectFilter || project.id === projectFilter);
-  const itemsOf = (project) => shown.filter((card) => card.project.id === project.id);
-  // The longest waiting project comes first, new ones are added below, so nothing jumps under the pointer; closed ones go last.
-  projectOrder = [...new Set([...projectOrder.filter((id) => shown.some((card) => card.project.id === id)),
-    ...shown.map((card) => card.project.id)])];
-  const place = (project) => projectOrder.indexOf(project.id);
-  const busy = wanted.filter((project) => itemsOf(project).length).sort((a, b) => a.ended - b.ended || place(a) - place(b));
-  const idle = wanted.filter((project) => !itemsOf(project).length).sort((a, b) => a.ended - b.ended);
+  // The longest waiting project comes first when the page is loaded. Later ones are added below, so nothing jumps under the pointer.
+  projectOrder = [...new Set([...projectOrder, ...waiting.map((card) => card.project.id), ...projects.map((project) => project.id)])];
+  projects.sort((a, b) => a.ended - b.ended || projectOrder.indexOf(a.id) - projectOrder.indexOf(b.id));
 
   const focused = document.activeElement?.dataset.key;
   const top = $("queue-area").scrollTop;
-  $("queue").classList.toggle("is-dense", busy.reduce((sum, project) => sum + itemsOf(project).length, 0) > MANY_ITEMS);
-  $("queue").replaceChildren(...busy.map((project) => createProjectList(project, itemsOf(project))));
-  if (severalProjects() && idle.length) {
-    $("queue").append(el("ul", { className: "idle", ariaLabel: "Dự án không cần bạn lúc này" }, ...idle.map((project) =>
-      el("li", { className: project.ended ? "is-ended" : "" }, el("span", { textContent: projectLabel(project) }), projectState(project, 0)))));
-  }
+  $("queue").replaceChildren(...projects.map(createProjectList));
   $("queue-area").scrollTop = top;
-  if (focused) stopOf(focused)?.focus({ preventScroll: true });
+  if (focused) [...$("queue").querySelectorAll(".stop")].find((node) => node.dataset.key === focused)?.focus({ preventScroll: true });
 
-  $("queue-title").textContent = waiting.length ? `${waiting.length} việc đang chờ bạn` : shown.length ? "Không việc nào đang chờ" : "Các dự án";
-  $("queue-filter").hidden = !severalProjects();
-  fillProjects($("queue-project"), projects, projectFilter, (project) => {
-    const count = itemsOf(project).filter(isWaiting).length;
-    return project.ended ? "đã đóng phiên" : count ? `${count} việc chờ bạn` : "đang chạy";
-  });
-  const elsewhere = waiting.filter((card) => card.project.id !== projectFilter).length;
-  $("elsewhere").hidden = !projectFilter;
-  $("elsewhere-text").textContent = elsewhere ? `Còn ${elsewhere} việc chờ bạn ở dự án khác.` : "Dự án khác không có việc nào chờ bạn.";
-  $("queue-area").hidden = !busy.length && !severalProjects();
-  $("queue-toggle").hidden = $("queue-area").hidden;
-  const others = waiting.filter((card) => card.key !== selected).length;
+  $("queue-title").textContent = waiting.length ? `${waiting.length} việc đang chờ bạn` : "Không việc nào đang chờ";
+  $("queue-area").hidden = $("queue-toggle").hidden = !projects.length;
+  const others = waiting.filter((card) => !isInPlace(card)).length;
   $("queue-toggle").querySelector(".need").hidden = !others || isOffline();
   $("queue-toggle-text").textContent = others ? (others === waiting.length ? `${others} việc đang chờ bạn` : `Còn ${others} việc khác đang chờ bạn`)
-    : severalProjects() ? "Xem các dự án" : "Xem danh sách";
+    : severalProjects() ? "Xem các dự án" : "Xem Điều phối, Báo lỗi";
+
+  const arrival = cards.get(arrivalKey);
+  $("arrival").hidden = !arrival || !arrival.isNew || !isWaiting(arrival);
+  if (!$("arrival").hidden) {
+    $("arrival").textContent = "Vừa có thêm việc mới" + (isInPlace(arrival) ? " trong danh sách này" : severalProjects() ? " ở " + projectLabel(arrival.project) : "");
+  }
 }
 
-const stopOf = (key) => [...$("queue").querySelectorAll(".stop")].find((node) => node.dataset.key === key);
-
-function fillProjects(list, projects, value, note) {
-  const wanted = [["", "Mọi dự án"], ...projects.map((project) =>
-    [project.id, projectLabel(project, projects) + (note ? ", " + note(project) : "")])];
+function fillProjects(list, projects, value) {
+  const wanted = [["", "Mọi dự án"], ...projects.map((project) => [project.id, projectLabel(project, projects)])];
   const shown = JSON.stringify(wanted);
   if (list.dataset.shown !== shown) { // rebuilding would close a list that is open
     list.dataset.shown = shown;
@@ -1861,28 +2014,86 @@ function render() {
   $("connection").dataset.state = connection;
   $("connection-text").textContent = CONNECTION_TEXT[connection];
   $("banner-title").textContent = title;
-  $("banner-text").textContent = text + (offline && connection !== "paused" && snapshot ? " " + KEEP_TEXT : "");
+  $("banner-text").textContent = [offline && connection !== "paused" && unsentNote(), text].filter(Boolean).join(" ");
   $("banner-action").hidden = connection !== "paused";
   $("banner").hidden = !title;
 
-  const current = cards.get(selected);
-  if (!current || (offline && current.isReminder)) selected = waiting.length ? waiting[0].key : null;
-  const shown = cards.get(selected);
-  if (shown) {
-    shown.isNew = false;
-    storage.set(SELECTED_KEY, selected);
-    if ($("arrival").dataset.key === selected) $("arrival").hidden = true;
+  if (snapshot) {
+    sweep();
+    if (!place || !projectOf(place.project)) goToFirstPlace();
+    for (const card of cards.values()) {
+      if (!card.root.isConnected) $(card.isReport ? "forms" : "asks").append(card.root);
+      card.root.hidden = card.isReport ? !isInView(card) : !isInPlace(card) || !isListed(card);
+    }
+    showQueue();
   }
-  for (const card of cards.values()) {
-    card.root.hidden = card !== shown;
-    if (!card.root.isConnected) $("questions").append(card.root);
-    card.refresh();
-  }
-  if (snapshot) showQueue();
-  if (shown) shown.open();
-  $("loading").hidden = Boolean(snapshot) || offline;
-  $("empty").hidden = !snapshot || Boolean(shown) || offline;
+  showPlace();
+  $("loading").hidden = Boolean(place) || offline;
+  if (snapshot) $("loading").textContent = "Chưa có dự án nào đang mở trong Claude Code.";
   showCount(waiting.length);
+}
+
+/** For somebody whose connection is gone: what did not get out, or that there is nothing to lose. */
+function unsentNote() {
+  const reports = [...cards.values()].filter((card) => card.isReport && isOpen(card) && card.unsentText());
+  const isWriting = [...cards.values()].some((card) => isOpen(card) ? card.unsentText?.() : card.unsent);
+  if (!isWriting) return connection === "stopped" ? "Bạn có thể đóng trang này." : "";
+  return (reports.length ? `Phiếu báo lỗi của ${reports.map((card) => projectLabel(card.project)).join(", ")} chưa được gửi. ` : "") + KEEP_TEXT;
+}
+
+/** Where something has waited longest; if nothing waits, the first project. */
+function goToFirstPlace() {
+  const project = (waitingCards()[0] || snapshot.projects[0] && { project: snapshot.projects[0] })?.project;
+  place = project ? { project: project.id, part: DESK } : null;
+  if (project) openFirst(project.id);
+}
+
+/** The right side: everything the orchestrator of one project waits for, or the bug form of that project. */
+function showPlace() {
+  $("desk").hidden = !place || place.part !== DESK;
+  $("report").hidden = !place || place.part !== REPORT;
+  $("elsewhere").hidden = true;
+  if (!place) return;
+  storage.set(PLACE_KEY, JSON.stringify({ ...place, expanded: [...cards.values()].filter((card) => card.isExpanded).map((card) => card.key) }));
+  const project = projectOf(place.project);
+  $(place.part + "-project").textContent = projectLabel(project);
+  if (place.part === DESK) showDesk(project);
+  else showReport(project);
+  for (const card of cards.values()) {
+    card.refresh();
+    if (isOpen(card) && isInView(card)) card.open();
+  }
+}
+
+function showDesk(project) {
+  const rows = rowsOf(project.id);
+  const open = rows.filter(isOpen).length;
+  const waiting = rows.filter(isWaiting).length;
+  let last = Math.max(0, ...rows.map((card) => card.number)); // a number stays with its question as long as the list is shown
+  for (const card of rows) card.number ||= ++last;
+  $("desk-count").textContent = waiting && !isOffline() ? `${waiting} việc chờ bạn` : "";
+  $("desk-closed").hidden = !project.ended || !open;
+  $("asks").hidden = !rows.length;
+  $("asks-end").hidden = Boolean(open) || !rows.length;
+  $("empty").hidden = Boolean(rows.length) || isOffline();
+
+  const next = open ? null : waitingCards()[0]; // of another project
+  $("elsewhere").hidden = !next;
+  if (!next) return;
+  const count = rowsOf(next.project.id).filter(isWaiting).length;
+  $("elsewhere-text").textContent = `Dự án ${projectLabel(next.project)} còn ${count} việc chờ bạn.`;
+  $("elsewhere-go").textContent = "Sang dự án " + projectLabel(next.project);
+  $("elsewhere-go").dataset.project = next.project.id;
+}
+
+function showReport(project) {
+  const form = formOf(project.id);
+  $("report-wait").hidden = Boolean(form);
+  $("report-closed").hidden = !project.ended || !form || !isOpen(form);
+  $("report-closed").textContent = isOnPage(project)
+    ? "Phiên Claude Code của dự án này đã đóng. Bạn vẫn gửi được phiếu, Claude nhận khi dự án được mở lại."
+    : "Phiếu này chưa được gửi, vì dự án đã đóng trong Claude Code. Chữ bạn viết vẫn còn ở đây: hãy sao chép lại, hoặc giữ trang này mở và gửi khi dự án được mở lại.";
+  $("report-closed").classList.toggle("is-warning", !isOnPage(project));
 }
 
 function showCount(total) {
@@ -1917,36 +2128,31 @@ function drawFavicon(text, offline) {
 }
 
 $("arrival").addEventListener("click", () => {
-  $("arrival").hidden = true;
-  projectFilter = "";
-  showQueue();
-  stopOf($("arrival").dataset.key)?.focus();
+  const card = cards.get(arrivalKey);
+  if (card) show(card.project.id, DESK, { card });
 });
-/** Choosing a project means working on it: a question of another project must not stay open beside its list. Drafts are kept. */
-$("queue-project").addEventListener("change", () => {
-  projectFilter = $("queue-project").value;
-  const first = waitingCards().find((card) => card.project.id === projectFilter);
-  if (!first || cards.get(selected)?.project.id === projectFilter) return showQueue();
-  const wasOpen = $("queue-area").classList.contains("is-open");
-  select(first.key, false);
-  showList(wasOpen);
-});
-$("elsewhere-all").addEventListener("click", () => {
-  projectFilter = "";
-  showQueue();
-  $("queue-project").focus();
-});
+$("elsewhere-go").addEventListener("click", () => show($("elsewhere-go").dataset.project, DESK));
+$("empty-report").addEventListener("click", () => show(place.project, REPORT));
 $("queue-toggle").addEventListener("click", () => showList(!$("queue-area").classList.contains("is-open")));
 
 /* ---------- state from the server ---------- */
 
-const timeOf = (item) => item.created_at || item.since;
+const timeOf = (item) => item.created_at || item.since || 0;
+
+/** Everything in a state that becomes a card: key -> item, the longest waiting first. */
+function itemsOf(state) {
+  const reports = state.projects.filter((project) => project.report).map((project) =>
+    ({ options: [], ...project.report, project: project.id, kind: "report" }));
+  return new Map([...reports, ...state.questions, ...state.attention].sort((a, b) => timeOf(a) - timeOf(b)).map((item) => [keyOf(item), item]));
+}
 
 /** Takes over a new state. Cards that are already there keep what was typed into them. */
 function applyState(state) {
   const isFirst = !snapshot;
-  const items = new Map([...state.questions, ...state.attention].sort((a, b) => timeOf(a) - timeOf(b)).map((item) => [keyOf(item), item]));
-  const wasInvited = Boolean(nextCard({ id: "" })); // something else was waiting already
+  const items = itemsOf(state);
+  const wasInvited = waitingCards().length > 0; // something else was waiting already
+  const wasAtRest = Boolean(place) && place.part === DESK && !openRows(place.project).length;
+  const onPage = new Set(snapshot?.projects.map((project) => project.id));
   snapshot = state;
   if (!unsavedTheme) showTheme(state.theme);
   for (const key of settled) if (!items.has(key)) settled.delete(key);
@@ -1954,44 +2160,58 @@ function applyState(state) {
 
   const added = [];
   let mayFocus = document.activeElement === document.body;
+  let mayOpen = wasAtRest;
   for (const [key, item] of items) {
     const known = cards.get(key);
-    if (known && isOpen(known)) known.item.window = item.window; // a second session makes the first one "cửa sổ 1"
+    if (known && isOpen(known)) {
+      known.item.window = item.window; // a second session makes the first one "cửa sổ 1"
+      if (item.fields) known.setFields(item.fields);
+    }
     if ((known && known.how !== "closed") || settled.has(key)) continue;
     if (known) { // its project was closed and is back
       mayFocus ||= known.root.contains(document.activeElement);
       removeCard(known);
     }
     const card = createCard(item);
-    card.isNew = card.isArriving = !isFirst && !known;
+    card.isNew = !isFirst && !known && !card.isReport;
     cards.set(key, card);
     added.push(card);
   }
 
-  const gone = [...cards.values()].filter((card) => isOpen(card) && !items.has(card.key));
+  const gone = [...cards.values()].filter((card) => isOpen(card) && !items.has(card.key) && !card.isReport);
   for (const card of gone.filter((card) => card.isReminder)) {
-    mayFocus ||= card.root.contains(document.activeElement);
     if (card.phase === "sending") {
       finish(card, "seen");
       continue;
     }
+    mayFocus ||= card.root.contains(document.activeElement);
+    mayOpen ||= isInView(card);
     removeCard(card);
-    // Claude asks for one permission after the other: stay with this project's reminder.
-    if (card.key === selected) selected = added.find((other) => other.isReminder && other.project.id === card.project.id)?.key || null;
   }
-  for (const card of gone.filter((card) => !card.isReminder && !state.projects.includes(card.project))) finish(card, "closed");
+  // What is just being sent waits for its reply: a project without a session leaves as soon as its last answer is there.
+  for (const card of gone.filter((card) => !card.isReminder && !isOnPage(card.project) && card.phase !== "sending")) finish(card, "closed");
 
-  if (isFirst && cards.has(storage.get(SELECTED_KEY))) selected = storage.get(SELECTED_KEY);
-  const shown = cards.get(selected);
+  for (const card of cards.values()) {
+    if (card.isReport && onPage.has(card.project.id) && !isOnPage(card.project) && card.unsentText?.()) {
+      announce(`Phiếu báo lỗi của ${projectLabel(card.project)} chưa được gửi, vì dự án đã đóng trong Claude Code.`);
+    }
+  }
+
+  if (isFirst) restorePlace();
   const first = added.find(isWaiting);
-  // Nobody is answering: after the last answer was sent, a new question opens by itself.
-  if (first && !wasInvited && shown && !isOpen(shown) && !shown.unsent) select(first.key, false);
-  else render();
-  if (added.some((card) => card.key === selected) && mayFocus && !$("panel-open").hidden) focusShown(); // number keys work at once
+  const isWriting = place && rowsOf(place.project).some((card) => card.unsent);
+  // Nobody is answering: the first question that comes in opens by itself, also in another project.
+  if (first && !wasInvited && wasAtRest && !isWriting) {
+    show(first.project.id, DESK, { focus: false });
+  } else {
+    if (place && place.part === DESK && (isFirst || mayOpen)) openFirst(place.project);
+    render();
+  }
+  if (mayFocus && !$("panel-open").hidden && added.some((card) => !card.isReport && isInView(card))) focusPlace(); // number keys work at once
 
   settle(state.history_version);
   if (!$("panel-done").hidden && past.version !== state.history_version) loadHistory("update");
-  if (!isFirst) tellNews(added);
+  if (!isFirst) tellNews(added.filter((card) => !card.isReport));
 }
 
 function tellNews(added) {
@@ -2008,17 +2228,13 @@ function tellNews(added) {
     announce(title);
     notify(title, reminders[0].title, reminders[0].key);
   }
-  const unseen = added.filter((card) => card.isNew && isWaiting(card)).at(-1);
-  if (unseen) {
-    $("arrival").textContent = "Vừa có thêm việc mới" + (severalProjects() ? " ở " + projectLabel(unseen.project) : "");
-    $("arrival").dataset.key = unseen.key;
-  }
-  $("arrival").hidden = !unseen && !cards.get($("arrival").dataset.key)?.isNew;
+  arrivalKey = added.filter((card) => card.isNew && isWaiting(card)).at(-1)?.key || arrivalKey;
+  showQueue();
 }
 
 /** Asks the history how questions ended that are not waiting any more, and whether Claude has read what was sent. */
 async function settle(version) {
-  const isGone = (card) => isOpen(card) && !card.isReminder && !snapshot.questions.some((question) => keyOf(question) === card.key);
+  const isGone = (card) => isOpen(card) && !card.isReminder && isOnPage(card.project) && !itemsOf(snapshot).has(card.key);
   const isUnread = (card) => card.how === "sent" && !card.isDelivered;
   if (version === settledVersion || ![...cards.values()].some((card) => isGone(card) || isUnread(card))) return;
   let entries;
@@ -2213,13 +2429,18 @@ $("done-more").addEventListener("click", () => loadHistory("more"));
 
 /* ---------- drop and paste ---------- */
 
-/** Files go into the form that is open, never into one that waits in the list. */
-function openCard() {
-  const card = $("panel-open").hidden ? null : cards.get(selected);
-  return card && card.phase === "open" ? card : null;
+/** The form that takes the files: the one under the pointer or with the focus, or the only one that is open. */
+function fileTaker(node) {
+  if ($("panel-open").hidden || !place) return null;
+  const inView = [...cards.values()].filter((card) => isInView(card) && card.phase === "open");
+  const takers = inView.filter((card) => card.files);
+  return inView.find((card) => card.root.contains(node)) || (takers.length === 1 ? takers[0] : inView[0]) || null;
 }
 
-const showDropTarget = (isOver) => openCard()?.files?.zone.classList.toggle("over", isOver);
+function showDropTarget(taker) {
+  for (const zone of document.querySelectorAll(".drop.over")) zone.classList.remove("over");
+  taker?.files?.zone.classList.add("over");
+}
 
 function draggedFiles(transfer) {
   return [...transfer.items].filter((item) => item.kind === "file").map((item) => {
@@ -2238,29 +2459,30 @@ function pastedFile(file) {
 document.addEventListener("dragover", (event) => {
   if (!event.dataTransfer.types.includes("Files")) return;
   event.preventDefault(); // everywhere, or the browser would leave this page and open the file
-  event.dataTransfer.dropEffect = openCard()?.files ? "copy" : "none";
-  showDropTarget(true);
+  const taker = fileTaker(event.target);
+  event.dataTransfer.dropEffect = taker?.files ? "copy" : "none";
+  showDropTarget(taker);
 });
 document.addEventListener("dragleave", (event) => {
-  if (!event.relatedTarget) showDropTarget(false);
+  if (!event.relatedTarget) showDropTarget(null);
 });
 document.addEventListener("drop", (event) => {
   if (!event.dataTransfer.types.includes("Files")) return;
   event.preventDefault();
-  showDropTarget(false);
-  openCard()?.files?.add(draggedFiles(event.dataTransfer));
+  showDropTarget(null);
+  fileTaker(event.target)?.files?.add(draggedFiles(event.dataTransfer));
 });
 document.addEventListener("paste", (event) => {
   const files = [...event.clipboardData.files];
   const isTyping = event.target.closest?.("textarea, input:not([type=radio], [type=checkbox])");
-  const card = openCard();
+  const card = fileTaker(event.target);
   // Word and Excel add a picture to every copied text.
   if (!files.length || !card || (isTyping && event.clipboardData.types.includes("text/plain"))) return;
   if (card.files) {
     event.preventDefault();
     card.files.add(files.map(pastedFile));
-  } else if (card.say && [...cards.values()].some((other) => other.files && isOpen(other))) {
-    card.say("Câu này không nhận ảnh. Hãy mở phiếu cần thêm ảnh rồi dán lại.");
+  } else if (card.say) {
+    card.say("Câu này không nhận ảnh. Nếu muốn báo lỗi, hãy mở mục Báo lỗi rồi dán lại.");
   }
 });
 
@@ -2302,9 +2524,10 @@ function notify(title, body, key) {
   notification.addEventListener("click", () => {
     window.focus();
     notification.close();
-    if (!cards.has(key)) return;
+    const card = cards.get(key);
+    if (!card || !isOpen(card)) return;
     showTab($("tab-open"));
-    select(key, true);
+    show(card.project.id, DESK, { card });
   });
 }
 

@@ -53,7 +53,8 @@ class Client:
         try:
             connection.connect()
             connection.sock.settimeout(timeout)
-            payload = None if body is None else json.dumps(dict(body, project=self.project), ensure_ascii=False).encode("utf-8")
+            payload = None if body is None else \
+                json.dumps(dict(body, project=self.project), ensure_ascii=False).encode("utf-8", "surrogatepass")  # the server refuses it
             connection.request("GET" if body is None else "POST", "/api/" + path, payload,
                                {TOKEN_HEADER: self.token, "Content-Type": "application/json"})
             response = connection.getresponse()

@@ -30,8 +30,10 @@ REPO = os.path.dirname(helpers.TESTS_DIR)
 PLUGIN = os.path.join(REPO, "plugins", "github-orchestrator")
 ORC = os.path.join(helpers.SCRIPTS_DIR, "orc.py")
 FIRST_PROTOCOL_COMMIT = "6d17f5e"  # version 0.3.0, the last with one server per project
+VERSION_4_COMMIT = "cae3cb7"
 PATIENCE_SECONDS = 20
 
+FIRST, SECOND, THIRD = 2, 3, 4  # ids of what is asked in a new project: 1 is its form for bug reports
 QUESTION = {"text": "Chọn gì?", "issue": 12, "options": [{"label": "A"}, {"label": "B"}]}
 
 
@@ -201,7 +203,7 @@ class CommandCase(unittest.TestCase):
         self.home = os.path.join(self.folder, "Người dùng Đỗ")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "GIT_"))}
         self.env.update(ORC_INBOX_OPEN="0", CLAUDE_CODE_SESSION_ID="s1", ORC_HOME=self.home, GIT_CONFIG_NOSYSTEM="1",
-                        GIT_CONFIG_GLOBAL=os.devnull)
+                        GIT_CONFIG_GLOBAL=os.devnull, ORC_GH=helpers.FAKE_GH, ORC_FAKE_GH_STATE=os.path.join(self.folder, "github.json"))
         patcher = mock.patch.dict(os.environ, ORC_HOME=self.home)  # for what runs inside this process
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -309,13 +311,13 @@ class CommandCase(unittest.TestCase):
             handle.write('VERSION = "%s"\n' % version)
         return os.path.join(folder, "scripts", "orc.py")
 
-    def first_protocol(self):
-        """(orc.py, orc-hook.sh) of the last plugin that ran one server per project."""
+    def old_plugin(self, commit):
+        """(orc.py, orc-hook.sh) as they were."""
         parts = ["plugins/github-orchestrator/" + name for name in ("scripts", "inbox", "hooks")]
-        done = subprocess.run(["git", "archive", "--format=tar", FIRST_PROTOCOL_COMMIT] + parts, cwd=REPO, env=self.env,
+        done = subprocess.run(["git", "archive", "--format=tar", commit] + parts, cwd=REPO, env=self.env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if done.returncode:
-            self.skipTest("the history of this repository does not reach back to " + FIRST_PROTOCOL_COMMIT)
+            self.skipTest("the history of this repository does not reach back to " + commit)
         folder = os.path.join(self.folder, "plugin cũ")
         with tarfile.open(fileobj=io.BytesIO(done.stdout)) as archive:
             archive.extractall(folder)

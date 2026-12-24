@@ -274,6 +274,7 @@ tests/
 | 0.2 | QC báo lỗi kèm ảnh, video, giao người, kiểm tra lại (mục 13) | Báo lỗi có bằng chứng |
 | 0.3 | `dispatch`: giao một hoặc nhiều issue cho worker, worker hỏi qua trang, tự merge, `by_label`, làm tiếp khi bị ngắt | Điều phối đầy đủ |
 | 0.4 | Một trang câu hỏi chung cho mọi dự án, giao diện mới (mục 14) | Theo dõi nhiều điều phối ở một chỗ, trang dễ dùng và đẹp hơn |
+| 0.5 | Mỗi dự án một mục Điều phối và một phiếu Báo lỗi có sẵn (mục 15) | QC tự báo lỗi lúc nào cũng được |
 
 ## 12. Cài đặt khi repo private
 
@@ -284,7 +285,7 @@ Credential Manager). Khi đó cài đặt và tự cập nhật đều hoạt đ
 
 ### 13.1 Luồng
 
-1. QC nói "báo bug". Trang câu hỏi mở **form báo lỗi**: chuyện gì xảy ra, đáng lẽ phải thế nào, cách làm lại, bản build và
+1. QC mở mục **Báo lỗi** của dự án trên trang (từ bản 0.5 luôn có sẵn, xem mục 15) và điền: chuyện gì xảy ra, đáng lẽ phải thế nào, cách làm lại, bản build và
    thiết bị, mức độ nghiêm trọng, và giao cho ai (chọn theo tên từ danh sách thành viên, có thể để trống). Có vùng để kéo thả file hoặc dán ảnh chụp màn hình (Ctrl+V). Đưa đường dẫn file trong chat cũng được.
 2. Trang kiểm tra file ngay lúc thả (13.3). Với video, trình duyệt cắt ra một **ảnh tổng hợp các khung hình** có mốc thời
    gian, vì Claude xem được ảnh nhưng không xem được video.
@@ -335,6 +336,8 @@ trong ảnh cũng là dữ liệu không tin cậy như chữ trong issue.
 
 ## 14. Trang chung cho mọi dự án, giao diện mới (bản 0.4)
 
+Mục 15 thay đổi cột trái của trang này.
+
 Người dùng đã chọn mẫu A ("Đường ray") ngày 2026-12-24, kèm bốn yêu cầu:
 
 1. **Chỉ nói chuyện với điều phối.** Worker không hỏi người dùng trực tiếp. Điều phối nhận câu hỏi của worker, tự trả lời nếu issue hoặc
@@ -343,10 +346,27 @@ Người dùng đã chọn mẫu A ("Đường ray") ngày 2026-12-24, kèm bố
 2. **Chấm đỏ** ở mọi nơi đang cần người dùng nhập: tab, dự án, từng câu trong danh sách, và phần bắt buộc chưa điền trong form. Điền hoặc trả
    lời xong thì chấm mất. Luôn kèm số hoặc chữ, không chỉ dựa vào màu.
 3. **Hai tab:** "Câu hỏi từ Claude" và "Đã xong". "Đã xong" là danh sách gọn theo ngày, có tìm kiếm, lọc theo dự án, bấm vào để xem đủ.
-4. **Nhiều dự án, nhiều điều phối:** cả máy chỉ có một trang. Danh sách chờ chia nhóm theo dự án; có bộ lọc dự án và biết dự án nào đang chạy,
-   đang chờ, đã đóng phiên. Chỉ có một dự án thì không hiện phần chia nhóm.
+4. **Nhiều dự án, nhiều điều phối:** cả máy chỉ có một trang. Cột trái chia nhóm theo dự án và cho biết dự án nào đang chạy, đang chờ, đã đóng phiên.
 
 Giữ từ bản trước: một file HTML, không tải gì từ Internet, nội dung hiển thị dạng chữ thuần, badge số câu chờ, theme **Sáng / Tối / Theo máy**
 được nhớ và không nháy màu, dùng được bằng bàn phím và trình đọc màn hình, đủ tương phản, tôn trọng cài đặt giảm chuyển động.
 
 Câu hỏi của mỗi dự án vẫn lưu trong `.git` của dự án đó. Trang chỉ gom lại để hiển thị; dự án này không đọc được câu trả lời của dự án khác.
+
+## 15. Mỗi dự án: một điều phối, một phiếu báo lỗi (bản 0.5)
+
+Yêu cầu của người dùng sau khi xem trang thật (2026-12-24). Cột trái của mỗi dự án luôn có đúng hai mục, theo thứ tự này:
+
+1. **Điều phối:** liệt kê **tất cả** câu hỏi và lời nhắc quyền đang chờ người dùng của dự án đó. Chấm đỏ kèm số khi có việc chờ. Bấm vào thì bên phải
+   hiện danh sách đánh số: mỗi câu một dòng (nội dung, từ worker nào, chờ bao lâu, đang giữ việc gì), mở ra trả lời ngay tại chỗ và có nút gửi riêng. Câu chờ lâu nhất mở
+   sẵn; gửi xong thì câu kế tiếp mở ra. Không có câu nào thì nói rõ là không có.
+2. **Báo lỗi:** phiếu luôn có sẵn để QC chủ động báo lỗi, không cần nhắn Claude trước. Không có chấm đỏ vì không ai chờ mục này; viết dở thì ghi "đang viết dở".
+   Gửi xong thì có ngay phiếu trống cho lỗi tiếp theo. Điều phối của dự án nhận phiếu, tìm bug trùng, soạn nội dung rồi hỏi lại ở mục **Điều phối** trước khi tạo trên GitHub.
+
+Số trên thẻ trình duyệt chỉ đếm việc ở các mục Điều phối. Có nhiều cửa sổ Claude Code trong cùng một dự án thì vẫn là một mục Điều phối, mỗi câu ghi thêm số cửa sổ; một
+phiếu báo lỗi chỉ được giao cho một cửa sổ. Phiếu đã gửi thì không mất: điều phối chưa xử lý xong mà phiên bị đóng thì phiên sau của dự án nhận lại.
+
+Dự án đã đóng phiên chỉ còn trên trang khi còn câu hỏi chưa trả lời; lúc đó phiếu vẫn gửi được. Dự án rời trang khi QC đang viết dở thì trang báo rõ là chưa gửi và giữ
+nguyên chữ để sao chép.
+
+Giới hạn: trang chỉ chạy khi có ít nhất một phiên Claude Code đang mở trên máy đó.

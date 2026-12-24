@@ -45,14 +45,14 @@ class QuestionTest(unittest.TestCase):
 
     def test_who_asks_and_what_waits(self):
         holds = [{"issue": 12, "title": " Nút "}, {"issue": 13, "title": "Chữ"}]
-        form = question(kind="report", worker=12, holds=holds, asked_by="worker #99")
-        self.assertEqual((form["kind"], form["worker"], form["holds"]),
-                         ("report", 12, [{"issue": 12, "title": "Nút"}, {"issue": 13, "title": "Chữ"}]))
+        form = question(worker=12, holds=holds, asked_by="worker #99")
+        self.assertEqual((form["worker"], form["holds"]),
+                         (12, [{"issue": 12, "title": "Nút"}, {"issue": 13, "title": "Chữ"}]))
         self.assertNotIn("asked_by", form)
         self.assertNotIn("holds", question(holds=[]))
-        self.assertEqual(question(asked_by=["anything"]), question())
-        for parts in ({"kind": "permission"}, {"kind": None}, {"kind": ["report"]}, {"worker": "12"}, {"worker": 0}, {"worker": True},
-                      {"holds": {}}, {"holds": [12]}, {"holds": [{"issue": 12}]}, {"holds": [{"title": "x"}]},
+        self.assertEqual(question(asked_by=["anything"], kind="report"), question())  # what older versions wrote
+        for parts in ({"worker": "12"}, {"worker": 0}, {"worker": True}, {"holds": {}},
+                      {"holds": [12]}, {"holds": [{"issue": 12}]}, {"holds": [{"title": "x"}]},
                       {"holds": [{"issue": 0, "title": "x"}]}, {"holds": [dict(holds[0], state="open")]}, {"holds": holds * 6}):
             with self.subTest(parts=parts):
                 self.refused(**parts)

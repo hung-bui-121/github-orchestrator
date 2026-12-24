@@ -33,9 +33,9 @@ SH = find_sh()
 class LifecycleTest(CommandCase):
     def test_question_to_answer(self):
         self.assertTrue(self.orc("start")["started"])
-        self.assertEqual(self.orc("wait")["status"], "nothing_pending")
+        self.assertEqual(self.orc("wait", "--session", "")["status"], "nothing_pending")
+        waiting = self.waiting()  # a session waits before anything is asked
         question, = self.ask()["ids"]
-        waiting = self.popen("wait")
         self.answer(question, "Gói Vàng")
         result = self.finish(waiting)
         self.assertEqual((result["status"], result["answers"][0]["answer"]["text"]), ("answered", "Gói Vàng"))
@@ -86,6 +86,7 @@ class LifecycleTest(CommandCase):
         self.assertEqual(self.orc("resolve", str(question), "--answer", "trong chat")["id"], question)
         self.assertEqual(self.orc("resolve", str(question), "--answer", "lại")["error"], "already_answered")
         self.assertEqual(self.ask({"text": ""})["error"], "question_invalid")
+        self.assertEqual(self.ask({"text": "\ud83d"})["error"], "bad_request")  # half a character
         self.assertEqual(self.orc("ask", "--file", "missing.json")["error"], "file_not_readable")
         self.assertEqual(self.orc("ask", "--file", ORC)["error"], "question_file_invalid")
 

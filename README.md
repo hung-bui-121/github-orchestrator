@@ -3,13 +3,15 @@
 Plugin Claude Code giúp team nhỏ quản lý issue và source code trên GitHub, kể cả khi bạn không rành git.
 
 - **Issue:** tạo (có tìm trùng), phân loại, chia nhỏ, xem việc cần làm.
-- **Báo lỗi cho QC:** form có chỗ kéo thả hoặc dán ảnh, video; chọn mức độ và giao cho một người. Sửa xong thì QC kiểm tra lại.
+- **Báo lỗi cho QC:** mỗi dự án có sẵn phiếu "Báo lỗi" trên trang, QC tự gửi lúc nào cũng được, kéo thả hoặc dán ảnh, video; chọn mức độ và giao cho
+  một người. Sửa xong thì QC kiểm tra lại.
 - **Nhánh:** tạo từ issue, luôn dựa trên source mới nhất, mang theo thay đổi đang có.
 - **Review trước khi commit:** một lượt xét đúng phạm vi issue, một lượt xét theo quy tắc code. Chỉ commit file đã duyệt.
 - **Đưa code lên:** mở pull request, hoặc đưa thẳng vào nhánh chính thành một commit cho mỗi issue.
 - **Giao việc cho worker:** Claude điều phối, các worker viết code song song, mỗi issue một thư mục riêng. Worker thiếu thông tin thì hỏi bạn; code
   qua review và test mới được đưa lên.
-- **Trang câu hỏi:** Claude hỏi trên một trang web trên máy bạn, có số báo câu chưa trả lời. Bạn trả lời ở đó, Claude tự làm tiếp. Nhiều dự án chạy
+- **Trang câu hỏi:** Claude hỏi trên một trang web trên máy bạn, có số báo câu chưa trả lời. Mỗi dự án có một mục "Điều phối" liệt kê câu cần trả lời; bạn trả
+  lời ở đó, Claude tự làm tiếp. Nhiều dự án chạy
   cùng lúc vẫn dùng chung một trang; có theme sáng, tối.
 
 Xem [thiết kế](docs/design.md).
@@ -42,7 +44,7 @@ Mở project trong Claude Code rồi nói bình thường:
 |---|---|
 | "cài đặt plugin cho dự án" | Chọn account, cách đưa code lên, lệnh test, label (làm một lần cho mỗi repo) |
 | "tạo issue: nút đăng nhập không bấm được" | Tìm trùng, soạn issue, hỏi lại rồi tạo |
-| "báo bug" | Mở form kèm ảnh, video; soạn issue, hỏi lại rồi tạo và giao người |
+| "báo bug", hoặc gửi phiếu "Báo lỗi" trên trang | Soạn issue kèm ảnh, video, hỏi lại rồi tạo và giao người |
 | "có bug nào cần kiểm tra lại?" | Liệt kê bug đã sửa; chưa đạt thì mở lại kèm bằng chứng mới |
 | "còn việc gì làm được?" | Liệt kê issue sẵn sàng |
 | "bắt đầu làm issue 12" | Tạo nhánh, nhận issue |

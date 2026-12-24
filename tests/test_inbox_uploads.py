@@ -8,7 +8,7 @@ import unittest
 import urllib.parse
 from unittest import mock
 
-from inbox_case import QUESTION, BoardCase, HttpCase, wait_until
+from inbox_case import FIRST, QUESTION, BoardCase, HttpCase, wait_until
 from orclib import media
 from orclib.core import OrcError
 from orclib.inboxlib import store as store_module
@@ -414,7 +414,7 @@ class CleanTest(BoardCase):
                 go.wait(5)
             return data.pop(0)
         stored = []
-        thread = threading.Thread(target=lambda: stored.append(self.hub.upload(1, "a.png", len(PNG), read)["file"]))
+        thread = threading.Thread(target=lambda: stored.append(self.hub.upload(FIRST, "a.png", len(PNG), read)["file"]))
         thread.start()
         last.wait(5)
         with self.board.changed:
@@ -423,8 +423,8 @@ class CleanTest(BoardCase):
                        and os.path.getsize(os.path.join(self.store.files_dir, os.listdir(self.store.files_dir)[0])) == len(PNG))
             self.board.tick()
         thread.join(5)
-        self.hub.answer(1, [], "", None, stored)
-        self.assertTrue(os.path.isfile(self.saved()["questions"][0]["answer"]["files"][0]["path"]))
+        self.hub.answer(FIRST, [], "", None, stored)
+        self.assertTrue(os.path.isfile(self.saved()["questions"][-1]["answer"]["files"][0]["path"]))
 
     def test_an_answer_without_its_file_is_refused(self):
         question = self.hub.ask("a", [FORM])["ids"][0]
@@ -477,13 +477,13 @@ class CleanTest(BoardCase):
             return ids
         with mock.patch.object(store_module, "KEEP_CLOSED", 2):
             first = close_newer()
-            self.assertEqual([q["id"] for q in self.store.questions], [report, confirm] + first[-2:])
+            self.assertEqual([q["id"] for q in self.store.closed()], [report, confirm] + first[-2:])
             self.days = 6.9
             self.store.clean_files()
             self.assertTrue(os.path.exists(path))
             self.days = 7.1
             newest = close_newer()
-            self.assertEqual([q["id"] for q in self.store.questions], newest[-2:])
+            self.assertEqual([q["id"] for q in self.store.closed()], newest[-2:])
             self.store.clean_files()
         self.assertFalse(os.path.exists(path))
 

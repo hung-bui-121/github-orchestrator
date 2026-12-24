@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 import helpers
-from inbox_case import QUESTION, BoardCase, HttpCase, content_of, remove_tree, wait_until
+from inbox_case import FIRST, QUESTION, SECOND, THIRD, BoardCase, HttpCase, content_of, remove_tree, wait_until
 from orclib import core
 from orclib.inboxlib import dashboard as dashboard_module
 from orclib.inboxlib import hub as hub_module
@@ -42,14 +42,14 @@ class TwoCase(BoardCase):
 class SeparateTest(TwoCase):
     def test_equal_ids_and_even_equal_sessions(self):
         first, second = self.hub.ask("s", [dict(QUESTION, text="Shop?")]), self.other.ask("s", [dict(QUESTION, text="Bank?")])
-        self.assertEqual((first["ids"], second["ids"]), ([1], [1]))
-        self.hub.answer(1, [0], "")
+        self.assertEqual((first["ids"], second["ids"]), ([FIRST], [FIRST]))
+        self.hub.answer(FIRST, [0], "")
         self.assertEqual(self.poll(self.other, "s")["status"], "waiting")
         answer, = self.poll(self.hub, "s")["answers"]
         self.assertEqual((answer["text"], answer["answer"]["choices"]), ("Shop?", ["A"]))
-        self.hub.delivered([1])
+        self.hub.delivered([FIRST])
         self.assertEqual(self.other.questions("s")["questions"][0]["status"], "open")
-        self.assertEqual([q["text"] for q in self.saved("bank")["questions"]], ["Bank?"])
+        self.assertEqual([q["text"] for q in self.saved("bank")["questions"]], ["Báo lỗi", "Bank?"])
 
     def test_reminders(self):
         self.hub.register("s")
@@ -67,8 +67,8 @@ class SeparateTest(TwoCase):
         for hub in (self.hub, self.other):
             hub.ask("s", [FORM])
         data = [PNG[:1024], PNG[1024:]]
-        file_id = self.hub.upload(1, "a.png", len(PNG), lambda size: data.pop(0))["file"]
-        self.assertCode("file_not_found", self.other.answer, 1, [], "", None, [file_id])
+        file_id = self.hub.upload(FIRST, "a.png", len(PNG), lambda size: data.pop(0))["file"]
+        self.assertCode("file_not_found", self.other.answer, FIRST, [], "", None, [file_id])
         self.assertCode("file_not_found", self.board.file_path, self.bank, file_id)
         self.other.remove_upload(file_id)
         self.assertTrue(os.path.isfile(self.board.file_path(self.shop, file_id)))
@@ -96,13 +96,15 @@ class SeparateTest(TwoCase):
         thread.join(5)
         self.assertFalse(ended[0].details["replacing"])
         self.assertEqual(self.poll(self.other, "b")["status"], "waiting")
-        self.assertEqual(len(self.saved()["questions"]), 1)  # still there for the next `inbox start`
+        self.assertEqual(self.saved()["questions"][-1]["status"], "open")  # still there for the next `inbox start`
 
     def test_page_state(self):
         self.hub.ask("a", [dict(QUESTION, worker=12, holds=[{"issue": 12, "title": "Nút"}])])
         self.other.register("b")
         self.hub.notify("a", "shop")
         state = self.state()
+        self.assertEqual({project["report"].pop("id") for project in state["projects"]}, {1})
+        self.assertTrue(all(project.pop("report")["fields"] for project in state["projects"]))
         self.assertEqual(set(state), {"type", "build", "theme", "history_version", "projects", "questions", "attention"})
         self.assertEqual(state["projects"], [  # by name
             {"id": self.bank, "name": "bank", "repository": "acme/bank", "folder": "dự án/bank", "ended": False, "sessions": 1,
@@ -139,10 +141,10 @@ class SeparateTest(TwoCase):
         before = version()
         self.hub.ask("a", [QUESTION])
         self.assertEqual(version(), before)
-        self.hub.answer(1, [0], "")
+        self.hub.answer(FIRST, [0], "")
         answered = version()
         self.assertGreater(answered, before)
-        self.hub.delivered([1])
+        self.hub.delivered([FIRST])
         self.assertGreater(version(), answered)
 
 
@@ -155,7 +157,7 @@ class EndedTest(TwoCase):
         entry = self.shown()["shop"]
         self.assertEqual((entry["ended"], entry["sessions"], entry["waiting"]), (True, 0, 2))
         self.board.tick()
-        self.hub.answer(1, [1], "")
+        self.hub.answer(FIRST, [1], "")
         self.assertTrue(self.shown()["shop"]["ended"])  # the user is there, but no Claude
         counts = self.register("shop", "next")
         self.assertEqual((counts["earlier_open"], counts["earlier_undelivered"]), (1, 1))
@@ -167,8 +169,8 @@ class EndedTest(TwoCase):
         self.other.register("b")
         self.hub.ask("a", [QUESTION])
         self.board.session_end(self.shop, "a")
-        self.hub.answer(1, [0], "")
-        self.hub.answer(1, [0], "")  # the page retries after a lost reply
+        self.hub.answer(FIRST, [0], "")
+        self.hub.answer(FIRST, [0], "")  # the page retries after a lost reply
         self.board.tick()
         self.assertEqual(list(self.shown()), ["bank"])
 
@@ -199,7 +201,7 @@ class TroubleTest(TwoCase):
         project = os.path.dirname(os.path.dirname(os.path.dirname(self.place())))
         self.hub.claim.rest()  # Windows would keep the folder otherwise
         remove_tree(project)
-        self.assertCode("store_failed", self.hub.answer, 1, [0], "")
+        self.assertCode("store_failed", self.hub.answer, FIRST, [0], "")
         self.check()
         self.assert_bank_works()
         self.assertEqual(list(self.shown()), ["bank"])
@@ -207,7 +209,7 @@ class TroubleTest(TwoCase):
         self.board.history()
         self.assertFalse(os.path.exists(project))
         self.open()  # cloned again at the same place
-        self.assertEqual(self.hub.store.questions, [])
+        self.assertEqual(self.hub.questions("")["questions"], [])
 
     def test_last_project_deleted(self):
         self.board.close(self.bank)
@@ -257,10 +259,10 @@ class TroubleTest(TwoCase):
             write(path, data)
         with mock.patch.object(store_module, "write_json", refuse):
             self.assertCode("store_failed", self.hub.ask, "a", [QUESTION])
-            self.assertCode("store_failed", self.hub.answer, 1, [0], "")
+            self.assertCode("store_failed", self.hub.answer, FIRST, [0], "")
             self.board.session_end(self.shop, "a")
             self.assert_bank_works()
-        self.assertEqual(self.hub.store.get(1)["status"], "open")
+        self.assertEqual(self.hub.store.get(FIRST)["status"], "open")
 
     def test_project_that_cannot_be_opened(self):
         self.board.close(self.shop)
@@ -299,14 +301,14 @@ class GivenAwayTest(TwoCase):
         self.assertIsNone(self.hub.claim.lock)
         with open(self.hub.store.path, encoding="utf-8") as handle:
             changed = json.load(handle)
-        changed["questions"][1]["text"] = "Ai đó đã sửa"  # while nobody held the lock
+        changed["questions"][-1]["text"] = "Ai đó đã sửa"  # while nobody held the lock
         core.write_json(self.hub.store.path, changed)
-        self.hub.answer(1, [0], "")
-        self.assertEqual([(q["text"], q["status"]) for q in self.saved()["questions"]], [("Chọn gì?", "answered"), ("Ai đó đã sửa", "open")])
+        self.hub.answer(FIRST, [0], "")
+        self.assertEqual([(q["text"], q["status"]) for q in self.saved()["questions"][1:]], [("Chọn gì?", "answered"), ("Ai đó đã sửa", "open")])
         self.assertIsNone(self.hub.claim.lock)
         project = os.path.dirname(os.path.dirname(os.path.dirname(self.place())))
         os.rename(project, project + " mới")
-        self.assertCode("store_failed", self.hub.answer, 2, [0], "")
+        self.assertCode("store_failed", self.hub.answer, SECOND, [0], "")
         self.check()
         self.assertEqual(list(self.shown()), ["bank"])
         self.assertFalse(os.path.exists(project))
@@ -369,12 +371,12 @@ class SilentDriveTest(TwoCase):
     def test_while_an_answer_is_being_saved(self):
         self.hub.ask("a", [QUESTION])
         self.hang(store_module, "write_json")
-        thread = threading.Thread(target=self.hub.answer, args=(1, [0], ""))
+        thread = threading.Thread(target=self.hub.answer, args=(FIRST, [0], ""))
         thread.start()
         wait_until(lambda: self.hanging)
         self.assert_bank_is_quick()
         with mock.patch.object(hub_module, "WRITE_SECONDS", 0.05):
-            self.assertCode("store_failed", self.hub.answer, 1, [0], "")
+            self.assertCode("store_failed", self.hub.answer, FIRST, [0], "")
         self.assertEqual(self.poll(self.hub, "a", first=False)["status"], "waiting")
         self.answers.set()
         thread.join(5)
@@ -404,7 +406,7 @@ class SilentDriveTest(TwoCase):
     def test_the_history_leaves_it_out(self):
         for hub in (self.hub, self.other):
             hub.ask("s", [QUESTION])
-            hub.answer(1, [0], "")
+            hub.answer(FIRST, [0], "")
         self.board.close(self.shop)
         self.hang(dashboard_module, "Saved")
         with mock.patch.object(dashboard_module, "READ_SECONDS", 0.2):
@@ -568,9 +570,9 @@ class HttpProjectTest(HttpCase):
     def test_a_wrong_or_missing_project_is_refused(self):
         bank = self.open("bank")
         self.hub.ask("a", [dict(FORM, options=QUESTION["options"])])
-        calls = (("/api/answer", {"id": 1, "choices": [0], "text": ""}), ("/api/dismiss", {"id": 1}),
-                 ("/api/upload/remove", {"file": "0" * 32}), ("/api/resolve", {"id": 1, "answer": "x"}), ("/api/discard", {"id": 1}),
-                 ("/api/delivered", {"ids": [1]}), ("/api/wait", {"session": "a", "waiter": "w", "first": True}),
+        calls = (("/api/answer", {"id": FIRST, "choices": [0], "text": ""}), ("/api/dismiss", {"id": 1}),
+                 ("/api/upload/remove", {"file": "0" * 32}), ("/api/resolve", {"id": FIRST, "answer": "x"}), ("/api/discard", {"id": FIRST}),
+                 ("/api/delivered", {"ids": [FIRST]}), ("/api/wait", {"session": "a", "waiter": "w", "first": True}),
                  ("/api/ask", {"questions": [QUESTION]}), ("/api/session-end", {"session": "a"}), ("/api/close", {}))
         for path, body in calls:
             for project in ("", "0" * 12, "shop", self.shop.upper() + " "):
@@ -578,35 +580,35 @@ class HttpProjectTest(HttpCase):
                     status, data = self.request("POST", path, dict(body, project=project))
                     self.assertEqual((status, data["error"]), (404, "project_not_open"))
             self.assertEqual(self.request("POST", path, dict(body, project=1))[0], 400)
-        for query in ("question=1&name=a.png", "project=%s&question=1&name=a.png" % ("0" * 12), "sheet_of=x&seconds=1"):
+        for query in ("question=2&name=a.png", "project=%s&question=2&name=a.png" % ("0" * 12), "sheet_of=x&seconds=1"):
             self.assertEqual(self.request("POST", "/api/upload?" + query, PNG)[1]["error"], "project_not_open")
-        self.assertEqual(self.request("POST", "/api/answer", {"id": 1, "choices": [0], "text": "", "project": bank})[1]["error"],
+        self.assertEqual(self.request("POST", "/api/answer", {"id": FIRST, "choices": [0], "text": "", "project": bank})[1]["error"],
                          "question_not_found")
-        for query in ("id=show-1-0", "id=show-1-0&project=" + "0" * 12):
+        for query in ("id=show-2-0", "id=show-2-0&project=" + "0" * 12):
             self.assertEqual(self.request("GET", "/api/file?" + query)[1]["error"], "project_not_found")
-        self.assertEqual([q["status"] for q in self.hub.store.questions], ["open"])
+        self.assertEqual([q["status"] for q in self.hub.store.questions], ["open"] * 2)
 
     def test_no_path_in_an_answer_to_the_page(self):
         path = os.path.join(self.folder, "lỗi.png")
         with open(path, "wb") as handle:
             handle.write(PNG)
         self.hub.ask("a", [dict(FORM, show=[{"path": path}])])
-        file_id = self.request("POST", "/api/upload?project=%s&question=1&name=a.png" % self.shop, PNG)[1]["file"]
-        given = {"id": 1, "choices": [], "text": "", "files": [file_id]}
+        file_id = self.request("POST", "/api/upload?project=%s&question=2&name=a.png" % self.shop, PNG)[1]["file"]
+        given = {"id": FIRST, "choices": [], "text": "", "files": [file_id]}
         seen = [self.stream()[1](), self.request("POST", "/api/answer", given), self.request("POST", "/api/answer", dict(given, files=[])),
                 self.history()]
         self.assertEqual(seen[2][0], 400)
         self.hub.ask("a", [QUESTION])
-        self.hub.resolve(2, "trong chat")
-        seen += [self.request("POST", "/api/answer", {"id": 2, "choices": [0], "text": ""})]
+        self.hub.resolve(SECOND, "trong chat")
+        seen += [self.request("POST", "/api/answer", {"id": SECOND, "choices": [0], "text": ""})]
         os.remove(path)
-        seen += [self.request("GET", "/api/file?project=%s&id=show-1-0" % self.shop)]
+        seen += [self.request("GET", "/api/file?project=%s&id=show-2-0" % self.shop)]
         self.assertEqual(seen[-1][1]["error"], "file_not_readable")
         self.hub.ask("a", [FORM])
-        second = self.request("POST", "/api/upload?project=%s&question=3&name=a.png" % self.shop, PNG)[1]["file"]
-        self.request("POST", "/api/answer", {"id": 3, "choices": [], "text": "", "files": [second]})
-        third = self.request("POST", "/api/upload?project=%s&question=3&name=a.png" % self.shop, PNG)
-        again = self.request("POST", "/api/answer", {"id": 3, "choices": [], "text": "x", "files": [second]})
+        second = self.request("POST", "/api/upload?project=%s&question=4&name=a.png" % self.shop, PNG)[1]["file"]
+        self.request("POST", "/api/answer", {"id": THIRD, "choices": [], "text": "", "files": [second]})
+        third = self.request("POST", "/api/upload?project=%s&question=4&name=a.png" % self.shop, PNG)
+        again = self.request("POST", "/api/answer", {"id": THIRD, "choices": [], "text": "x", "files": [second]})
         seen += [third, again]
         self.open("bank")  # the server goes on
         self.board.close(self.shop)
@@ -636,7 +638,7 @@ class HttpProjectTest(HttpCase):
         _, response = self.open_url("GET", "/api/ping", X_Orc_Token="%s.%s" % (self.server.token, self.shop))
         self.assertEqual(json.loads(response.read().decode())["protocol"], 1)
         self.assertEqual(self.request("GET", "/api/ping")[1]["protocol"], 2)
-        wait = {"session": "a", "pid": None, "waiter": "w", "first": True}
+        wait = {"session": "", "pid": None, "waiter": "w", "first": True}
         self.assertEqual(old("wait", wait)[1]["status"], "nothing_pending")
         self.assertEqual(old("wait", dict(wait, project=bank))[1]["status"], "nothing_pending")  # its token names the project
         for path in ("register", "ask", "questions", "resolve", "discard", "answer", "history"):

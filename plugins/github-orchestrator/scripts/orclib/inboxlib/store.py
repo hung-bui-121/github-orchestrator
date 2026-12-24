@@ -8,8 +8,8 @@ import time
 
 from .. import media
 from ..core import OrcError, read_json, write_json
-from . import uploads
-from .validation import MAX_ANSWER, QUESTION, validate_answer
+from . import reportform, uploads
+from .validation import MAX_ANSWER, QUESTION, REPORT, validate_answer
 
 FILE_NAME = "questions.json"
 BROKEN_MARK = ".broken-"  # between the name and a time: a damaged file that was set aside
@@ -19,6 +19,7 @@ OUTDATED = "outdated"  # nobody needs the answer any more
 
 KEEP_CLOSED = 200
 KEEP_FILES_SECONDS = 7 * 24 * 60 * 60
+KEEP_DRAFT_SECONDS = 30 * 24 * 60 * 60  # files in the form for bug reports, which nobody ever closes
 MAX_UPLOADS = 100  # for one question, including those a closed tab left behind
 LATEST_TIME = 10 ** 11  # seconds; browsers cannot show dates that are much later
 
@@ -39,7 +40,9 @@ def _all(items, shape):
 
 
 def _is_question(item):
-    if not _has(item, _QUESTION) or not {"issue", "answer", "closed_at"} <= set(item) \
+    if not _has(item, _QUESTION) or not isinstance(item.get("taken_by", ""), str) \
+            or not isinstance(item.get("read_by"), _TEXT_OR_NONE) \
+            or not {"issue", "answer", "closed_at"} <= set(item) \
             or not _all(item["options"], {"label": str}) or not _all(item.get("show", []), {"path": str}) \
             or not _all(item.get("fields", []), {"name": str, "label": str}) \
             or not all(_all(field.get("options") or [], {"value": str, "label": str}) for field in item.get("fields", [])):
@@ -84,6 +87,21 @@ def _upgraded(question):
     return question
 
 
+def is_open_form(question):
+    """The form for bug reports: it waits for nobody, see `Store`."""
+    return question["kind"] == REPORT and question["status"] == OPEN
+
+
+def owner(question):
+    """The session a question belongs to. A report belongs to nobody until a session took it."""
+    return question.get("taken_by") or question["session"]
+
+
+def was_read(question):
+    """Claude knows the answer. For a report that is not yet the end, see `Store.finish`."""
+    return question["delivered"] or "read_by" in question
+
+
 class Saved:
     """What questions.json holds. Reading never changes anything on disk."""
 
@@ -100,12 +118,13 @@ class Saved:
         except OSError as error:
             raise OrcError("store_failed", "Không đọc được file câu hỏi của dự án này (%s)." % type(error).__name__)
         if data is None:
-            return {"version": 1, "next_id": 1, "questions": [], "sessions": {}, "uploads": {}}
+            data = {"version": 1, "next_id": 1, "questions": []}
         if not _well_formed(data):
             raise OrcError("store_damaged", "File câu hỏi của dự án này bị hỏng. Chạy `inbox start` thì file hỏng được cất "
                                             "riêng và trang bắt đầu lại từ đầu.")
         return dict(data, questions=[_upgraded(question) for question in data["questions"]],
-                    sessions=data.get("sessions") or {}, uploads=data.get("uploads") or {})
+                    sessions=data.get("sessions") or {}, uploads=data.get("uploads") or {},
+                    people=reportform.saved_people(data.get("people")))
 
     @property
     def questions(self):
@@ -125,10 +144,15 @@ class Saved:
         return self._find(self._data, question_id)
 
     def undelivered(self):
+        """A report counts until it is done, not only until it was read: the session may end before it made an issue."""
         return [q for q in self.questions if q["status"] == ANSWERED and not q["delivered"]]
 
     def open(self):
-        return [q for q in self.questions if q["status"] == OPEN]
+        """The questions that wait for the user."""
+        return [q for q in self.questions if q["status"] == OPEN and not is_open_form(q)]
+
+    def form(self):
+        return next(q for q in self.questions if is_open_form(q))
 
     def closed(self):
         return [q for q in self.questions if q["status"] != OPEN]
@@ -173,7 +197,9 @@ class Saved:
 
 
 class Store(Saved):
-    """Every change is on disk before it becomes visible, so an acknowledged answer survives a crash."""
+    """Every change is on disk before it becomes visible, so an acknowledged answer survives a crash.
+
+    Exactly one form for bug reports is open at any time, see `_put_form`."""
 
     def __init__(self, directory, now=time.time):
         self.now = now
@@ -190,37 +216,77 @@ class Store(Saved):
                 raise OrcError("store_failed", "File câu hỏi của dự án này bị hỏng và chưa cất riêng được (%s)."
                                % type(error).__name__)
             self._data = self._read()
+        self._keep_form()
 
     def reload(self):
         """Somebody else may have written while this server did not hold the lock."""
         self._data = self._read()
+        self._keep_form()
+
+    def _keep_form(self):
+        """Nothing is written when the form is there already."""
+        data = copy.deepcopy(self._data)
+        self._put_form(data)
+        if data != self._data:
+            self._commit(self._put_form)
+
+    def _put_form(self, data):
+        """Open a form unless one is, always with the present texts and names. Sessions of 0.4 asked with a form of their own:
+        those are over."""
+        forms = [q for q in data["questions"] if is_open_form(q)]
+        standing = next((q for q in forms if not q["session"]), None)
+        for question in forms:
+            if question is not standing:
+                self._close(data, question["id"], OUTDATED, None, delivered=True)
+        definition = reportform.definition(data["people"]["names"])
+        if standing:
+            standing.update(definition)
+        else:
+            self._add(data, definition, "")
 
     def save_sessions(self, table):
-        self._commit(lambda data: data.update(sessions=table))
+        """Reports are free again when their session is over, or was started once more in another process."""
+        def change(data):
+            still_there = {session for session, entry in table.items() if data["sessions"].get(session) == entry}
+            for question in [q for q in data["questions"] if q["kind"] == REPORT and not q["delivered"]]:
+                if question.get("taken_by") not in still_there:
+                    question.pop("taken_by", None)
+                if "read_by" in question and question["read_by"] not in still_there:
+                    question["read_by"] = None  # the page goes on saying that it was read
+            data["sessions"] = table
+        self._commit(change)
 
     def ask(self, questions, session=""):
         """Add already validated questions; returns their ids."""
-        def change(data):
-            ids = []
-            for question in questions:
-                ids.append(data["next_id"])
-                data["next_id"] += 1
-                data["questions"].append(dict(question, id=ids[-1], session=session, status=OPEN, answer=None,
-                                              created_at=self.now(), closed_at=None, delivered=False))
-            return ids
-        return self._commit(change)
+        return self._commit(lambda data: [self._add(data, question, session) for question in questions])
+
+    def _add(self, data, question, session):
+        question_id = data["next_id"]
+        data["next_id"] += 1
+        data["questions"].append(dict(question, id=question_id, session=session, status=OPEN, answer=None,
+                                      created_at=self.now(), closed_at=None, delivered=False))
+        return question_id
 
     def answer(self, question_id, choices, text, fields=None, files=None):
         question = self.get(question_id)
+        if question["kind"] == REPORT:
+            question = dict(question, fields=reportform.with_choice(question.get("fields", []), fields))
         answer = validate_answer(question, choices, text, fields,
                                  self._answer_files(question, files) if "files" in question else ())
         if question["status"] == ANSWERED and question["answer"] == answer:
             return  # the page retried after a lost reply
         self._require_open(question)
-        self._commit(lambda data: self._close(data, question_id, ANSWERED, answer, delivered=False))
+
+        def change(data):
+            closed = self._close(data, question_id, ANSWERED, answer, delivered=False)
+            if question["kind"] == REPORT:
+                closed["fields"] = question["fields"]
+                self._put_form(data)
+        self._commit(change)
 
     def resolve(self, question_id, text):
         """Answered in chat: Claude already knows the answer, so there is nothing to deliver."""
+        self._require_question(question_id)
         text = text.strip()
         if not text or len(text) > MAX_ANSWER:
             raise OrcError("answer_invalid", "Câu trả lời phải có nội dung và không quá %d ký tự." % MAX_ANSWER,
@@ -231,6 +297,7 @@ class Store(Saved):
 
     def discard(self, question_id):
         """No longer needed. An answer that was given but never delivered is kept for the history, not acted on."""
+        self._require_question(question_id)
         question = self.get(question_id)
         if question["status"] == OUTDATED:
             return
@@ -238,17 +305,59 @@ class Store(Saved):
             self._require_open(question)
         self._commit(lambda data: self._close(data, question_id, OUTDATED, question["answer"], delivered=True))
 
-    def mark_delivered(self, question_ids):
+    def mark_delivered(self, question_ids, reader=None):
+        """`reader`: the session that has read them. Commands of 0.4 do not say it."""
         def change(data):
             for question in data["questions"]:
                 if question["id"] in question_ids and question["status"] != OPEN:
-                    self._mark_read(question)
-            with_files = {entry["question"] for entry in data["uploads"].values()}
-            with_files |= {q["id"] for q in data["questions"] if "show" in q}
-            done = [q for q in data["questions"] if q["delivered"]]
-            # Files are kept through their question, so it stays for their whole time.
-            drop = {q["id"] for q in done[:-KEEP_CLOSED] if q["id"] not in with_files or self._long_over(q)}
-            data["questions"] = [q for q in data["questions"] if q["id"] not in drop]
+                    if question["kind"] != REPORT:
+                        self._mark_read(question)
+                    elif not question["delivered"]:
+                        question["read_by"] = owner(question) if reader is None else reader
+            self._prune(data)
+        self._commit(change)
+
+    def finish(self, question_id):
+        """There is an issue for this report, or nobody wants one."""
+        question = self.get(question_id)
+        if question["kind"] != REPORT or question["status"] == OPEN:
+            raise OrcError("not_a_report", "Chỉ phiếu báo lỗi mà người dùng đã gửi mới đánh dấu xong được bằng `--done`.",
+                           id=question_id)
+        if not question["delivered"]:
+            def change(data):
+                self._mark_read(self._find(data, question_id))
+                self._prune(data)
+            self._commit(change)
+
+    def _prune(self, data):
+        with_files = {entry["question"] for entry in data["uploads"].values()}
+        with_files |= {q["id"] for q in data["questions"] if "show" in q}
+        done = [q for q in data["questions"] if q["delivered"]]
+        # Files are kept through their question, so it stays for their whole time.
+        drop = {q["id"] for q in done[:-KEEP_CLOSED] if q["id"] not in with_files or self._long_over(q)}
+        data["questions"] = [q for q in data["questions"] if q["id"] not in drop]
+
+    def take(self, question_ids, session):
+        """These reports go to one session, which the next server has to know as well."""
+        new = [q["id"] for q in self.undelivered() if q["id"] in question_ids and owner(q) != session]
+        if new:
+            self._commit(lambda data: [q.update(taken_by=session) for q in data["questions"] if q["id"] in new])
+
+    # --- people ---
+
+    def wants_people(self):
+        """True when it is time to ask GitHub who can be assigned. Only one is told, and the next one not before a while,
+        whatever comes of it."""
+        now, ask_after = self.now(), self._data["people"]["ask_after"]
+        if now < ask_after <= now + reportform.PEOPLE_SECONDS:  # later than that: a clock was wrong
+            return False
+        self._commit(lambda data: data["people"].update(ask_after=now + reportform.PEOPLE_RETRY_SECONDS))
+        return True
+
+    def save_people(self, names):
+        def change(data):
+            data["people"] = {"names": names, "ask_after": self.now() + reportform.PEOPLE_SECONDS}
+            self._put_form(data)
         self._commit(change)
 
     # --- files ---
@@ -303,11 +412,16 @@ class Store(Saved):
         questions = {q["id"] for q in kept}
         shown = {os.path.normcase(item["path"]) for q in kept for item in q.get("show", ())}
         needed = {file_id: entry for file_id, entry in self.uploads.items()
-                  if entry["question"] in questions or os.path.normcase(self._path(entry)) in shown}
+                  if (entry["question"] in questions and not self._is_old_draft(entry)) or os.path.normcase(self._path(entry)) in shown}
         if len(needed) < len(self.uploads):
             self._commit(lambda data: data.update(uploads=needed))
         spare = KEEP_FILES_SECONDS if self._was_damaged() else uploads.UNFINISHED_SECONDS if arriving else 0
         uploads.sweep(self.files_dir, [entry["file"] for entry in needed.values()], self.now() - spare)
+
+    def _is_old_draft(self, entry):
+        """A file in the open form that nobody sent for a long time. The image with the frames goes with its video."""
+        entry = self.uploads.get(entry.get("sheet_of"), entry)
+        return entry["question"] == self.form()["id"] and uploads.written_before(self._path(entry), self.now() - KEEP_DRAFT_SECONDS)
 
     def _was_damaged(self):
         """Seen from the copy that was set aside, because later servers have to know it too."""
@@ -361,10 +475,16 @@ class Store(Saved):
             question["closed_at"] = self.now()
         if delivered:
             self._mark_read(question)
+        return question
 
     def _mark_read(self, question):
         if not question["delivered"]:
             question.update(delivered=True, delivered_at=self.now())
+
+    def _require_question(self, question_id):
+        if is_open_form(self.get(question_id)):
+            raise OrcError("report_form", "Đây là phiếu báo lỗi luôn có sẵn trên trang, không phải câu hỏi cần đóng lại.",
+                           id=question_id)
 
     @staticmethod
     def _require_open(question):

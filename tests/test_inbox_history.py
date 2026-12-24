@@ -3,7 +3,7 @@ import json
 import os
 import unittest
 
-from inbox_case import QUESTION, BoardCase, HttpCase, content_of
+from inbox_case import FIRST, QUESTION, SECOND, THIRD, BoardCase, HttpCase, content_of
 from orclib.inboxlib.history import PAGE_SIZE, fold
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"p" * 3000
@@ -80,10 +80,10 @@ class HistoryTest(BoardCase):
         hub = self.board.hub(self.bank)
         hub.ask("s", [{"text": "Báo lỗi", "issue": 120, "fields": [field], "context": "bối cảnh"}])
         self.time += 1
-        hub.answer(2, [], "", {"level": "major"})
+        hub.answer(SECOND, [], "", {"level": "major"})
         hub.ask("s", [QUESTION, {"text": "Mở đồng bộ?"}])
         self.time += 1
-        hub.answer(3, [1], "")
+        hub.answer(THIRD, [1], "")
         for text, expected in (("dong bo", ["Đồng  bộ\nlúc nào?"]), ("đồng bộ", ["Đồng  bộ\nlúc nào?"]), ("MOI TOI", ["Đồng  bộ\nlúc nào?"]),
                                ("đo tham", ["Màu nút?"]), ("nang", ["Báo lỗi"]), ("major", []), ("#12", ["Chọn gì?", "Màu nút?"]),
                                ("12", ["Chọn gì?", "Màu nút?"]), ("120", ["Báo lỗi"]), ("b", ["Chọn gì?", "Báo lỗi", "Đồng  bộ\nlúc nào?"]),
@@ -121,7 +121,7 @@ class HistoryTest(BoardCase):
     def test_an_error_nobody_thought_of_stays_in_its_project(self):
         self.close_one(self.shop)
         self.close_one(self.bank)
-        self.hub.store.questions[0]["text"] = None
+        self.hub.store.get(FIRST)["text"] = None
         data = self.board.history()
         self.assertEqual(([item["project_name"] for item in data["items"]], data["skipped"]), (["shop", "bank"][1:] + ["shop"], []))
         data = self.board.history(text="gi")
@@ -141,17 +141,17 @@ class HistoryFileTest(HttpCase):
 
     def test_everything_for_the_detail_view(self):
         field = {"name": "what", "label": "Chuyện gì?", "type": "lines", "required": True, "value": "", "hint": ""}
-        self.hub.ask("s", [{"text": "Báo lỗi", "context": "Kéo thả", "kind": "report", "issue": 7, "worker": 7, "fields": [field], "files": {},
+        self.hub.ask("s", [{"text": "Báo lỗi", "context": "Kéo thả", "issue": 7, "worker": 7, "fields": [field], "files": {},
                             "options": [{"label": "Gửi", "description": "x", "recommended": True}, {"label": "Thôi"}]}])
-        video, image = self.upload(MP4, question=1, name="a.mp4"), self.upload(PNG, question=1, name="b.png")
+        video, image = self.upload(MP4, question=FIRST, name="a.mp4"), self.upload(PNG, question=FIRST, name="b.png")
         sheet = self.upload(JPG, sheet_of=video, seconds=4)
-        self.assertEqual(self.request("POST", "/api/answer", {"id": 1, "choices": [0], "text": "", "fields": {"what": "Văng"},
+        self.assertEqual(self.request("POST", "/api/answer", {"id": FIRST, "choices": [0], "text": "", "fields": {"what": "Văng"},
                                                               "files": [video, image]})[0], 200)
         item, = self.history()["items"]
         self.assertGreater(item.pop("closed_at"), 0)
         self.assertEqual(item, {
-            "id": 1, "project": self.shop, "project_name": "shop", "repository": "acme/shop", "folder": "dự án/shop", "text": "Báo lỗi",
-            "context": "Kéo thả", "kind": "report", "worker": 7, "issue": 7, "status": "answered", "delivered": False, "fields": [field],
+            "id": FIRST, "project": self.shop, "project_name": "shop", "repository": "acme/shop", "folder": "dự án/shop", "text": "Báo lỗi",
+            "context": "Kéo thả", "kind": "question", "worker": 7, "issue": 7, "status": "answered", "delivered": False, "fields": [field],
             "options": [{"label": "Gửi", "recommended": True}, {"label": "Thôi", "recommended": False}],
             "answer": {"choices": ["Gửi"], "text": "", "fields": {"what": "Văng"}},
             "files": [{"file": video, "name": "a.mp4", "kind": "video", "size": len(MP4), "sheet": sheet, "seconds": 4.0},
@@ -160,8 +160,8 @@ class HistoryFileTest(HttpCase):
     def test_files_of_a_project_that_is_not_open(self):
         self.open("bank")
         self.hub.ask("s", [{"text": "Báo lỗi", "files": {}}])
-        image, gone = self.upload(PNG, question=1, name="b.png"), self.upload(PNG, question=1, name="c.png")
-        self.request("POST", "/api/answer", {"id": 1, "choices": [], "text": "", "files": [image, gone]})
+        image, gone = self.upload(PNG, question=FIRST, name="b.png"), self.upload(PNG, question=FIRST, name="c.png")
+        self.request("POST", "/api/answer", {"id": FIRST, "choices": [], "text": "", "files": [image, gone]})
         self.board.close(self.shop)
         os.remove(os.path.join(self.place(), "files", gone + ".png"))
         before = content_of(self.place())
@@ -179,9 +179,9 @@ class HistoryFileTest(HttpCase):
 
     def test_files_that_were_cleaned_up(self):
         self.hub.ask("s", [{"text": "Báo lỗi", "files": {}}])
-        image = self.upload(PNG, question=1, name="b.png")
-        self.request("POST", "/api/answer", {"id": 1, "choices": [], "text": "", "files": [image]})
-        self.hub.delivered([1])
+        image = self.upload(PNG, question=FIRST, name="b.png")
+        self.request("POST", "/api/answer", {"id": FIRST, "choices": [], "text": "", "files": [image]})
+        self.hub.delivered([FIRST])
         later = self.hub.store.now() + 8 * 24 * 3600
         self.hub.store.now = lambda: later
         self.hub.store.clean_files()

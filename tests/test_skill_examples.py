@@ -1,40 +1,36 @@
-"""The JSON files that the skills show as examples are accepted by the commands that read them."""
+"""The questions that skills and references show as examples are accepted by `inbox ask`."""
 
 import glob
 import json
 import os
 import re
-import textwrap
 import unittest
 
 import helpers
 from orclib.inboxlib.validation import validate_questions
 
-SKILLS = os.path.join(os.path.dirname(helpers.SCRIPTS_DIR), "skills")
-JSON_BLOCK = re.compile(r"^([ \t]*)```json[ \t]*\n(.*?)^\1```[ \t]*$", re.MULTILINE | re.DOTALL)
+PLUGIN = os.path.dirname(helpers.SCRIPTS_DIR)
+EXAMPLE = re.compile(r"`(\{\"questions\": \[\{[^`]*\}|\"fields\": \[\{[^`]*\])`")
 
 
-def question_blocks():
-    """[(where, data)] of every JSON example with questions for `inbox ask`."""
+def examples():
+    """[(name of the file, the questions)] of every example, whole or only the fields of a form."""
     found = []
-    for path in sorted(glob.glob(os.path.join(SKILLS, "*", "SKILL.md"))):
+    for path in glob.glob(os.path.join(PLUGIN, "skills", "*", "SKILL.md")) + glob.glob(os.path.join(PLUGIN, "references", "*.md")):
         with open(path, encoding="utf-8") as handle:
-            content = handle.read()
-        for match in JSON_BLOCK.finditer(content):
-            where = "%s:%d" % (os.path.basename(os.path.dirname(path)), content.count("\n", 0, match.start()) + 1)
-            data = json.loads(textwrap.dedent(match.group(2)))
-            if "questions" in data:
-                found.append((where, data))
+            for example in EXAMPLE.findall(handle.read()):
+                whole = example if example.startswith("{") else '{"questions": [{"text": "x", %s}]}' % example
+                found.append((os.path.relpath(path, PLUGIN).replace(os.sep, "/"), json.loads(whole)["questions"]))
     return found
 
 
 class SkillExampleTest(unittest.TestCase):
     def test_questions_are_accepted(self):
-        blocks = question_blocks()
-        self.assertTrue(any(where.startswith("bug:") for where, _ in blocks), blocks)
-        for where, data in blocks:
+        found = examples()
+        self.assertLessEqual({"skills/bug/SKILL.md", "references/common.md"}, {where for where, _ in found})
+        for where, questions in found:
             with self.subTest(where):
-                validate_questions(data["questions"])
+                validate_questions(questions)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .. import VERSION, media
 from ..core import OrcError, write_json
-from .dashboard import Dashboard
+from .dashboard import Dashboard, hung_up
 from .runfiles import HANDOVER_NAME, INFO_NAME, acquire_lock, handed_over, remove
 from .uploads import CHUNK_BYTES, ClientGone
 
@@ -135,9 +135,13 @@ class Handler(BaseHTTPRequestHandler):
             "/api/page-failed": lambda b: board.page_failed(),
             "/api/ask": lambda b: board.ask(_str(b, "project"), _str(b, "session"), b.get("questions"), _pid(b),
                                             _str(b, "folder")),
-            "/api/wait": lambda b: hub(b).wait(_str(b, "session"), _str(b, "waiter"), b.get("first") is True, pid=_pid(b)),
-            "/api/delivered": lambda b: hub(b).delivered(b.get("ids") if isinstance(b.get("ids"), list) else []),
+            "/api/wait": lambda b: hub(b).wait(_str(b, "session"), _str(b, "waiter"), b.get("first") is True, pid=_pid(b),
+                                            gone=lambda: hung_up(self.connection)),
+            "/api/delivered": lambda b: hub(b).delivered(b.get("ids") if isinstance(b.get("ids"), list) else [],
+                                                         _optional(b, "session")),
+            "/api/people": lambda b: hub(b).save_people(b.get("people")),
             "/api/resolve": lambda b: hub(b).resolve(_int(b, "id"), _str(b, "answer")),
+            "/api/done": lambda b: hub(b).finish(_int(b, "id")),
             "/api/discard": lambda b: hub(b).discard(_int(b, "id")),
             "/api/questions": lambda b: hub(b).questions(_str(b, "session")),
             "/api/notify": lambda b: hub(b).notify(_str(b, "session"), _str(b, "folder")),
@@ -286,8 +290,11 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def _parse(raw):
         try:
-            body = json.loads(raw.decode("utf-8"))
-        except ValueError:
+            body = json.loads(raw.decode("utf-8", "surrogatepass"))
+            json.dumps(body, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:  # half of a character: it could be neither saved nor sent
+            raise _bad("Nội dung có ký tự bị lỗi. Hãy xóa ký tự lạ (thường là biểu tượng cảm xúc bị cắt đôi) rồi gửi lại.")
+        except (ValueError, RecursionError):
             body = None
         if not isinstance(body, dict):
             raise _bad("Nội dung gửi lên không phải JSON hợp lệ.")

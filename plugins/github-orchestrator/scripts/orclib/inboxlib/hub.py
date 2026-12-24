@@ -4,9 +4,11 @@ import itertools
 import threading
 
 from ..core import OrcError
+from .reportform import clean_names
 from .sessions import WAIT_LEASE_SECONDS, ownership
+from .store import is_open_form, owner
 from .uploads import received
-from .validation import validate_questions
+from .validation import REPORT, validate_questions
 
 LONG_POLL_SECONDS = 25
 TICK_SECONDS = 30
@@ -19,7 +21,8 @@ WRITE_SECONDS = 10  # less than a command waits for its reply
 OPEN_FIELDS = ("id", "text", "context", "issue", "kind", "worker", "holds", "options", "multi", "allow_text",
                "created_at", "fields", "files", "submit")
 ANSWER_FIELDS = ("id", "text", "context", "issue", "kind", "worker", "options", "multi", "answer", "fields", "show")
-INTERNAL_FIELDS = ("session", "delivered_at")
+REPORT_FIELDS = ("id", "text", "context", "fields", "files", "submit")
+INTERNAL_FIELDS = ("session", "taken_by", "read_by", "delivered_at")
 
 
 def _pick(source, fields):
@@ -35,10 +38,10 @@ def _open_for_page(question):
     return result
 
 
-def describe(questions, session, sessions, started_at):
-    """What `list` shows: everything stored, with ownership instead of session ids."""
+def describe(questions, session, sessions, started_at, owner_of=owner):
+    """What `list` shows: everything stored but the open form, with ownership instead of session ids."""
     return [dict({key: value for key, value in q.items() if key not in INTERNAL_FIELDS},
-                 **ownership(q, session, sessions, started_at)) for q in questions]
+                 **ownership(q, owner_of(q), session, sessions, started_at)) for q in questions if not is_open_form(q)]
 
 
 class Hub:
@@ -59,6 +62,7 @@ class Hub:
         self.abandoned = False  # a Claude process ended without saying goodbye
         self.last_contact = clock()
         self.waiters = {}       # session -> (id of its newest `wait`, when that started)
+        self.taken = {}         # bug report -> the session that got it, as long as the store does not know it yet
         self.windows = {}       # session -> a small number, to tell several of them apart on the page
         self.attention = []
         self.next_attention = 1
@@ -142,15 +146,35 @@ class Hub:
                 self._tell()  # the new session together with its question
             return {"ids": ids, "open": len(self.store.open())}
 
-    def wait(self, session, waiter, first, seconds=LONG_POLL_SECONDS, pid=None):
-        """One long poll. Two sessions of one repository never take each other's answers.
+    def wants_people(self):
+        with contextlib.suppress(OrcError), self.files():  # could not be noted down: next time
+            return self.store.wants_people()
+        return False
 
-        Only the first poll is a sign of life: a `wait` can outlive the Claude that started it.
+    def save_people(self, raw):
+        """Who can be assigned, from GitHub. Nobody at all is no answer."""
+        self._contact()
+        names = clean_names(raw)
+        if names:
+            with self.files():
+                self.store.save_people(names)
+                self._tell()
+
+    def wait(self, session, waiter, first, seconds=LONG_POLL_SECONDS, pid=None, gone=lambda: False):
+        """One long poll. Two sessions of one repository never take each other's answers, and each report goes to one only.
+
+        Only the first poll is a sign of life: a `wait` can outlive the Claude that started it. `gone`: tells whether the
+        `wait` itself was ended, so that nothing is handed to nobody.
         """
         if first:
             with self.files():
                 self._arrive(session, pid)
                 self._save_sessions()
+        result = self._poll(session, waiter, first, seconds, gone)
+        self._save_taken([answer["id"] for answer in result["answers"] if answer["kind"] == REPORT], session)
+        return result
+
+    def _poll(self, session, waiter, first, seconds, gone):
         with self.changed:
             if session and not self.sessions.alive(session):
                 return self._nothing("replaced")  # its session is over
@@ -163,11 +187,18 @@ class Hub:
                 newest, started = self.waiters.get(session, (None, 0))
                 if newest != waiter:
                     return self._nothing("replaced")
-                answers = [q for q in self.store.undelivered() if self._concerns(q, session)]
+                answers = [q for q in self.store.undelivered() if self._concerns(q, session) and q.get("read_by") != session]
+                if answers and gone():
+                    return self._nothing("replaced")
+                if answers and self._reap():
+                    self.publish()
+                    continue  # this may be a `wait` whose Claude has just ended: nobody would read them
                 if answers:
+                    self.taken.update({q["id"]: session for q in answers if q["kind"] == REPORT})
                     return {"status": "answered", "answers": [
                         dict(_pick(q, ANSWER_FIELDS), from_earlier_session=self._earlier(q, session)) for q in answers]}
-                if not any(self._concerns(q, session) for q in self.store.open()):
+                # A session waits on: a report can come at any time.
+                if not session and not any(self._concerns(q, session) for q in self.store.open()):
                     return self._nothing("nothing_pending")
                 now = self.clock()
                 if now - started >= WAIT_LEASE_SECONDS and not self.sessions.has_process(session):
@@ -180,16 +211,40 @@ class Hub:
     def _nothing(status):
         return {"status": status, "answers": []}
 
-    def delivered(self, ids):
+    def _save_taken(self, ids, session):
+        """Before they are handed out. When a server that takes over is about to read the store, it hands them out instead."""
+        if ids and session:
+            try:
+                with self.files():
+                    self.store.take(ids, session)
+            except OrcError as error:
+                if error.code != "store_failed":  # this server knows it all the same
+                    raise
+
+    def delivered(self, ids, session=None):
+        """`session` has read them; when it ended meanwhile, the next one gets the answers. A report stays with it from now on
+        until it is done."""
         self._contact()
+        with self.changed:
+            if session and self._reap():
+                self.publish()
+            if session and not self.sessions.alive(session):
+                return
+            given_to_others = [q["id"] for q in self.store.undelivered() if q["kind"] == REPORT and session not in (None, self._owner(q))]
         with self.files():
-            self.store.mark_delivered(ids)
+            self.store.mark_delivered([number for number in ids if number not in given_to_others], session)
             self._tell(history=True)
 
     def resolve(self, question_id, text):
         self._contact()
         with self.files():
             self.store.resolve(question_id, text)
+            self._tell(history=True)
+
+    def finish(self, question_id):
+        self._contact()
+        with self.files():
+            self.store.finish(question_id)
             self._tell(history=True)
 
     def discard(self, question_id):
@@ -203,7 +258,7 @@ class Hub:
             self._contact()
             if self._reap():
                 self.publish()
-            return {"questions": describe(self.store.questions, session, self.sessions, self.started_at)}
+            return {"questions": describe(self.store.questions, session, self.sessions, self.started_at, self._owner)}
 
     def notify(self, session, folder):
         with self.changed:
@@ -277,7 +332,8 @@ class Hub:
                 self.publish()
 
     def summary(self):
-        return {"ended": self.over, "sessions": len(self.sessions.table), "waiting": len(self.store.open()) + len(self.attention)}
+        return {"ended": self.over, "sessions": len(self.sessions.table), "waiting": len(self.store.open()) + len(self.attention),
+                "report": _pick(self.store.form(), REPORT_FIELDS)}
 
     def shown(self):
         """(questions, reminders) as the page sees them."""
@@ -363,11 +419,17 @@ class Hub:
         return {"window": self.windows[session]} if len(self.windows) > 1 and session in self.windows else {}
 
     def _concerns(self, question, session):
-        """A question left behind by a session that is over belongs to whoever is there now."""
-        return question["session"] == session or not self.sessions.alive(question["session"])
+        """A question left behind by a session that is over belongs to whoever is there now. Commands without a session id
+        cannot keep a report, so any session comes before them."""
+        if question["kind"] == REPORT and not session:
+            return not self.sessions.table
+        return self._owner(question) == session or not self.sessions.alive(self._owner(question))
+
+    def _owner(self, question):
+        return self.taken.get(question["id"]) or owner(question)
 
     def _earlier(self, question, session):
-        return ownership(question, session, self.sessions, self.started_at)["from_earlier_session"]
+        return ownership(question, self._owner(question), session, self.sessions, self.started_at)["from_earlier_session"]
 
     def _drop_attention(self, matches):
         kept = [item for item in self.attention if not matches(item)]

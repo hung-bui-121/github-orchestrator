@@ -24,7 +24,7 @@ QUESTION, REPORT = "question", "report"
 TEXT, LINES, SELECT = "text", "lines", "select"
 MAX_VALUE = {TEXT: 1000, LINES: MAX_ANSWER, SELECT: MAX_LABEL}
 
-# `asked_by` is what plugins before 0.4 wrote; it is ignored.
+# Ignored: `asked_by` from plugins before 0.4 and `kind` from 0.4, where a session could ask for a bug report itself.
 QUESTION_KEYS = {"text", "context", "issue", "kind", "worker", "holds", "asked_by", "options", "multi", "allow_text",
                  "fields", "files", "show", "submit"}
 HOLDS_KEYS = {"issue", "title"}
@@ -203,9 +203,6 @@ def validate_questions(raw, folder=""):
         if not isinstance(item, dict):
             _invalid(index, "phải là một object")
         _keys(item, QUESTION_KEYS, index)
-        kind = item.get("kind", QUESTION)
-        if kind not in (QUESTION, REPORT):
-            _invalid(index, "`kind` phải là question hoặc report")
         multi = _flag(item, "multi", False, index)
         options = _options(item.get("options"), multi, index)
         extras = _extras(item, folder, index)
@@ -215,7 +212,7 @@ def validate_questions(raw, folder=""):
             _invalid(index, "không có lựa chọn nào mà cũng không cho nhập chữ")
         question = {"text": _string(item.get("text"), "text", MAX_TEXT, index, required=True),
                     "context": _string(item.get("context"), "context", MAX_CONTEXT, index),
-                    "issue": _issue(item, "issue", index), "kind": kind, "worker": _issue(item, "worker", index),
+                    "issue": _issue(item, "issue", index), "kind": QUESTION, "worker": _issue(item, "worker", index),
                     "options": options, "multi": multi, "allow_text": allow_text}
         questions.append(dict(question, **extras))
     return questions

@@ -1,10 +1,13 @@
 """The rules of one project and of the server's life (with a fake clock), and the HTTP surface, in one process."""
+import http.client
+import json
 import os
 import re
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from inbox_case import QUESTION, BoardCase, HttpCase, wait_until
 from orclib import media
@@ -33,8 +36,8 @@ class HubCase(BoardCase):
 
 
 class WaitTest(HubCase):
-    def test_nothing_pending_then_waiting_then_answered(self):
-        self.assertEqual(self.poll("a")["status"], "nothing_pending")
+    def test_waiting_then_answered(self):
+        self.assertEqual(self.poll("a")["status"], "waiting")  # a bug report can come at any time
         question, = self.hub.ask("a", [QUESTION])["ids"]
         self.assertEqual(self.poll("a")["status"], "waiting")
         self.hub.answer(question, [1], "")
@@ -45,13 +48,18 @@ class WaitTest(HubCase):
             self.assertEqual((answer["id"], answer["text"], answer["issue"], answer["answer"]),
                              (question, "Chọn gì?", 12, {"choices": ["B"], "text": ""}))
         self.hub.delivered([question])
-        self.assertEqual(self.poll("a")["status"], "nothing_pending")
+        self.assertEqual(self.poll("a")["status"], "waiting")
+
+    def test_without_a_session_it_ends_when_nothing_is_open(self):
+        self.assertEqual(self.poll("")["status"], "nothing_pending")
+        self.hub.ask("", [QUESTION])
+        self.assertEqual(self.poll("")["status"], "waiting")
 
     def test_sessions_do_not_take_each_others_answers(self):
         self.hub.register("b")
         question, = self.hub.ask("a", [QUESTION])["ids"]
         self.hub.answer(question, [0], "")
-        self.assertEqual(self.poll("b")["status"], "nothing_pending")
+        self.assertEqual(self.poll("b")["status"], "waiting")
         self.end("a")  # nobody else will come for it
         self.assertEqual(self.poll("b")["status"], "answered")
 
@@ -168,10 +176,10 @@ class AccessTest(HttpCase):
     def test_commands_cannot_be_reached_from_a_web_page(self):
         """Not even from our own page, which has the token."""
         for path, body in (("/api/register", self.details("other")), ("/api/ask", {"questions": [QUESTION]}),
-                           ("/api/close", {}), ("/api/stop", {}), ("/api/questions", {})):
+                           ("/api/close", {}), ("/api/stop", {}), ("/api/questions", {}), ("/api/people", {}), ("/api/done", {"id": 1})):
             with self.subTest(path=path):
                 self.assertEqual(self.request("POST", path, body, Origin=self.origin)[1]["error"], "forbidden")
-        self.assertEqual((len(self.board.hubs), self.board.stopping, self.hub.store.questions), (1, False, []))
+        self.assertEqual((len(self.board.hubs), self.board.stopping, self.hub.store.open()), (1, False, []))
         self.assertEqual(self.request("POST", "/api/register", self.details("other"))[0], 200)
 
     def test_the_page_itself_is_public_but_guarded(self):
@@ -234,6 +242,30 @@ class PageTest(HttpCase):
         got, data = self.request("POST", "/api/answer", {"id": question, "choices": [0], "text": ""})
         self.assertEqual((got, data["error"]), (409, "already_answered"))
         self.assertIn("khung chat", data["message"])
+
+    def test_half_a_character_is_refused(self):
+        """A browser that cuts an emoji in two sends it as \\ud83d."""
+        question = self.ask()
+        for path, body in (("answer", {"id": question, "choices": [], "text": "x\ud83d"}),
+                           ("ask", {"questions": [dict(QUESTION, text="\ud83d")]}), ("history", {"project": None, "text": "\ud83d"})):
+            for raw in (json.dumps(dict(body)), json.dumps(body, ensure_ascii=False)):
+                status, data = self.request("POST", "/api/" + path, raw.encode("utf-8", "surrogatepass"))
+                self.assertEqual((status, data["error"]), (400, "bad_request"))
+                self.assertIn("ký tự", data["message"])
+        self.assertEqual(len(self.hub.store.open()), 1)
+
+    def test_a_wait_that_hung_up_takes_nothing(self):
+        """Its process was killed; the request lives on in the server."""
+        question, results, wait = self.ask(), [], self.hub.wait
+        with mock.patch.object(self.hub, "wait", lambda *args, **more: results.append(wait(*args, **more)) or results[-1]):
+            body = json.dumps({"project": self.shop, "session": "a", "waiter": "w", "first": True}).encode("utf-8")
+            connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
+            connection.request("POST", "/api/wait", body, {"X-Orc-Token": self.server.token})
+            wait_until(lambda: "a" in self.hub.waiters)
+            connection.close()
+            self.hub.answer(question, [0], "")
+            wait_until(lambda: results)
+        self.assertEqual(results, [{"status": "replaced", "answers": []}])
 
     def test_an_answer_ends_a_blocked_wait(self):
         question = self.ask()

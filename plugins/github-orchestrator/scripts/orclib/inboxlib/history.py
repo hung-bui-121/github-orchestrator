@@ -5,11 +5,12 @@ import re
 import unicodedata
 
 from ..core import OrcError
+from .store import was_read
 
 PAGE_SIZE = 30
 MAX_SEARCH = 200
 # `delivered`: Claude has read the answer. The parts a question may do without (fields) are left out when it does.
-FIELDS = ("id", "text", "context", "kind", "worker", "issue", "fields", "status", "closed_at", "delivered")
+FIELDS = ("id", "text", "context", "kind", "worker", "issue", "fields", "status", "closed_at")
 
 
 def fold(text):
@@ -87,6 +88,6 @@ def page(found):
 def _item(store, question):
     """Everything the page shows of one question. Files go by id; the page never learns a path."""
     answer = question["answer"] and {key: value for key, value in question["answer"].items() if key != "files"}
-    return dict({key: question[key] for key in FIELDS if key in question}, answer=answer, files=store.attached(question),
+    return dict({key: question[key] for key in FIELDS if key in question}, delivered=was_read(question), answer=answer, files=store.attached(question),
                 options=[{"label": option["label"], "recommended": bool(option.get("recommended"))}
                          for option in question["options"]])

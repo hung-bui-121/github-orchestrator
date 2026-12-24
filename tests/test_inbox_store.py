@@ -127,7 +127,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(again.get(second)["text"], "Tiếng Việt có dấu?")
         again.mark_delivered([first])
         self.assertEqual(Store(self.folder).undelivered(), [])
-        self.assertEqual(Store(self.folder).ask(validate_questions([CHOICE])), [3])
+        self.assertEqual(Store(self.folder).ask(validate_questions([CHOICE])), [second + 1])
 
     def test_failed_write_is_not_acknowledged(self):
         question = self.ask()
@@ -143,7 +143,7 @@ class StoreTest(unittest.TestCase):
                 with open(path, "w", encoding="utf-8") as handle:
                     handle.write(content)
                 store = Store(self.folder)
-                self.assertEqual(store.questions, [])
+                self.assertEqual([q["text"] for q in store.questions], ["Báo lỗi"])
                 with open(store.recovered_from, encoding="utf-8") as handle:
                     self.assertEqual(handle.read(), content)
 
@@ -154,7 +154,7 @@ class StoreTest(unittest.TestCase):
             for question in ids:
                 self.store.resolve(question, "ok")
             self.store.mark_delivered([])
-        self.assertEqual([q["id"] for q in self.store.questions], ids[-2:] + [still_open])
+        self.assertEqual([q["id"] for q in self.store.questions], [self.store.form()["id"]] + ids[-2:] + [still_open])
 
 
 if __name__ == "__main__":

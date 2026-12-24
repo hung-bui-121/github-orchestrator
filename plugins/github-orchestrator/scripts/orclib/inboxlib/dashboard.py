@@ -36,8 +36,8 @@ def _in_background(work, *args):
     threading.Thread(target=work, args=args, daemon=True).start()
 
 
-def _hung_up(connection):
-    """True when the browser closed this stream; nothing else is ever sent on it."""
+def hung_up(connection):
+    """True when the other side closed this connection; nothing else is ever sent on it."""
     try:
         readable, _, _ = select.select([connection], [], [], 0)
         return bool(readable) and connection.recv(1, socket.MSG_PEEK) == b""
@@ -95,9 +95,10 @@ class Dashboard:
             hub = self._still_open(project)
             with contextlib.nullcontext(hub) if hub else self._loaded(project, details["directory"]) as hub:
                 result = hub.register(session, pid, appear)
+        wanted = open_page and bool(details["repository"]) and hub.wants_people()
         with self.changed:
-            if open_page:  # `inbox start`: the only command that passes these two on, the second one once
-                result.update(page_ticket=self._claim_page(), recovered_from=hub.store.recovered_from)
+            if open_page:  # `inbox start`: the only command that passes these on, the damaged store once
+                result.update(page_ticket=self._claim_page(), recovered_from=hub.store.recovered_from, people_wanted=wanted)
                 hub.store.recovered_from = None
             return dict(result, project=project)
 
@@ -362,7 +363,7 @@ class Dashboard:
         The address of a page is visible to other programs while the browser starts, so it carries a code that works
         once instead of the token.
         """
-        if any(not page.paused and not _hung_up(page.connection) for page in self.pages):
+        if any(not page.paused and not hung_up(page.connection) for page in self.pages):
             return None
         now = self.clock()
         if self.page_opened_at is not None and now - self.page_opened_at < PAGE_OPENING_SECONDS:
@@ -377,7 +378,7 @@ class Dashboard:
         """Send the whole state now and after every change, until the page goes away or the server stops."""
         page = Page(connection)
         with self.changed:
-            self.pages = [p for p in self.pages if not _hung_up(p.connection)]
+            self.pages = [p for p in self.pages if not hung_up(p.connection)]
             active = [p for p in self.pages if not p.paused]
             for oldest in active[:max(0, len(active) - MAX_PAGES + 1)]:
                 oldest.paused = True

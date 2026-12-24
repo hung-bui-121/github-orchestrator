@@ -2,7 +2,7 @@
 
     python tests/browser/run.py [test_name ...]
 
-Needs Chrome or Edge (or BROWSER_PATH); it opens no window and takes about a minute. Every test has throwaway git repositories and
+Needs Chrome or Edge (or BROWSER_PATH); it opens no window and takes about half a minute: without names the tests run in several browsers at once. Every test has throwaway git repositories and
 a user folder of its own (ORC_HOME); the real page and the real browser profile are never touched, and everything is stopped at the end.
 """
 import base64
@@ -14,25 +14,25 @@ import unittest
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
 from chrome import Browser, find_browser  # noqa: E402
-from inbox_case import CommandCase, wait_until  # noqa: E402
+from inbox_case import FIRST, SECOND, THIRD, CommandCase, wait_until  # noqa: E402
 from orclib.inboxlib import client  # noqa: E402
 
 A_AND_B = [{"label": "Lưu tạm trên máy", "description": "Làm thêm nửa ngày", "recommended": True}, {"label": "Đánh lại từ đầu"}]
 WORKER = {"text": "Rớt mạng thì giữ kết quả thế nào?", "issue": 12, "worker": 12, "options": A_AND_B,
           "holds": [{"issue": 12, "title": "Lưu tiến trình"}, {"issue": 14, "title": "Màn hình thua"}]}
-FORM = {"kind": "report", "text": "Báo lỗi", "submit": "Gửi cho Claude soạn", "files": {"max": 3}, "fields": [
-    {"name": "what", "label": "Chuyện gì xảy ra?", "type": "lines", "required": True},
-    {"name": "environment", "label": "Thiết bị", "type": "text", "value": "Pixel 7", "hint": "Ví dụ: Samsung A52"},
-    {"name": "severity", "label": "Mức độ", "type": "select", "required": True, "options": [
-        {"value": "critical", "label": "Nghiêm trọng: mất dữ liệu"}, {"value": "minor", "label": "Nhỏ: câu chữ"}]},
-    {"name": "assignee", "label": "Giao cho", "type": "select", "options": [{"value": "an", "label": "An (an)"}]}]}
+PEOPLE = [{"login": "an", "name": "An"}, {"login": "binh", "name": "Bình"}]
+GROUPS = 3
 SCRIPT = "<img src=x onerror=\"document.title='hỏng'\"><b>đậm</b>"
 
-CARD = "document.querySelector('.card:not([hidden])')"
-TITLE = CARD + "?.querySelector('h2').textContent"
-STOPS = "[...document.querySelectorAll('.stop-title')].map((node) => node.lastChild.textContent)"
+VIEW = "[...cards.values()].find(isInView)?.root"  # the first open question of the list, or the bug form
+TITLE = VIEW + "?.querySelector('.ask-title')?.textContent"
+LIST = """[...document.querySelectorAll('.ask:not([hidden])')].map((row) => row.querySelector('.over-title > strong')?.textContent
+  || row.querySelector('.ask-number').textContent + ' ' + row.querySelector('.ask-title').textContent)"""
+STOPS = "[...document.querySelectorAll('.stop')].map((node) => node.innerText.replace(/\\s+/g, ' '))"
+FORM = "document.querySelector('#forms > :not([hidden])')"
 ROWS = "[...document.querySelectorAll('.past-row')].map((node) => node.innerText.replace(/\\s+/g, ' '))"
-SEND = CARD + ".querySelector('form').requestSubmit()"
+SEND = VIEW + ".querySelector('form').requestSubmit()"
+SENT = "Đã gửi câu trả lời"
 MEDIA = """(async () => {
   const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 240 });
   const context = canvas.getContext("2d");
@@ -56,7 +56,12 @@ class PageCase(CommandCase):
         cls.browser = Browser(find_browser())
         cls.addClassCleanup(cls.browser.close)
         page = cls.browser.page()
-        cls.png, cls.mp4 = map(base64.b64decode, page.run(MEDIA))
+        for _ in range(10):  # a busy computer sometimes records nothing
+            cls.png, cls.mp4 = map(base64.b64decode, page.run(MEDIA))
+            if cls.mp4:
+                break
+        else:
+            raise AssertionError("the browser recorded no video")
         cls.browser.close_pages()
 
     def setUp(self):
@@ -90,6 +95,17 @@ class PageCase(CommandCase):
         self.addCleanup(lambda: self.assertEqual(page.problems, []))
         return page
 
+    def show(self, page, position):
+        """Clicks an entry on the left: two for each project."""
+        page.run("document.querySelectorAll('.stop')[%d].click()" % position)
+
+    def write(self, page, text, where="textarea"):
+        page.run(VIEW + ".querySelector(%s).focus()" % json.dumps(where))
+        page.type(text)
+
+    def send_people(self, people, root=None):
+        client.connect(self.inbox_of(root or self.root)).call("people", {"people": people})
+
     def answers(self, **options):
         result = self.orc("wait", **options)
         self.assertEqual(result["status"], "answered")
@@ -106,80 +122,144 @@ class PageCase(CommandCase):
         client._wait_until_free(self.user)
         return self.orc("start", **options)
 
-    # --- answers ---
+    # --- what the orchestrator asks ---
 
-    def test_single_multiple_and_free_text(self):
+    def test_questions_are_answered_in_place_one_after_the_other(self):
         url = self.address()
         self.ask(WORKER, {"text": "Bật những gì?", "multi": True, "options": [{"label": "Âm thanh"}, {"label": "Rung"}, {"label": "Đèn"}]},
                  {"text": "Tên bản này?"}, {"text": "Đưa vào main nhé?", "options": [{"label": "Ừ"}, {"label": "Khoan"}], "allow_text": False})
         page = self.open_page(url)
         page.wait("$('badge').textContent === '4'")
-        self.assertEqual(page.run("[location.hash, document.title, document.activeElement.textContent]"),
-                         ["", "(4) Câu hỏi từ Claude · shop", WORKER["text"]])
-        self.assertIn("câu hỏi từ worker #12, Lưu tiến trình", page.run(CARD + ".querySelector('.band').innerText"))
+        self.assertEqual(page.run("[location.hash, document.title]"), ["", "(4) Câu hỏi từ Claude · shop"])
+        self.assertEqual(page.run(LIST), ["1 " + WORKER["text"], "2 Bật những gì?", "3 Tên bản này?", "4 Đưa vào main nhé?"])
+        heads = "[...document.querySelectorAll('.ask-head')]"
+        self.assertEqual(page.run(heads + ".map((head) => head.getAttribute('aria-expanded'))"), ["true", "false", "false", "false"])
+        self.assertIn("vừa tới", page.run(heads + "[0].innerText"))
+        self.assertEqual(page.run("document.querySelector('.ask .held').textContent"), "Giữ lại 2 việc")
+        self.assertIn("Câu hỏi từ worker #12, Lưu tiến trình", page.run(VIEW + ".innerText"))
         page.run(SEND)
-        self.assertIn("Hãy chọn câu trả lời", page.run(CARD + ".querySelector('.actions .error').textContent"))
+        self.assertIn("Hãy chọn câu trả lời", page.run(VIEW + ".querySelector('.actions .error').textContent"))
         page.key("3")  # "Ý khác", which moves to the text
         page.run(SEND)
-        self.assertIn("Ý khác", page.run(CARD + ".querySelector('.actions .error').textContent"))
+        self.assertIn("Ý khác", page.run(VIEW + ".querySelector('.actions .error').textContent"))
         page.type("Giữ 5 phút rồi thôi")
         page.run(SEND)
-        page.wait(TITLE + " === 'Đã gửi câu trả lời'")
-        self.assertEqual(self.answers(), [{"choices": [], "text": "Giữ 5 phút rồi thôi"}])
-        page.wait(CARD + ".querySelector('[role=status]').textContent === 'Điều phối đã nhận'")
-
-        page.run(CARD + ".querySelector('.next').click()")
         page.wait(TITLE + " === 'Bật những gì?'")
-        page.key("1")
+        self.assertEqual(page.run(LIST)[:2], [SENT, "2 Bật những gì?"])
+        self.assertIn("Trả lời: Giữ 5 phút rồi thôi", page.run("document.querySelector('.ask-over').innerText"))
+        self.assertEqual(self.answers(), [{"choices": [], "text": "Giữ 5 phút rồi thôi"}])
+        page.wait("document.querySelector('.ask-over [role=status]').textContent === 'Điều phối đã nhận'")
+
+        page.key("1")  # the next one has the focus, so its keys work at once
         page.key("3")
         page.run(SEND)
-        page.wait("$('badge').textContent === '2'")
-        page.run(CARD + ".querySelector('.next').click()")
-        page.type("x")  # the title has the focus, so nothing is typed anywhere
-        page.run(CARD + ".querySelector('textarea').focus()")
-        page.type("Bản 2\n" + SCRIPT)
+        page.wait(TITLE + " === 'Tên bản này?'")
+        page.type("x")  # its title has the focus, so nothing is typed anywhere
+        self.write(page, "Bản 2\n" + SCRIPT)
         page.run(SEND)
-        page.wait("$('badge').textContent === '1'")
-        page.run(CARD + ".querySelector('.next').click()")
-        self.assertIsNone(page.run(CARD + ".querySelector('textarea')"))
+        page.wait(TITLE + " === 'Đưa vào main nhé?'")
+        self.assertIsNone(page.run(VIEW + ".querySelector('textarea')"))
         page.key("2")
         page.run(SEND)
         page.wait("$('badge').hidden")
         self.assertEqual(self.answers(), [{"choices": ["Âm thanh", "Đèn"], "text": ""}, {"choices": [], "text": "Bản 2\n" + SCRIPT},
                                           {"choices": ["Khoan"], "text": ""}])
-        self.assertIn("Không còn việc nào", page.run(CARD + ".innerText"))
+        self.assertEqual(page.run(LIST), [SENT] * 4)
+        self.assertTrue(page.run("$('asks-end').checkVisibility()"))
+        self.assertIn("Không có câu hỏi nào", page.run(STOPS)[0])
         self.ask({"text": "Câu mới?"})  # nobody is answering, so it opens by itself
         page.wait(TITLE + " === 'Câu mới?'")
+        self.assertEqual(page.run(LIST)[-1], "5 Câu mới?")
         self.assertFalse(page.run("Boolean(document.querySelector('main b'))"))
 
-    def test_bug_form_with_picture_and_video(self):
+    def test_the_list_works_with_the_keyboard_and_several_stay_open(self):
+        url = self.address()
+        self.ask({"text": "Một?", "options": [{"label": "A"}, {"label": "B"}]}, {"text": "Hai?", "options": [{"label": "C"}, {"label": "D"}]})
+        page = self.open_page(url)
+        page.wait("document.activeElement.className === 'ask-head'")
+        page.run("document.querySelectorAll('.ask-head')[1].focus()")
+        page.key("1")  # still closed: nothing is chosen
+        page.key("Enter")
+        self.assertEqual(page.run("[...document.querySelectorAll('.ask-body')].map((body) => body.checkVisibility())"), [True, True])
+        page.key("2")
+        checked = "[...document.querySelectorAll('.option input:checked')].map((input) => input.closest('.option').innerText.trim())"
+        self.assertEqual(page.run(checked), ["D\n2"])
+        self.assertEqual(page.run("[...document.querySelectorAll('.option kbd')].filter((key) => key.checkVisibility({ visibilityProperty: true })).length"), 3)
+        page.run("document.querySelectorAll('.ask form')[1].requestSubmit()")
+        page.wait("document.querySelector('.ask-over')")
+        self.assertEqual(page.run("document.activeElement.innerText.includes('Một?')"), True)  # below is nothing, so back to the first
+        page.key(" ")
+        self.assertEqual(page.run(VIEW + " || ''"), "")
+        self.assertEqual(self.answers(), [{"choices": ["D"], "text": ""}])
+
+    def test_nothing_moves_while_the_user_writes(self):
+        game = self.second()
+        url = self.address()
+        self.orc("start", **game)
+        self.ask({"text": "Một?"}, {"text": "Hai?"}, {"text": "Ba?"})
+        page = self.open_page(url)
+        page.wait(TITLE + " === 'Một?'")
+        page.run("document.querySelectorAll('.ask-head')[1].click()")
+        page.run("document.querySelectorAll('.ask textarea')[1].focus()")
+        page.type("đang")
+        place = "[document.activeElement.id, Math.round(document.activeElement.getBoundingClientRect().top), document.activeElement.value]"
+        before = page.run(place)
+        self.ask({"text": "Bốn?"})
+        self.ask({"text": "Của game?"}, **game)
+        self.hook("notify", "Notification")
+        page.wait("$('badge').textContent === '6'")
+        self.assertEqual(page.run(place), before)
+        self.assertEqual(page.run(LIST)[-2:], ["4 Bốn?", "5 Mở cửa sổ Claude Code của dự án shop và bấm cho phép"])
+        page.run("document.querySelectorAll('.ask form')[0].querySelector('textarea').value = 'xong'")
+        page.run("document.querySelectorAll('.ask form')[0].requestSubmit()")  # its reply comes while he writes in the second
+        page.wait("$('badge').textContent === '5'")
+        self.assertEqual(page.run("[document.activeElement.id, document.querySelectorAll('.ask-head[aria-expanded=true]').length]"), [before[0], 1])
+        page.type(" gõ")
+        self.assertEqual(page.run("document.activeElement.value"), "đang gõ")
+
+        self.show(page, 1)  # the bug form stays too, although nothing is typed yet and something new comes in
+        self.ask({"text": "Của game nữa?"}, **game)
+        page.wait("$('badge').textContent === '6'")
+        self.assertFalse(page.run("$('report').hidden"))
+        self.assertEqual(page.run("$('arrival').innerText"), "Vừa có thêm việc mới ở game")
+        page.run("$('arrival').click()")
+        self.assertEqual(page.run("[$('desk-project').textContent, document.activeElement.innerText.includes('Của game nữa?')]"), ["game", True])
+
+    # --- bug reports ---
+
+    def test_a_report_nobody_asked_for_and_then_another(self):
         page = self.open_page()
-        self.ask(FORM)
-        page.wait(TITLE + " === 'Báo lỗi'")
-        needs = "[...document.querySelectorAll('.group-need:not([hidden])')].map((node) => node.innerText)"
+        self.assertIn("không việc nào chờ bạn", page.run("$('desk').innerText"))
+        page.run("$('empty-report').click()")
+        self.assertEqual(page.run("[document.title, $('report-title').innerText.replace(/\\s+/g, ' ')]"), ["Câu hỏi từ Claude · shop", "shop Báo lỗi"])
+        needs = "[...document.querySelectorAll('#forms > :not([hidden]) .group-need:not([hidden])')].map((node) => node.innerText)"
         self.assertEqual(page.run(needs), ["Cần điền 1 mục"] * 2)
         page.run(SEND)
         self.assertEqual(page.run("document.activeElement.tagName"), "TEXTAREA")
+        self.assertIn("Gửi lỗi cho dự án này", page.run(STOPS)[1])
         page.type("Bấm Mua thì đứng máy")
         self.assertEqual(page.run(needs), ["Cần điền 1 mục"])
-        page.run("document.querySelector('.level input[value=critical]').click()")
+        self.assertIn("Đang viết dở", page.run(STOPS)[1])
+        page.run(FORM + ".querySelector('.level input[value=critical]').click()")
         self.assertEqual(page.run(needs), [])
         page.choose_files(".drop input", self.media())
-        page.wait("document.querySelectorAll('.upload .thumb img').length === 2 && !document.querySelector('.button.primary').disabled")
+        page.wait("document.querySelectorAll('.upload .thumb img').length === 2 && !%s.querySelector('.button.primary').disabled" % FORM)
         self.assertRegex(page.run("document.querySelectorAll('.upload')[1].innerText"), r"Video · \d giây · .* KB\s+Claude xem 9 hình")
-        refused = "new File(['x'], 'ghi chú.txt')"
-        page.run("cards.get(selected).files.add([%s])" % refused)
+        page.run("[...cards.values()].find(isInView).files.add([new File(['x'], 'ghi chú.txt')])")
         page.wait("document.querySelector('.upload.refused .error')")
         page.run("document.querySelector('.upload.refused button').click()")
         page.wait("document.querySelectorAll('.upload').length === 2")
 
-        page.run("window.old = true; location.reload()")  # nothing is lost: text, choice, both files
+        page.run("window.old = true; location.reload()")  # nothing is lost: place, text, choice, both files
         page.wait("!window.old")
         page.wait("document.querySelectorAll('.upload .thumb img').length === 2")
         page.run(SEND)
-        page.wait(TITLE + " === 'Đã gửi câu trả lời'")
+        page.wait(FORM + ".innerText.includes('Đã gửi cho điều phối')")
+        self.assertIn("hỏi lại bạn ở mục Điều phối trước khi tạo bug trên GitHub", page.run(FORM + ".innerText"))
+        self.assertIn("Bấm Mua thì đứng máy (kèm 2 file)", page.run(FORM + ".innerText"))
+        self.assertTrue(page.run("$('badge').hidden"))
         answer, = self.answers()
-        self.assertEqual(answer["fields"], {"what": "Bấm Mua thì đứng máy", "environment": "Pixel 7", "severity": "critical", "assignee": ""})
+        self.assertEqual(answer["fields"], {"what": "Bấm Mua thì đứng máy", "expected": "", "steps": "", "environment": "", "severity": "critical"})
         picture, video = answer["files"]
         self.assertEqual((picture["name"], picture["kind"], picture["sheet"]), ("màn hình.png", "image", None))
         self.assertEqual((video["name"], video["kind"]), ("quay lỗi.mp4", "video"))
@@ -189,34 +269,110 @@ class PageCase(CommandCase):
                 self.assertEqual(handle.read(), content)
         with open(video["sheet"], "rb") as handle:
             self.assertEqual(handle.read(3), b"\xff\xd8\xff")
+        page.wait(FORM + ".innerText.includes('Điều phối đã nhận')")
+
+        page.run(FORM + ".querySelector('.button.primary').click()")
+        self.assertEqual(page.run("[%s.querySelector('textarea').value, document.querySelectorAll('.upload').length]" % FORM), ["", 0])
+        self.write(page, "Chữ bị tràn")
+        page.run(FORM + ".querySelector('.level input[value=minor]').click()")
+        page.run(SEND)
+        page.wait(FORM + ".innerText.includes('Chữ bị tràn')")
+        self.show(page, 0)
+        self.show(page, 1)  # what was sent is not shown for ever
+        self.assertTrue(page.run("Boolean(%s.querySelector('form'))" % FORM))
+        answer, = self.answers()
+        self.assertEqual((answer["fields"]["what"], answer["fields"]["severity"], answer["files"]), ("Chữ bị tràn", "minor", []))
 
         page.run("$('tab-done').click()")
-        page.wait(ROWS + ".length === 1")
-        self.assertIn("Báo lỗi Bấm Mua thì đứng máy", page.run(ROWS)[0])
-        page.run("document.querySelector('.past-row').click()")
+        page.wait(ROWS + ".length === 2")
+        self.assertIn("Báo lỗi Bấm Mua thì đứng máy", page.run(ROWS)[1])
+        page.run("document.querySelectorAll('.past-row')[1].click()")
         page.wait("document.querySelectorAll('.past .thumb img').length === 1")
         page.run("document.querySelector('.past .frame > .button').click()")
         page.wait("document.querySelector('.past video')?.videoWidth === 320")
         page.run("document.querySelector('.past .thumb').click()")
         self.assertTrue(page.run("$('viewer').open"))
 
-    def test_paste_and_drop_go_into_the_open_form_only(self):
+    def test_names_come_and_go_while_the_user_writes(self):
         page = self.open_page()
-        self.ask({"text": "Trước tiên?"}, FORM)
-        page.wait("cards.size === 2")
+        self.show(page, 1)
+        self.assertNotIn("Giao cho", page.run(FORM + ".innerText"))
+        self.write(page, "nửa đầu")
+        page.choose_files(".drop input", self.media()[:1])
+        page.wait("document.querySelector('.upload .thumb img')")
+        page.run("window.sameForm = %s; window.sameField = document.activeElement" % FORM)
+        self.send_people(PEOPLE)
+        page.wait(FORM + ".querySelector('select')?.options.length === 3")
+        page.type(", nửa sau")  # the cursor never left the text
+        page.run("(() => { const list = %s.querySelector('select'); list.value = 'binh'; list.dispatchEvent(new Event('input', { bubbles: true })); })()" % FORM)
+        self.send_people(PEOPLE[:1] + [{"login": "chi", "name": None}])  # Bình is gone, but was chosen already
+        page.wait("[...%s.querySelector('select').options].some((option) => option.value === 'chi')" % FORM)
+        self.assertEqual(page.run("[window.sameForm === %s, window.sameField === document.activeElement, sameField.value, "
+                                  "%s.querySelector('select').value, document.querySelectorAll('.upload .thumb img').length]" % (FORM, FORM)),
+                         [True, True, "nửa đầu, nửa sau", "binh", 1])
+        page.run(FORM + ".querySelector('.level input[value=major]').click()")
+        page.run(SEND)
+        page.wait(FORM + ".innerText.includes('Đã gửi cho điều phối')")
+        answer, = self.answers()
+        self.assertEqual((answer["fields"]["what"], answer["fields"]["assignee"], len(answer["files"])), ("nửa đầu, nửa sau", "binh", 1))
+
+    def test_a_reload_keeps_the_form_and_two_questions(self):
+        page = self.open_page()
+        self.ask({"text": "Một?"}, {"text": "Hai?"}, {"text": "Ba?"})
+        page.wait("$('badge').textContent === '3'")
+        page.run("document.querySelectorAll('.ask-head')[2].click()")
+        for position, text in ((0, "một dở"), (2, "ba dở")):
+            page.run("document.querySelectorAll('.ask textarea')[%d].focus()" % position)
+            page.type(text)
+        self.show(page, 1)
+        self.write(page, "lỗi dở")
+        page.run("window.old = true; location.reload()")
+        page.wait("!window.old && document.documentElement.dataset.view === 'page'")
+        self.assertEqual(page.run("[$('report').hidden, %s.querySelector('textarea').value]" % FORM), [False, "lỗi dở"])
+        self.assertIn("Đang viết dở", page.run(STOPS)[1])
+        self.show(page, 0)
+        self.assertEqual(page.run("[...document.querySelectorAll('.ask')].map((row) => [row.querySelector('textarea').value, "
+                                  "row.querySelector('.ask-body').hidden])"), [["một dở", False], ["", True], ["ba dở", False]])
+
+    def test_a_report_sent_in_another_tab(self):
+        page = self.open_page()
+        self.show(page, 1)
+        report = page.run("snapshot.projects[0].report.id")
+        elsewhere = {"choices": [], "text": "", "fields": {"what": "từ thẻ khác", "severity": "minor"}, "files": []}
+        client.connect(self.state).call("answer", dict(elsewhere, id=report))
+        page.wait("snapshot.projects[0].report.id !== %d && formOf(snapshot.projects[0].id).item.id !== %d" % (report, report))
+        self.assertTrue(page.run("Boolean(%s.querySelector('form'))" % FORM))  # nothing was typed: simply the next form
+        self.write(page, "của tôi")
+        report = page.run("snapshot.projects[0].report.id")
+        client.connect(self.state).call("answer", dict(elsewhere, id=report))
+        page.wait(FORM + ".innerText.includes('đã được gửi ở nơi khác')")
+        self.assertEqual(page.run(FORM + ".querySelector('.draft').textContent"), "Chuyện gì xảy ra? của tôi")
+        page.run(FORM + ".querySelector('.unsent button').click()")
+        self.assertEqual(page.run(FORM + ".querySelector('textarea').value"), "")
+
+    def test_paste_and_drop_go_where_the_user_is(self):
+        page = self.open_page()
+        self.ask({"text": "Trước tiên?"}, {"text": "Chụp lại nhé?", "files": {"max": 3}})
+        page.wait("$('badge').textContent === '2'")
         bring = """((kind) => { const data = new DataTransfer(); data.items.add(new File([Uint8Array.from(atob(%s), (c) => c.charCodeAt(0))],
             "image.png", { type: "image/png" })); const options = { bubbles: true, cancelable: true };
             document.activeElement.dispatchEvent(kind === "paste" ? new ClipboardEvent(kind, { ...options, clipboardData: data })
               : new DragEvent(kind, { ...options, dataTransfer: data })); })""" % json.dumps(base64.b64encode(self.png).decode())
         page.run(bring + "('paste')")
         page.run(bring + "('drop')")
-        self.assertIn("không nhận ảnh", page.run(CARD + ".querySelector('.actions .error').textContent"))
+        self.assertIn("không nhận ảnh", page.run(VIEW + ".querySelector('.actions .error').textContent"))
         self.assertEqual(page.run("document.querySelectorAll('.upload').length"), 0)
-        page.run("document.querySelectorAll('.stop')[1].click()")
+        page.run("document.querySelectorAll('.ask-head')[1].click(); document.activeElement.blur()")
+        page.run(bring + "('paste')")  # two are open, only one of them takes files
+        page.wait("document.querySelectorAll('.ask .upload .thumb img').length === 1")
+        self.show(page, 1)
         page.run(bring + "('paste')")
         page.run(bring + "('drop')")
-        page.wait("document.querySelectorAll('.upload .thumb img').length === 2")
+        page.wait("document.querySelectorAll('#forms .upload .thumb img').length === 2")
+        self.assertEqual(page.run("document.querySelectorAll('.ask .upload').length"), 1)
         self.assertRegex(page.run("document.querySelector('.upload-name').textContent"), r"^Ảnh dán lúc \d\d-\d\d-\d\d\.png$")
+
+    # --- files ---
 
     def test_a_slow_upload_can_be_cancelled_and_survives_a_new_server(self):
         path = self.media()[1]
@@ -225,21 +381,21 @@ class PageCase(CommandCase):
         page = self.open_page()
         self.ask({"text": "Quay lại lỗi nhé?", "files": {"max": 1, "required": True}})
         page.wait("$('badge').textContent === '1'")
-        self.assertEqual(page.run(CARD + ".querySelector('.group-need').innerText"), "Cần điền 1 mục")
+        self.assertEqual(page.run(VIEW + ".querySelector('.group-need').innerText"), "Cần điền 1 mục")
         page.call("Network.emulateNetworkConditions", offline=False, latency=0, downloadThroughput=-1, uploadThroughput=400000)
-        page.choose_files(".drop input", [path])
+        page.choose_files(".ask .drop input", [path])
         page.wait("/Đang tải lên… [1-9]/.test(document.querySelector('.upload').innerText)")
-        self.assertTrue(page.run(CARD + ".querySelector('.button.primary').disabled"))
+        self.assertTrue(page.run(VIEW + ".querySelector('.button.primary').disabled"))
         page.run("document.querySelector('.upload .button').click()")
         self.assertEqual(page.run("[document.querySelectorAll('.upload').length, document.activeElement.textContent]"), [0, "Chọn ảnh hoặc video"])
 
-        page.choose_files(".drop input", [path])
+        page.choose_files(".ask .drop input", [path])
         page.wait("/Đang tải lên… [1-9]/.test(document.querySelector('.upload').innerText)")
         self.hand_over()
         page.call("Network.emulateNetworkConditions", offline=False, latency=0, downloadThroughput=-1, uploadThroughput=-1)
         page.wait("document.querySelector('.upload .thumb img')")
         page.run(SEND)
-        page.wait(TITLE + " === 'Đã gửi câu trả lời'")
+        page.wait("document.querySelector('.ask-over')")
         answer, = self.answers()
         self.assertEqual([(item["name"], item["size"]) for item in answer["files"]], [("quay lỗi.mp4", os.path.getsize(path))])
 
@@ -249,40 +405,82 @@ class PageCase(CommandCase):
         self.ask({"text": "Trước tiên?"}, {"text": "Đưa bản nháp này lên?", "submit": "Đưa lên GitHub", "options": [{"label": "Ừ"}],
                                           "show": [{"path": picture, "alt": "Màn hình lỗi"}, {"path": video}]})
         page = self.open_page(url)
-        page.wait("cards.size === 2")
+        page.wait("$('badge').textContent === '2'")
         self.assertEqual([url for url in page.requests if "/api/file" in url], [])
-        page.run("document.querySelectorAll('.stop')[1].click()")
+        page.run("document.querySelectorAll('.ask-head')[1].click()")
         page.wait("document.querySelectorAll('.gallery .thumb img').length === 1")
         self.assertEqual(sum("/api/file" in url for url in page.requests), 1)
-        self.assertEqual(page.run(CARD + ".querySelector('.button.primary span').textContent"), "Đưa lên GitHub")
+        self.assertEqual(page.run("document.querySelectorAll('.ask .button.primary span')[2].textContent"), "Đưa lên GitHub")
         page.run("document.querySelector('.gallery .frame > .button').click()")
         page.wait("document.querySelector('.gallery video')?.videoWidth === 320")
+
+    # --- replies that get lost ---
 
     def test_a_lost_reply_is_sent_again(self):
         for stream_tells in (False, True):
             with self.subTest(stream_tells=stream_tells):
-                self.lose_a_reply(stream_tells)
+                page = self.lossy_page(stream_tells)
+                self.ask(WORKER)
+                page.wait(TITLE + " === %s" % json.dumps(WORKER["text"]))
+                page.key("1")
+                self.send_and_lose(page, stream_tells)
+                page.wait(LIST + "[0] === %s" % json.dumps(SENT))
+                self.assertEqual(self.answers(), [{"choices": ["Lưu tạm trên máy"], "text": ""}])
+                self.browser.close_pages()
 
-    def lose_a_reply(self, stream_tells):
+    def test_a_lost_reply_to_a_report(self):
+        for stream_tells in (False, True):
+            with self.subTest(stream_tells=stream_tells):
+                page = self.lossy_page(stream_tells)
+                self.show(page, 1)
+                self.write(page, "Đứng máy")
+                page.run(FORM + ".querySelector('.level input[value=major]').click()")
+                self.send_and_lose(page, stream_tells)
+                page.wait(FORM + ".innerText.includes('Đã gửi cho điều phối')")
+                self.assertEqual([answer["fields"]["what"] for answer in self.answers()], ["Đứng máy"])
+                self.browser.close_pages()
+
+    def lossy_page(self, stream_tells):
         page = self.browser.page(self.address_again())
-        self.ask(WORKER)
-        page.wait(TITLE + " === %s" % json.dumps(WORKER["text"]))
+        page.wait("snapshot")
         page.run("""(() => { const real = fetch; let lost = 0; window.fetch = async (path, options) => {
             const reply = await real(path, options);
             if (path === "/api/answer" && !lost++) throw new TypeError("lost");
             return reply; }; })()""")
-        page.key("1")
+        return page
+
+    def send_and_lose(self, page, stream_tells):
         if not stream_tells:
             page.run("receive = () => {}")
         page.run(SEND)
         if not stream_tells:
-            page.wait("/Chưa gửi được/.test(%s.innerText)" % CARD)
+            page.wait("/Chưa gửi được/.test(%s.innerText)" % VIEW)
             page.run(SEND)
-        page.wait(TITLE + " === 'Đã gửi câu trả lời'")
-        self.assertEqual(self.answers(), [{"choices": ["Lưu tạm trên máy"], "text": ""}])
-        self.browser.close_pages()
 
     # --- several projects ---
+
+    def test_every_project_has_two_entries(self):
+        page = self.open_page()
+        self.assertEqual(page.run(STOPS), ["Điều phối Không có câu hỏi nào", "Báo lỗi Gửi lỗi cho dự án này"])
+        game = self.second()
+        self.orc("start", **game)
+        page.wait("document.querySelectorAll('.stop').length === 4")
+        self.assertEqual(page.run("$('desk-project').textContent"), "shop")
+        self.ask({"text": "Của game?"}, {"text": "Nữa?"}, **game)
+        page.wait(TITLE + " === 'Của game?'")  # nobody is working on anything, so it opens
+        self.assertEqual(page.run(STOPS), ["Điều phối Không có câu hỏi nào", "Báo lỗi Gửi lỗi cho dự án này",
+                                           "Điều phối 2 Đang chờ bạn vừa tới", "Báo lỗi Gửi lỗi cho dự án này"])
+        self.assertEqual(page.run("[...document.querySelectorAll('.project-head')].map((node) => node.innerText.replace(/\\s+/g, ' '))"),
+                         ["shop đang chạy", "game đang chạy"])
+        self.assertEqual(page.run("document.querySelectorAll('[data-kind=report] .badge, [data-kind=report] .stop .need').length"), 0)
+        self.show(page, 0)
+        page.run("window.old = true; sessionStorage.removeItem('place'); location.reload()")
+        page.wait("!window.old && document.documentElement.dataset.view === 'page'")
+        self.assertEqual(page.run("$('desk-project').textContent"), "game")  # where something waits, and first in the list now
+        self.show(page, 1)
+        page.run("window.old = true; location.reload()")
+        page.wait("!window.old && document.documentElement.dataset.view === 'page'")
+        self.assertEqual(page.run("[$('report').hidden, $('report-project').textContent]"), [False, "game"])
 
     def test_two_projects_with_the_same_numbers(self):
         game = self.second()
@@ -290,25 +488,19 @@ class PageCase(CommandCase):
         self.orc("start", **game)
         self.ask({"text": "Của shop?"})
         page.wait(TITLE + " === 'Của shop?'")
-        page.run(CARD + ".querySelector('textarea').focus()")
-        page.type("cho shop")
-        self.assertEqual(self.ask({"text": "Của game?"}, **game)["ids"], [1])
+        self.write(page, "cho shop")
+        self.assertEqual(self.ask({"text": "Của game?"}, **game)["ids"], [FIRST])
         page.wait("$('badge').textContent === '2'")
         self.assertEqual(page.run(TITLE), "Của shop?")  # the new one does not get in the way
-        self.assertEqual(page.run("$('arrival').innerText"), "Vừa có thêm việc mới ở game")
-        self.assertEqual(page.run("[...document.querySelectorAll('.project-head')].map((node) => node.innerText.replace(/\\s+/g, ' '))"),
-                         ["shop 1 việc chờ bạn", "game 1 việc chờ bạn"])
-        self.assertEqual(page.run(CARD + ".querySelector('.button.primary').innerText.replace(/\\s+/g, ' ')"), "Gửi câu trả lời cho shop")
-        page.run("(() => { const list = $('queue-project'); list.value = [...list.options].find((item) => item.text.startsWith('game')).value; "
-                 "list.dispatchEvent(new Event('change')); })()")
+        self.assertEqual(page.run(VIEW + ".querySelector('.button.primary').innerText.replace(/\\s+/g, ' ')"), "Gửi câu trả lời cho shop")
+        self.show(page, 2)
         self.assertEqual(page.run(TITLE), "Của game?")
-        page.run(CARD + ".querySelector('textarea').focus()")
-        page.type("cho game")
+        self.write(page, "cho game")
         page.run(SEND)
-        page.wait(TITLE + " === 'Đã gửi câu trả lời'")
+        page.wait("!$('elsewhere').hidden")
         self.assertEqual(self.answers(**game), [{"choices": [], "text": "cho game"}])
-        self.assertIn("Chuyển sang dự án shop", page.run(CARD + ".innerText"))
-        page.run(CARD + ".querySelector('.next').click()")
+        self.assertIn("Dự án shop còn 1 việc chờ bạn", page.run("$('elsewhere').innerText"))
+        page.run("$('elsewhere-go').click()")
         page.run(SEND)
         page.wait("$('badge').hidden")
         self.assertEqual(self.answers(), [{"choices": [], "text": "cho shop"}])
@@ -324,13 +516,14 @@ class PageCase(CommandCase):
         page.wait(TITLE + " === '%s'" % title)
         self.assertEqual(page.run("[told, document.title]"),
                          [[["Claude đang chờ bạn cho phép ở shop", title]], "(1) Câu hỏi từ Claude · shop"])
-        page.run(CARD + ".querySelector('.button.primary').click()")
-        page.wait(TITLE + " === 'Đã cất lời nhắc'")
+        page.run(VIEW + ".querySelector('.button.primary').click()")
+        page.wait(LIST + "[0] === 'Đã cất lời nhắc'")
         self.assertTrue(page.run("$('badge').hidden"))
         self.hook("notify", "Notification")
         page.wait(TITLE + " === '%s'" % title)
         self.hook("notify", "UserPromptSubmit")  # the user is back in Claude Code
-        page.wait("!$('empty').hidden")
+        page.wait("$('badge').hidden && !%s" % VIEW)
+        self.assertEqual(page.run(LIST), ["Đã cất lời nhắc"])
 
     def test_a_session_that_ends(self):
         game = self.second()
@@ -341,25 +534,76 @@ class PageCase(CommandCase):
         page.wait("$('badge').textContent === '2'")
         self.hook("session-end", "SessionEnd", **game)
         page.wait("$('badge').textContent === '1'")
-        self.assertEqual(page.run("document.querySelector('.project.is-ended').innerText.replace(/\\s+/g, ' ').startsWith('game đã đóng phiên')"), True)
-        self.assertFalse(page.run("Boolean(document.querySelector('.is-ended .need'))"))
-        page.run("document.querySelector('.is-ended .stop').click()")
-        self.assertFalse(page.run(CARD + ".querySelector('.closed-note').hidden"))
-        page.run(CARD + ".querySelector('textarea').value = 'để sau'")
+        self.assertEqual(page.run("document.querySelector('.project.is-ended').innerText.replace(/\\s+/g, ' ')"),
+                         "game đã đóng phiên Điều phối Còn 1 câu chưa trả lời Báo lỗi Gửi lỗi cho dự án này")
+        self.assertFalse(page.run("Boolean(document.querySelector('.is-ended .badge'))"))
+        page.run("document.querySelectorAll('.is-ended .stop')[1].click()")
+        self.assertIn("Bạn vẫn gửi được phiếu", page.run("$('report-closed').innerText"))
+        self.write(page, "Lỗi cuối ngày")
+        page.run(FORM + ".querySelector('.level input[value=major]').click()")
         page.run(SEND)
-        page.wait(TITLE + " === 'Đã gửi câu trả lời'")
+        page.wait(FORM + ".innerText.includes('Claude nhận khi dự án này được mở lại')")
+        page.run("document.querySelector('.is-ended .stop').click()")
+        self.assertFalse(page.run("$('desk-closed').hidden"))
+        self.write(page, "để sau")
+        page.run("""(() => { const real = fetch; window.fetch = async (path, options) => {
+            const reply = await real(path, options);  // the project leaves with its last answer, here before the page gets the reply
+            while (path === "/api/answer" && snapshot.projects.length > 1) await pause(20);
+            return reply; }; })()""")
+        page.run(SEND)
+        page.wait(LIST + "[0] === %s" % json.dumps(SENT))
+        self.assertIn("Đã lưu, chờ dự án được mở lại", page.run("$('asks').innerText"))
         game["env"] = {"CLAUDE_CODE_SESSION_ID": "s3"}
-        self.orc("start", **game)  # the next session finds it
-        self.assertEqual(self.answers(**game), [{"choices": [], "text": "để sau"}])
+        self.orc("start", **game)  # the next session finds both
+        report, answer = sorted(self.answers(**game), key=lambda item: item["text"])
+        self.assertEqual((report["fields"]["what"], answer), ("Lỗi cuối ngày", {"choices": [], "text": "để sau"}))
+
+    def test_a_project_that_leaves_keeps_what_was_typed(self):
+        game = self.second()
+        page = self.open_page()
+        self.orc("start", **game)
+        page.wait("document.querySelectorAll('.stop').length === 4")
+        self.show(page, 3)
+        self.write(page, "chưa xong")
+        self.orc("stop", **game)
+        page.wait("snapshot.projects.length === 1")
+        self.assertEqual(page.run("[document.activeElement.value, %s.querySelector('.button.primary').disabled]" % FORM), ["chưa xong", True])
+        self.assertIn("Phiếu này chưa được gửi", page.run("$('report-closed').innerText"))
+        self.assertIn("Chưa gửi được", page.run(FORM + ".querySelector('.messages').innerText"))
+        self.assertIn("Viết dở, chưa gửi", page.run(STOPS)[3])
+        self.assertIn("Phiếu báo lỗi của game chưa được gửi", page.run("$('announcer').textContent"))
+        self.orc("start", **game)
+        page.wait("snapshot.projects.length === 2 && $('report-closed').hidden")
+        self.assertEqual(page.run("[document.activeElement.value, %s.querySelector('.button.primary').disabled]" % FORM), ["chưa xong", False])
+        page.run(FORM + ".querySelector('textarea').value = ''; %s.querySelector('textarea').dispatchEvent(new Event('input', { bubbles: true }))" % FORM)
+        self.show(page, 0)
+        self.orc("stop", **game)  # nothing is left there, so the project goes
+        page.wait("document.querySelectorAll('.stop').length === 2")
+
+    def test_the_only_project_ends_while_the_user_writes_a_report(self):
+        page = self.open_page()
+        self.show(page, 1)
+        self.write(page, "chưa xong")
+        self.hook("session-end", "SessionEnd")  # nothing is open, so the whole server stops
+        page.wait("connection === 'stopped'")
+        self.assertIn("Phiếu báo lỗi của shop chưa được gửi", page.run("$('banner').innerText"))
+        self.assertNotIn("có thể đóng trang", page.run("$('banner').innerText"))
+        self.assertEqual(page.run("[document.activeElement.value, document.activeElement.checkVisibility(), %s.querySelector('.button.primary').disabled]" % FORM),
+                         ["chưa xong", True, True])
+        page = self.open_page()
+        self.hook("session-end", "SessionEnd")
+        page.wait("connection === 'stopped'")
+        self.assertIn("Bạn có thể đóng trang này", page.run("$('banner').innerText"))
 
     def test_two_windows_of_one_project(self):
         page = self.open_page()
         self.ask({"text": "Một?"})
-        page.wait(CARD + ".querySelector('.band').innerText.includes('Điều phối')")
+        page.wait(TITLE + " === 'Một?'")
+        self.assertNotIn("ửa sổ", page.run(VIEW + ".innerText"))
         self.ask({"text": "Hai?"}, env={"CLAUDE_CODE_SESSION_ID": "s2"})
-        page.wait(CARD + ".querySelector('.band').innerText.includes('cửa sổ 1')")
-        self.assertIn("Điều phối (cửa sổ 2)", page.run("document.querySelectorAll('.stop')[1].innerText"))
-        self.assertTrue(page.run("$('queue-filter').hidden"))  # still one project: no groups, no filter
+        page.wait(VIEW + ".innerText.includes('Cửa sổ 1')")
+        self.assertIn("cửa sổ 2", page.run("document.querySelectorAll('.ask')[1].innerText"))
+        self.assertEqual(len(page.run(STOPS)), 2)  # still one project with one orchestrator
 
     # --- connection ---
 
@@ -371,16 +615,15 @@ class PageCase(CommandCase):
         self.ask({"text": "Của game?"}, **game)
         page.wait("$('badge').textContent === '2'")
         page.run("document.querySelector('input[name=theme][value=dark]').click()")
-        page.run(CARD + ".querySelector('textarea').focus()")
-        page.type("nửa đầu")
-        page.run("window.sameCard = %s" % CARD)
+        self.write(page, "nửa đầu")
+        page.run("window.sameCard = %s" % VIEW)
         page.wait("!unsavedTheme")
         self.hand_over()
         page.wait("connection === 'connected' && $('badge').textContent === '2'")
         page.type(", nửa sau")  # the cursor never left the text
-        self.assertTrue(page.run("window.sameCard === %s" % CARD))
+        self.assertTrue(page.run("window.sameCard === %s" % VIEW))
         page.run(SEND)
-        page.wait(TITLE + " === 'Đã gửi câu trả lời'")
+        page.wait("document.querySelector('.ask-over')")
         self.assertEqual(self.answers(), [{"choices": [], "text": "nửa đầu, nửa sau"}])
 
         self.orc("stop")  # and the theme is there with the first byte after a normal end too
@@ -395,42 +638,45 @@ class PageCase(CommandCase):
         page = self.open_page()
         self.ask({"text": "Một?"}, {"text": "Hai?"})
         page.wait("$('badge').textContent === '2'")
-        page.run("document.querySelectorAll('.stop')[1].click()")
-        page.run(CARD + ".querySelector('textarea').focus()")
-        page.type("đang gõ")
+        page.run("document.querySelectorAll('.ask-head').forEach((head) => head.click())")  # the first closes, the second opens
+        self.write(page, "đang gõ")
         page.run("window.old = true")
         self.orc("start", script=self.other_version("99.0.0"))
         page.wait("!window.old && document.documentElement.dataset.view === 'page'")
-        self.assertEqual(page.wait("[%s, %s.querySelector('textarea').value]" % (TITLE, CARD)), ["Hai?", "đang gõ"])
+        self.assertEqual(page.run("[%s, %s.querySelector('textarea').value]" % (TITLE, VIEW)), ["Hai?", "đang gõ"])
 
     def test_a_draft_from_before_the_update(self):
         page = self.open_page()
-        page.run("sessionStorage.setItem('draft:1', JSON.stringify({ checked: ['other'], text: 'gõ từ bản 0.3' }))")
+        page.run("sessionStorage.setItem('draft:%d', JSON.stringify({ checked: ['other'], text: 'gõ từ bản 0.3' }))" % FIRST)
         self.ask(WORKER)
-        self.assertEqual(page.wait(CARD + "?.querySelector('textarea').value"), "gõ từ bản 0.3")
-        self.assertEqual(page.run(CARD + ".querySelector('.option input:checked').value"), "other")
+        self.assertEqual(page.wait(VIEW + "?.querySelector('textarea').value"), "gõ từ bản 0.3")
+        self.assertEqual(page.run(VIEW + ".querySelector('.option input:checked').value"), "other")
 
     def test_what_is_typed_survives_when_somebody_else_answers(self):
         page = self.open_page()
         self.ask({"text": "Một?"}, {"text": "Hai?"}, {"text": "Ba?"})
         page.wait("$('badge').textContent === '3'")
+        page.run("document.querySelectorAll('.ask-head')[1].click()")
         for position, text in enumerate(("một dở", "hai dở")):
-            page.run("document.querySelectorAll('.stop')[%d].click()" % position)
-            page.run(CARD + ".querySelector('textarea').focus()")
+            page.run("document.querySelectorAll('.ask textarea')[%d].focus()" % position)
             page.type(text)
-        self.orc("resolve", "2", "--answer", "trong chat")
-        page.wait(TITLE + " === 'Câu này đã được trả lời trong khung chat'")
-        self.assertEqual(page.run(CARD + ".querySelector('.draft').textContent"), "hai dở")
-        self.assertIn("Câu trả lời: trong chat", page.run(CARD + ".innerText"))
-        self.orc("resolve", "1", "--outdated")
+        self.orc("resolve", str(SECOND), "--answer", "trong chat")
+        page.wait(LIST + "[1] === 'Câu này đã được trả lời trong khung chat'")
+        self.assertEqual(page.run("document.querySelector('.draft').textContent"), "hai dở")
+        self.assertIn("Trả lời: trong chat", page.run("$('asks').innerText"))
+        self.assertEqual(page.run("document.activeElement.className"), "over-title")  # he was writing there
+        self.orc("resolve", str(FIRST), "--outdated")
         page.wait("$('badge').textContent === '1'")
-        self.assertEqual(page.run(STOPS), ["Một?", "Hai?", "Ba?"])  # both still hold something of the user
-        page.run(CARD + ".querySelector('.unsent button').click()")
-        page.wait(TITLE + " === 'Ba?'")
-        self.assertEqual(page.run(STOPS), ["Một?", "Ba?"])
-        self.orc("resolve", "3", "--outdated")  # nothing was typed there
-        page.wait(TITLE + " === 'Câu này không còn cần trả lời'")
-        self.assertFalse(page.run("Boolean(%s.querySelector('.draft'))" % CARD))
+        self.assertEqual(page.run(TITLE), "Ba?")
+        self.show(page, 1)
+        self.show(page, 0)  # both still hold something of the user
+        self.assertEqual(page.run(LIST), ["Câu này không còn cần trả lời", "Câu này đã được trả lời trong khung chat", "3 Ba?"])
+        page.run("document.querySelector('.unsent button').click()")
+        self.assertEqual(page.run("[%s.length, document.activeElement.className]" % LIST), [2, "ask-head"])
+        self.orc("resolve", str(THIRD), "--outdated")  # nothing was typed there
+        page.wait(LIST + "[1] === 'Câu này không còn cần trả lời'")
+        self.assertEqual(page.run("document.querySelectorAll('.draft').length"), 1)
+        self.assertIn("Còn phần chưa gửi", page.run(STOPS)[0])
 
     def test_lost_old_and_paused(self):
         url = self.address()
@@ -449,17 +695,17 @@ class PageCase(CommandCase):
             other.run("sessionStorage.setItem('token', %s); location.reload()" % json.dumps(token))
             other.wait("connection === 'connected' && Boolean(snapshot)")
         page.wait("connection === 'paused' && !$('banner-action').hidden")
-        self.assertTrue(page.run(CARD + ".querySelector('.button.primary').disabled"))
+        self.assertTrue(page.run(VIEW + ".querySelector('.button.primary').disabled"))
         page.run("$('banner-action').click()")
         page.wait("connection === 'connected' && $('banner').hidden")
 
-        page.run(CARD + ".querySelector('textarea').value = 'dở'")
+        self.write(page, "dở")
         self.kill_server()
         page.wait("connection === 'lost'")
         self.assertIn("Mất kết nối", page.run("document.title"))
-        self.assertIn("vẫn còn trên trang", page.run("$('banner').innerText"))
-        self.assertFalse(page.run("Boolean(document.querySelector('#queue .need'))"))
-        self.assertEqual(page.run(CARD + ".querySelector('textarea').value"), "dở")
+        self.assertIn("vẫn còn trên trang này, hãy sao chép", page.run("$('banner').innerText"))
+        self.assertFalse(page.run("Boolean(document.querySelector('#queue .badge')) || document.querySelector('.ask .need').checkVisibility()"))
+        self.assertEqual(page.run(VIEW + ".querySelector('textarea').value"), "dở")
 
     @staticmethod
     def browser_origin(url):
@@ -474,10 +720,10 @@ class PageCase(CommandCase):
         self.ask(*[{"text": "Câu số %d?" % number} for number in range(1, 21)], **game)
         self.ask(*[{"text": "Câu số %d?" % number} for number in range(21, 41)], **game)
         for number in range(1, 41):
-            client.connect(self.inbox_of(game["cwd"])).call("answer", {"id": number, "choices": [], "text": "đáp %d" % number})
+            client.connect(self.inbox_of(game["cwd"])).call("answer", {"id": number + 1, "choices": [], "text": "đáp %d" % number})
         connection = client.connect(self.state)
-        connection.call("answer", {"id": 1, "choices": [1], "text": "nhưng giữ điểm"})
-        self.orc("resolve", "2", "--answer", SCRIPT)
+        connection.call("answer", {"id": FIRST, "choices": [1], "text": "nhưng giữ điểm"})
+        self.orc("resolve", str(SECOND), "--answer", SCRIPT)
         page = self.open_page(self.address_again())
         page.run("$('tab-open').focus()")
         page.key("ArrowRight")
@@ -508,10 +754,16 @@ class PageCase(CommandCase):
         page.wait(ROWS + ".length === 30 && %s.every((row) => row.includes('game'))" % ROWS)
 
     def address_again(self):
-        """`start` hands out one address and then waits for that page."""
-        self.orc("start")
-        client.connect(self.user).call("page-failed", {})
-        return self.address()
+        """`start` hands out one address and then waits for that page; and it takes a moment to notice that a page was closed."""
+        found = []
+
+        def asked():
+            self.orc("start")
+            client.connect(self.user).call("page-failed", {})
+            found.extend(self.orc("start")["warnings"])
+            return found
+        wait_until(asked)
+        return found[0]["url"]
 
     def test_only_a_real_repository_becomes_a_link(self):
         page = self.open_page()
@@ -522,9 +774,23 @@ class PageCase(CommandCase):
         self.assertEqual(page.run("['5', 0, -1, 1.5, '5/../../x'].map((number) => typeof issueNumber('acme/shop', number))"), ["string"] * 5)
 
 
+def run_in_groups():
+    """All tests, in several processes with a browser each. Returns 0 when every one of them passed."""
+    names = unittest.TestLoader().getTestCaseNames(PageCase)
+    groups = [subprocess.Popen([sys.executable, os.path.abspath(__file__)] + names[first::GROUPS], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+              for first in range(GROUPS)]
+    for group in groups:
+        print(group.communicate()[0].decode("utf-8", "replace"))
+    failed = sum(group.returncode != 0 for group in groups)
+    print("%d tests in %d browsers: %s" % (len(names), GROUPS, "%d groups FAILED, see above" % failed if failed else "OK"))
+    return int(failed > 0)
+
+
 if __name__ == "__main__":
     if find_browser() is None:
         sys.exit("Chrome or Edge was not found. Set BROWSER_PATH to its program.")
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
+    if len(sys.argv) == 1:
+        sys.exit(run_in_groups())
     unittest.main(verbosity=2, durations=20, argv=sys.argv[:1] + ["PageCase." + name for name in sys.argv[1:]])

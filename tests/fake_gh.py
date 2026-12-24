@@ -255,8 +255,9 @@ class FakeGh(object):
         people = self.repo("%s/%s" % (values["owner"], values["name"])).get("people", [])
         assert "assignableUsers" in values["query"] and "$endCursor" in values["query"] and "hasNextPage" in values["query"]
         pages = [people[start:start + PEOPLE_PER_PAGE] for start in range(0, len(people), PEOPLE_PER_PAGE)] or [[]]
-        return [{"data": {"repository": {"assignableUsers": {"nodes": page}}}}
-                for page in (pages if "--paginate" in flags else pages[:1])]
+        answers = [{"data": {"repository": {"assignableUsers": {"nodes": page, "pageInfo": {
+            "hasNextPage": number < len(pages), "endCursor": str(number)}}}}} for number, page in enumerate(pages, 1)]
+        return answers if "--paginate" in flags else answers[int(values.get("endCursor", 0))]
 
     def repo_view(self, args):
         (name,), flags = parse(args, ("--json",))

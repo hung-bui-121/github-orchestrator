@@ -139,13 +139,13 @@ class Sessions:
         self.seen.pop(session, None)
 
 
-def ownership(question, session, sessions, started_at):
-    """The two marks that tell Claude how much it knows about a question.
+def ownership(question, owner, session, sessions, started_at):
+    """The two marks that tell Claude how much it knows about a question. `owner`: the session it belongs to.
 
-    from_earlier_session: asked by a session that is over, so this one has not seen why it was asked.
-    from_other_session: asked by a session that is still running; leave it alone.
+    from_earlier_session: asked by a session that is over, so this one has not seen why it was asked. Also a report that no
+    session took yet.
+    from_other_session: asked or taken by a session that is still running; leave it alone.
     """
-    owner = question["session"]
     # Without a session id only questions asked since the server started are certainly not old ones.
     mine = owner == session and (bool(session) or question["created_at"] >= started_at)
     other = not mine and sessions.alive(owner)

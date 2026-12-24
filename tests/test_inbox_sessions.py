@@ -120,7 +120,7 @@ class OwnershipTest(BoardCase):
     def test_crashed_session_leaves_its_answers_to_the_next_one(self):
         question = self.ask()
         self.hub.answer(question, [0], "")
-        self.assertEqual(self.poll("new", 20)["status"], "nothing_pending")  # the owner still runs
+        self.assertEqual(self.poll("new", 20)["status"], "waiting")  # the owner still runs
         del self.world.processes[10]
         result = self.poll("new", 20)
         self.assertEqual(result["status"], "answered")
@@ -162,13 +162,13 @@ class OwnershipTest(BoardCase):
         self.assertEqual(self.poll("old", first=False)["status"], "waiting")
         self.hub.register("new", pid=20)
         self.hub.answer(question, [0], "")
-        self.assertEqual(self.poll("new", 20)["status"], "nothing_pending")
+        self.assertEqual(self.poll("new", 20)["status"], "waiting")
         self.assertEqual(self.poll("old", first=False)["status"], "answered")
 
     def test_quiet_session_survives_a_new_server(self):
         self.ask()
         self.restart()
-        self.assertEqual(self.poll("new", 20)["status"], "nothing_pending")
+        self.assertEqual(self.earlier_counts("new"), (0, 0))
         self.assertEqual(self.poll("old", first=False)["status"], "waiting")
 
     def test_wait_without_a_process_has_to_be_renewed(self):
@@ -178,9 +178,9 @@ class OwnershipTest(BoardCase):
         self.assertEqual(self.poll("old", first=False)["status"], "wait_again")
         self.assertEqual(self.poll("old", waiter="next")["status"], "waiting")  # alive: keeps its questions
         self.world.now += QUIET_SECONDS - 1
-        self.assertEqual(self.poll("new", 20)["status"], "nothing_pending")
+        self.assertEqual(self.earlier_counts("new"), (0, 0))
         self.world.now += 1
-        self.assertEqual(self.poll("new", 20)["status"], "waiting")  # nobody renewed it
+        self.assertEqual(self.earlier_counts("new"), (1, 0))  # nobody renewed it
 
     def test_an_orphaned_wait_is_no_activity(self):
         self.ask("old", None)

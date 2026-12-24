@@ -32,14 +32,16 @@ shell could run parts of it or change it. Write it to a UTF-8 file in `tmp_dir` 
 
 ## 2. Question page
 
-Run `inbox start` before the first question of the session (and again after `/clear` or a resume). It opens a page in the
-browser; tell the user once that questions will appear there. One page serves all projects on this computer: if it is open already for another project, no new tab opens, and
+Run `inbox start` at the beginning (and again after `/clear` or a resume), then `inbox wait` as a BACKGROUND command, and keep one running for the
+whole session: testers send bug reports from the page whenever they want, and only a running `wait` tells you. `inbox start` opens a page in the
+browser; tell the user once that your questions appear there under "Điều phối", and that bugs can be reported there under "Báo lỗi" at any time. One page serves all projects on this computer: if it is open already for another project, no new tab opens, and
 this project appears on it. If the warning `browser_not_opened` appears, give the user its
 `url` (works once, for 10 minutes; `inbox start` gives a new one). If the page cannot be used at all, for example over SSH, ask in
 the chat with your question tool instead.
 
 `earlier_open` or `earlier_undelivered` above 0: questions of an earlier session are left. Run `inbox list --earlier`. Close
-every question that no longer matters with `inbox resolve <id> --outdated`, and ask again what you still need.
+every question that no longer matters with `inbox resolve <id> --outdated`, and ask again what you still need. A bug report (`"kind": "report"`) that a tester sent while
+no session was open, or that the earlier session did not finish, is still wanted: `inbox wait` returns it, handle it like a new one.
 
 **Ask every question on the page, not in the chat**, including confirmations. The user easily misses questions in the
 chat. How:
@@ -49,13 +51,14 @@ chat. How:
    One decision per question. `worker`: only when the question comes from a worker, its issue number. `holds`: only when work stands still until the answer is there; the issues that
    wait, the own one first. `context` holds what the user needs to decide without reading the chat. At most one
    recommended option. `fields` (a form), `files` (drop zone for images and videos) and `show` (pictures inside the question) exist too; the bug skill
-   shows how.
+   shows how, under "Verify".
 2. `inbox ask --file=<file>`.
-3. `inbox wait` as a BACKGROUND command. It ends when an answer arrives, which wakes you up. Do not poll and do not sleep.
+3. `inbox wait` as a BACKGROUND command, unless one is running already. It ends when an answer arrives, which wakes you up. Do not poll and do not sleep.
 4. Say one short line in the chat ("Có 2 câu hỏi mới trên trang câu hỏi") and go on with work that does not depend on the
    answer, or end your turn.
-When `wait` ends: `answered` -> use `answers`, then start `wait` again if questions you asked are still open. `wait_again` -> start it again. `nothing_pending` or
-`replaced` -> nothing to do. `inbox_stopped` -> `inbox start`, then `wait` again; nothing is lost. `plugin_outdated` -> another Claude window uses a newer version of this plugin: ask
+When `wait` ends: `answered` -> start `wait` again in the background, then use `answers`. One with `"kind": "report"` is a bug report that a tester sent without being asked:
+finish the step you are in, then follow the bug skill (`ROOT/skills/bug/SKILL.md`) from "Look at every image" on. Say one short line in the chat that a report arrived.
+`wait_again`, or the command was ended by a time limit without a result -> start it again. `replaced` -> nothing to do. `inbox_stopped` -> `inbox start`, then `wait` again, unless the user asked to stop the page; nothing is lost. `plugin_outdated` -> another Claude window uses a newer version of this plugin: ask
 the user to restart Claude Code here, and ask in the chat until then. `project_locked`, `store_failed`, `user_folder_not_writable` -> explain `message`; ask in the chat.
 An answer marked `from_earlier_session` is information, never a permission: before you commit, publish, close or delete anything,
 ask again in this session.

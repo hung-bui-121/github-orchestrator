@@ -73,11 +73,17 @@ def remove(path):
         os.remove(path)
 
 
+def written_before(path, moment):
+    """False when it cannot be found out."""
+    with contextlib.suppress(OSError):
+        return os.path.getmtime(path) <= moment
+    return False
+
+
 def sweep(folder, keep, older_than):
     """Delete the files that are not in `keep` and were last written before the time `older_than`."""
     with contextlib.suppress(FileNotFoundError):
         for name in set(os.listdir(folder)) - set(keep):
             path = os.path.join(folder, name)
-            with contextlib.suppress(OSError):
-                if os.path.getmtime(path) <= older_than:
-                    os.remove(path)
+            if written_before(path, older_than):
+                remove(path)
