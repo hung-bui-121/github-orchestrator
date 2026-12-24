@@ -56,7 +56,8 @@ def received(folder, name, length, read, sheet=False):
 
 def _write(path, head, left, read):
     try:
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(os.path.dirname(path), 0o700)  # not its parents: a deleted project must not come back
         with open(path, "wb") as handle:
             handle.write(head)
             while left:

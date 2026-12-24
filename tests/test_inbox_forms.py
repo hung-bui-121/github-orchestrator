@@ -1,14 +1,11 @@
 """inboxlib.validation: questions with form fields, files to add and files to look at, and their answers."""
 import os
-import sys
 import tempfile
 import unittest
 
-SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugins", "github-orchestrator", "scripts")
-sys.path.insert(0, os.path.abspath(SCRIPTS))
-
-from orclib.core import OrcError  # noqa: E402
-from orclib.inboxlib.validation import validate_answer, validate_questions  # noqa: E402
+import helpers  # noqa: F401  (finds orclib)
+from orclib.core import OrcError
+from orclib.inboxlib.validation import validate_answer, validate_questions
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 20
 TITLE = {"name": "title", "label": "Tiêu đề", "type": "text", "required": True}
@@ -41,10 +38,24 @@ class QuestionTest(unittest.TestCase):
             self.assertIs(question(**parts)["allow_text"], expected, parts)
 
     def test_parts_that_are_not_used_leave_no_trace(self):
-        plain = {"text": "Báo lỗi", "context": "", "issue": None, "asked_by": "orchestrator", "options": [], "multi": False,
-                 "allow_text": True, "id": 1}
+        plain = {"text": "Báo lỗi", "context": "", "issue": None, "kind": "question", "worker": None, "options": [],
+                 "multi": False, "allow_text": True, "id": 1}
         self.assertEqual(question(), plain)
         self.assertEqual(question(fields=[], files=None, show=[], submit=""), plain)
+
+    def test_who_asks_and_what_waits(self):
+        holds = [{"issue": 12, "title": " Nút "}, {"issue": 13, "title": "Chữ"}]
+        form = question(kind="report", worker=12, holds=holds, asked_by="worker #99")
+        self.assertEqual((form["kind"], form["worker"], form["holds"]),
+                         ("report", 12, [{"issue": 12, "title": "Nút"}, {"issue": 13, "title": "Chữ"}]))
+        self.assertNotIn("asked_by", form)
+        self.assertNotIn("holds", question(holds=[]))
+        self.assertEqual(question(asked_by=["anything"]), question())
+        for parts in ({"kind": "permission"}, {"kind": None}, {"kind": ["report"]}, {"worker": "12"}, {"worker": 0}, {"worker": True},
+                      {"holds": {}}, {"holds": [12]}, {"holds": [{"issue": 12}]}, {"holds": [{"title": "x"}]},
+                      {"holds": [{"issue": 0, "title": "x"}]}, {"holds": [dict(holds[0], state="open")]}, {"holds": holds * 6}):
+            with self.subTest(parts=parts):
+                self.refused(**parts)
 
     def test_refuses_what_the_page_could_not_show(self):
         for fields in ("x", [TITLE] * 13, [TITLE, TITLE], ["title"], [dict(TITLE, name="tên")], [dict(TITLE, name="__proto__")],

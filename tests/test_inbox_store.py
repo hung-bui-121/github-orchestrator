@@ -1,18 +1,15 @@
 """inboxlib.store: validation, answering, delivery and what survives on disk."""
 import json
 import os
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
-SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugins", "github-orchestrator", "scripts")
-sys.path.insert(0, os.path.abspath(SCRIPTS))
-
-from orclib.core import OrcError  # noqa: E402
-from orclib.inboxlib import store as store_module  # noqa: E402
-from orclib.inboxlib.store import Store  # noqa: E402
-from orclib.inboxlib.validation import validate_questions  # noqa: E402
+import helpers  # noqa: F401  (finds orclib)
+from orclib.core import OrcError
+from orclib.inboxlib import store as store_module
+from orclib.inboxlib.store import Store
+from orclib.inboxlib.validation import validate_questions
 
 CHOICE = {"text": "Chọn gì?", "options": [{"label": "A", "recommended": True}, {"label": "B"}]}
 
@@ -26,7 +23,7 @@ class ValidationTest(unittest.TestCase):
 
     def test_defaults(self):
         question, = validate_questions([{"text": "  Tên gì?  "}])
-        self.assertEqual(question, {"text": "Tên gì?", "context": "", "issue": None, "asked_by": "orchestrator",
+        self.assertEqual(question, {"text": "Tên gì?", "context": "", "issue": None, "kind": "question", "worker": None,
                                     "options": [], "multi": False, "allow_text": True})
 
     def test_rejects_what_the_page_could_not_show(self):

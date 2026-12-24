@@ -2,18 +2,13 @@
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
-SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugins", "github-orchestrator", "scripts")
-sys.path.insert(0, os.path.abspath(SCRIPTS))
-
-from orclib.core import OrcError  # noqa: E402
-from orclib.inboxlib import sessions as sessions_module  # noqa: E402
-from orclib.inboxlib.hub import Hub  # noqa: E402
-from orclib.inboxlib.sessions import GONE, QUIET_SECONDS, WAIT_LEASE_SECONDS, Sessions, process_stamp  # noqa: E402
-from orclib.inboxlib.store import Store  # noqa: E402
+from inbox_case import BoardCase
+from orclib.core import OrcError
+from orclib.inboxlib import sessions as sessions_module
+from orclib.inboxlib.sessions import GONE, QUIET_SECONDS, WAIT_LEASE_SECONDS, Sessions, process_stamp
 
 HOUR = 3600
 QUESTION = {"text": "Phát hành luôn không?", "context": "Bản 1.2 đã qua kiểm tra.",
@@ -104,19 +99,17 @@ class SessionsTest(unittest.TestCase):
         self.assertTrue(self.sessions.has_process("s"))
 
 
-class OwnershipTest(unittest.TestCase):
+class OwnershipTest(BoardCase):
+    def start_board(self, handed_over=False):
+        self.clock = self.now = self.world.clock
+        super().start_board(handed_over)
+
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = folder.name
         self.world = World()
         self.world.processes = {10: "a", 20: "b"}
-        self.hub = self.new_hub()
-
-    def new_hub(self):
-        store = Store(self.folder, now=self.world.clock)
-        return Hub(store, clock=self.world.clock,
-                   sessions=Sessions(store.sessions, self.world.clock, probe=self.world.probe))
+        self.probe = self.world.probe
+        super().setUp()
+        self.open()
 
     def poll(self, session, pid=None, waiter=None, first=True):
         return self.hub.wait(session, waiter or "w-" + session, first, seconds=0, pid=pid)
@@ -145,27 +138,27 @@ class OwnershipTest(unittest.TestCase):
         self.ask("new", 20)
         self.assertEqual(self.poll("old", 10)["status"], "waiting")
         del self.world.processes[10]
-        self.hub.tick()
+        self.board.tick()
         self.assertEqual(self.poll("old", 10, first=False)["status"], "replaced")
-        self.assertFalse(self.hub.stopping)
+        self.assertFalse(self.board.stopping)
         del self.world.processes[20]
-        self.hub.tick()
-        self.assertTrue(self.hub.stopping)
+        self.board.tick()
+        self.assertTrue(self.board.stopping)
 
     def test_crash_noticed_by_a_command_still_stops_the_server(self):
         self.ask()
         del self.world.processes[10]
         self.hub.questions("")
-        self.hub.tick()
-        self.assertTrue(self.hub.stopping)
+        self.board.tick()
+        self.assertTrue(self.board.stopping)
 
     def test_quiet_but_running_session_keeps_everything(self):
         question = self.ask()
         self.poll("old", 10)
         for _ in range(100):  # more than four days without a word
             self.world.now += HOUR
-            self.hub.tick()
-        self.assertFalse(self.hub.stopping)
+            self.board.tick()
+        self.assertFalse(self.board.stopping)
         self.assertEqual(self.poll("old", first=False)["status"], "waiting")
         self.hub.register("new", pid=20)
         self.hub.answer(question, [0], "")
@@ -174,8 +167,7 @@ class OwnershipTest(unittest.TestCase):
 
     def test_quiet_session_survives_a_new_server(self):
         self.ask()
-        self.hub.stop()
-        self.hub = self.new_hub()
+        self.restart()
         self.assertEqual(self.poll("new", 20)["status"], "nothing_pending")
         self.assertEqual(self.poll("old", first=False)["status"], "waiting")
 
@@ -195,13 +187,13 @@ class OwnershipTest(unittest.TestCase):
         self.poll("old")
         for _ in range(26):
             self.world.now += HOUR / 2
-            if not self.hub.stopping:
-                self.hub.tick()
+            if not self.board.stopping:
+                self.board.tick()
                 try:
                     self.poll("old", first=False)
                 except OrcError:
                     pass
-        self.assertTrue(self.hub.stopping)
+        self.assertTrue(self.board.stopping)
 
     def test_counts_and_marks_of_earlier_questions(self):
         first = self.ask()
@@ -211,7 +203,7 @@ class OwnershipTest(unittest.TestCase):
         marks, = {(q["from_earlier_session"], q["from_other_session"]) for q in self.listed("new")}
         self.assertEqual(marks, (False, True))
         self.hub.session_end("old", 10)
-        self.hub = self.new_hub()
+        self.restart()
         self.assertEqual(self.earlier_counts("new"), (1, 1))
         marks, = {(q["from_earlier_session"], q["from_other_session"]) for q in self.listed("new")}
         self.assertEqual(marks, (True, False))
@@ -228,7 +220,7 @@ class OwnershipTest(unittest.TestCase):
         self.ask("", None)
         self.assertFalse(self.listed("")[0]["from_earlier_session"])
         self.world.now += 1
-        self.hub = self.new_hub()
+        self.restart()
         self.assertTrue(self.listed("")[0]["from_earlier_session"])
 
 

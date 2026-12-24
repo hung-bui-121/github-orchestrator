@@ -81,7 +81,8 @@ class Clone:
 
     def orc(self, *args, error=None):
         done = subprocess.run([sys.executable, "-B", ORC] + [str(arg) for arg in args], cwd=self.path, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, encoding="utf-8", env=dict(os.environ, ORC_INBOX_OPEN="0", PYTHONIOENCODING="utf-8"))
+                              stderr=subprocess.PIPE, encoding="utf-8", env=dict(os.environ, ORC_INBOX_OPEN="0", PYTHONIOENCODING="utf-8",
+                                                         ORC_HOME=os.path.join(os.path.dirname(self.path), "home")))
         try:
             result = json.loads(done.stdout)
         except ValueError:

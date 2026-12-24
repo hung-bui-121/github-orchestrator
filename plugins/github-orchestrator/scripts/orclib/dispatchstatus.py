@@ -90,5 +90,8 @@ def _questions(main):
 
 
 def _is_about(question, number, entry):
-    return (question.get("issue") == number and question.get("status") != QUESTION_OUTDATED
+    """Also one question that was asked for several workers: `holds` names all that wait for it."""
+    holds = question.get("holds")
+    waiting = [item.get("issue") for item in holds if isinstance(item, dict)] if isinstance(holds, list) else []
+    return (number in [question.get("issue")] + waiting and question.get("status") != QUESTION_OUTDATED
             and question["created_at"] >= entry["taken_at"])

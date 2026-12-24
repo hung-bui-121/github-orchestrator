@@ -23,7 +23,7 @@ def parse(text, issue):
     for name, body in blocks:
         body = body.strip()
         if name == "QUESTION":
-            questions.append({"text": body, "context": "", "issue": issue, "asked_by": "worker #%d" % issue, "options": []})
+            questions.append({"text": body, "context": "", "issue": issue, "worker": issue, "options": []})
         elif name == "CONTEXT" or name.startswith("OPTION"):
             if not questions:
                 problems.append("%s stands before the first QUESTION" % name)

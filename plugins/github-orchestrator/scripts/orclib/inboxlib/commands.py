@@ -6,18 +6,40 @@ import sys
 import time
 import uuid
 
-from .. import gitrepo
+from .. import gitrepo, remotes
 from ..core import OrcError, read_text, warning
 from . import client
 from .hub import describe
 from .sessions import Sessions, claude_pid
-from .store import ANSWERED, OPEN, Store
+from .store import ANSWERED, OPEN, Saved
+from .userfiles import display_folder
 
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # set by Claude Code, the same value that hooks receive
 
 
-def state_dir():
-    return os.path.join(gitrepo.shared_dir(gitrepo.repo_root()), "inbox")
+class Project:
+    """The project a command runs in, and the Claude session that runs it."""
+
+    def __init__(self, session=None):
+        self.session = os.environ.get(SESSION_ENV, "") if session is None else session
+        self.pid = claude_pid()
+        self._root = gitrepo.repo_root()
+        self.directory = os.path.join(gitrepo.shared_dir(self._root), "inbox")
+
+    def details(self):
+        """How the page names it: the same from every worktree."""
+        common = gitrepo.common_dir(self._root)
+        if os.path.basename(common) == ".git":
+            folder = os.path.dirname(common)
+        else:  # a submodule is known by its own folder, a bare repository with worktrees by that of the repository
+            folder = common if gitrepo.is_linked_worktree(self._root) else self._root
+        try:
+            repository = remotes.repository_name(self._root)
+        except OrcError:  # not on GitHub yet: the page works all the same
+            repository = None
+        folder = display_folder(folder)
+        return {"directory": self.directory, "name": (repository or folder).rpartition("/")[2], "repository": repository,
+                "folder": folder}
 
 
 def register(group_name, parser):
@@ -46,7 +68,7 @@ def register(group_name, parser):
     how.add_argument("--outdated", action="store_true", help="nobody needs the answer any more")
     add("notify", notify, "hook: reads the hook's JSON on stdin and updates the permission reminder")
     add("session-end", session_end, "hook: reads the hook's JSON on stdin and unregisters the session")
-    add("stop", stop, "stop the server")
+    add("stop", stop, "take this project off the question page; the server stops with the last one")
 
 
 def _show(inbox, ticket):
@@ -60,10 +82,9 @@ def _show(inbox, ticket):
 
 
 def start(args):
-    inbox, started = client.ensure(state_dir())
-    state = inbox.call("register", {"session": args.session, "pid": claude_pid(), "open_page": True})
+    inbox, started, state = client.start(Project(args.session))
     warnings = _show(inbox, state["page_ticket"])
-    if started and state["recovered_from"]:
+    if state["recovered_from"]:
         warnings.append(warning("store_recovered", "File câu hỏi cũ bị hỏng nên đã được cất riêng, trang bắt đầu lại "
                                                    "từ đầu.", path=state["recovered_from"]))
     return {"started": started,
@@ -84,8 +105,9 @@ def ask(args):
                        details=str(error))
     if not isinstance(data, dict):
         raise OrcError("question_file_invalid", "File câu hỏi phải là một object có `questions`.", path=args.file)
-    inbox = client.require(state_dir())
-    result = inbox.call("ask", {"session": args.session, "pid": claude_pid(), "questions": data.get("questions"),
+    project = Project(args.session)
+    inbox = client.require(project)
+    result = inbox.call("ask", {"session": project.session, "pid": project.pid, "questions": data.get("questions"),
                                 "folder": os.getcwd()})  # for relative paths; the server runs somewhere else
     warnings = _show(inbox, result["page_ticket"])
     return {"ids": result["ids"], "open": result["open"],
@@ -93,7 +115,7 @@ def ask(args):
 
 
 def wait(args):
-    inbox, result = client.wait(state_dir(), args.session, claude_pid(), uuid.uuid4().hex)
+    inbox, result = client.wait(Project(args.session), uuid.uuid4().hex)
     if result["answers"]:
         # Only after the answers are printed: printing them twice is better than losing one.
         atexit.register(_confirm, inbox, [answer["id"] for answer in result["answers"]])
@@ -109,15 +131,15 @@ def _confirm(inbox, ids):
 
 
 def list_questions(args):
-    directory = state_dir()
-    inbox = client.running(directory)
+    project = Project(args.session)
+    inbox = client.running(project)
     if inbox:
         questions = inbox.call("questions", {"session": args.session})["questions"]
     else:
-        store = Store(directory)
-        sessions = Sessions(store.sessions, time.monotonic, quiet_seconds=0)
+        saved = Saved(project.directory)
+        sessions = Sessions(saved.sessions, time.monotonic, quiet_seconds=0)
         sessions.reap()
-        questions = describe(store.questions, args.session, sessions, store.now())
+        questions = describe(saved.questions, args.session, sessions, time.time())
     if args.earlier:
         questions = [q for q in questions if q["from_earlier_session"]
                      and (q["status"] == OPEN or (q["status"] == ANSWERED and not q["delivered"]))]
@@ -125,7 +147,7 @@ def list_questions(args):
 
 
 def resolve(args):
-    inbox = client.require(state_dir())
+    inbox = client.require(Project())
     if args.outdated:
         inbox.call("discard", {"id": args.id})
     else:
@@ -135,7 +157,7 @@ def resolve(args):
 
 
 def stop(args):
-    return {"was_running": client.stop(state_dir())}
+    return {"was_running": client.stop(Project())}
 
 
 # --- hooks -----------------------------------------------------------------------------------------------------------
@@ -149,7 +171,7 @@ def _hook_input():
 
 
 def _from_hook(path, body):
-    inbox = client.connect(state_dir())
+    inbox = client.connect(Project().directory)
     if inbox:
         inbox.call(path, body)
     return {"running": inbox is not None}

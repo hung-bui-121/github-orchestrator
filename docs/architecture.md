@@ -20,7 +20,7 @@ Technical contract for the plugin. Product decisions live in `docs/design.md` (V
 ```
 .claude-plugin/marketplace.json
 plugins/github-orchestrator/
-  .claude-plugin/plugin.json            name github-orchestrator, version 0.3.0
+  .claude-plugin/plugin.json            name github-orchestrator, version 0.4.0
   hooks/hooks.json, hooks/orc-hook.sh   [inbox]
   inbox/index.html                      [inbox]
   rules/{base,python,web,unity-csharp}.md                       [review]
@@ -46,7 +46,7 @@ plugins/github-orchestrator/
     dispatch*.py, worktrees.py, taskfile.py, workerreply.py, filelock.py   workers [dispatch]
     autoland.py, protectedfiles.py, setaside.py   conditions for automatic landing [delivery]
   skills/{setup,issue,bug,start,submit,dispatch}/SKILL.md                    [skills]
-tests/test_<module>.py, tests/helpers.py (helpers: core); tests/sandbox/run.py: trials on the real GitHub, throwaway repository only
+tests/test_<module>.py, tests/helpers.py (helpers: core); tests/sandbox/run.py: trials on the real GitHub, throwaway repository only; tests/browser/run.py: the page in headless Chrome or Edge
 ```
 
 `cli.py` maps a group name to a module and imports only the one being used, so groups can be built independently:
@@ -209,8 +209,10 @@ Re-running `deliver` after an interruption must not land or create anything twic
 
 ## Question page
 
+0.4 replaces "one server per repository" by one for the whole computer: see "One page for all projects". Everything here that does not contradict it stays.
+
 - State in `shared_dir/inbox/`: `questions.json` (atomic) and `server.json` (`port`, `token`, `pid`, `python`), removed on
-  stop. One server per repository, shared by its worktrees.
+  stop. All worktrees of a repository are one project.
 - `inbox start --session ID` is idempotent: reuse a live server (check that it answers), otherwise spawn a detached one on
   `127.0.0.1` with a random port, then open the browser. The address carries a code that works once, for 10 minutes; the
   page trades it for the token, removes it from the address and sends the token in a header. No cookies. Check `Host` on every request, and `Origin` when present. CSP without external sources.
@@ -347,3 +349,48 @@ conditions except `auto_merge`, and never merges. After landing, the worktree an
 
 Several `take`, `report`, `review`, `submit` run at the same time from one session, and `take` may run in two sessions of one computer: changes to `dispatch.json` and the creation of worktrees are
 serialised with a lock file. Workers run side by side; review and delivery go one issue after the other, so that each lands on top of the last one.
+
+## One page for all projects (0.4)
+
+Product view: `design.md` section 14. One server per user of the computer shows the questions of every project; several orchestrators, in one or in many projects, use it at the same time.
+
+### Where things live
+
+- **Per project, unchanged:** `<shared_dir>/inbox/questions.json` and `files/`. Questions belong to the project, not to the page.
+- **Per user:** `core.user_dir()/inbox/`: `ORC_HOME` when set (tests), else `%LOCALAPPDATA%/github-orchestrator`, `~/Library/Application Support/github-orchestrator`, or
+  `${XDG_STATE_HOME:-~/.local/state}/github-orchestrator`; mode 700. It holds `server.lock`, `server.json`, `handover.json`, `server.log`, `settings.json` (`{"theme", "port"}`) and
+  `projects.json` (known projects: directory, name, repository, last use; at most 50, the longest unused go first).
+- **Pointer:** while a project is open on the page, its own `inbox/server.json` has the usual content (`port`, `token`, `pid`, `python`). Hooks and commands find the server through it as before,
+  so `orc-hook.sh` does not change. A command without a pointer looks into the user folder. The pointer is removed when the project is closed. Its token is `<token>.<project id>`, and it also holds the
+  project's folder, so that a copied project does not talk to the original.
+- **One writer per store:** the server holds `<project inbox>/server.lock` for every open project. A server of an older plugin version (`PROTOCOL` 1) that still runs for the project is
+  replaced as today, before its store is opened. An older plugin that meets the new server through the pointer gets `plugin_outdated`, as today.
+- The port of the last start is tried first, so that the browser keeps the page's permissions; a random one when it is taken. The token is new for every start, except in a handover.
+
+### Server
+
+`Hub` stays the state of ONE project (store, sessions, waiters, reminders). A new `Dashboard` holds the open hubs, pages, tickets and version. Its lock guards memory only and is never held while files of a project are
+  touched; each hub has a lock of its own for that, so that one project on a dead drive does not stop the others.
+- Every command names its project: `register` carries `{"directory", "name", "repository", "folder"}` and returns `project` (id: 12 hex digits of a hash of the normalised directory); the other routes
+  carry `project`. Question ids stay per project. The browser never sends a directory, and `register` is refused for requests that carry an `Origin`.
+- A project is open while one of its sessions lives. After that it stays on the page as `ended` with its open questions, which can still be answered (the next session reads them) and do not count in
+  the badge; it leaves within 30 seconds after the last answer, or with the server. `inbox stop` takes one project off the page. The server stops when no project has a live session. A project folder that was deleted closes only that project. A damaged store or a full disk concerns only its own project.
+- `start` opens the browser only when no page is connected, whichever project the page was opened for.
+
+### Page state and routes
+
+`state`: `{"type": "state", "build", "theme", "projects": [{"id", "name", "repository", "folder", "ended", "sessions": n, "waiting": n}], "questions": [...], "attention": [...]}`, everything with `project`.
+`name` is the repository name; two projects with the same name are told apart by `folder`. `questions` and `attention` carry `window` (1, 2, ...) when more than one session of the project is alive.
+History is not part of the stream any more: `POST /api/history {"project": id|null, "text": "", "before": cursor|null}` -> `{"items": [...], "next": cursor|null, "skipped": [names]}`, newest first, 30 at a time, over
+all known projects, also those not open now (read only; a damaged or missing one is skipped). `text` matches question, answer, issue number; letter case and Vietnamese accents do not matter. The state carries
+`history_version`, which changes when something was closed. An item has all that its detail view needs: `id, project, project_name, repository, folder, text, context,
+kind, worker, issue, options, answer, fields` (definitions), `files` (ids, never paths; `null` when cleaned up), `status, closed_at`. `GET /api/file` takes `project` and also serves files of
+known projects that are not open. `attention` items carry `since`. `POST /api/theme {"theme": "light"|"dark"|"auto"}` saves it; the server writes it into the `<html>` tag of the page, so that nothing flashes.
+
+### Who asks
+
+The user talks to the orchestrator only. New optional keys of a question:
+- `kind`: `"question"` (default) or `"report"` (the bug form). The page knows exactly these two; the reminder about a permission is shown as one of the orchestrator.
+- `worker`: issue number of the worker the question comes from. The page writes "Điều phối", and "câu hỏi từ worker #12" beside it. `asked_by` is accepted and ignored.
+- `holds`: up to 10 `{"issue", "title"}`: what stands still until the answer is there, the own issue first.
+`dispatch report` returns its questions with `worker`, not with `asked_by`.

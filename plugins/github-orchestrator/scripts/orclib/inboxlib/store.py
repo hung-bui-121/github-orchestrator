@@ -1,4 +1,5 @@
-"""Questions and answers, kept in questions.json. No threads and no HTTP here: the server holds the lock."""
+"""Questions and answers, kept in questions.json. No threads and no HTTP here: whoever changes something holds Hub.files.
+Reading needs no lock, because a change replaces the data and never touches them."""
 import copy
 import glob
 import os
@@ -8,7 +9,7 @@ import time
 from .. import media
 from ..core import OrcError, read_json, write_json
 from . import uploads
-from .validation import MAX_ANSWER, validate_answer
+from .validation import MAX_ANSWER, QUESTION, validate_answer
 
 FILE_NAME = "questions.json"
 BROKEN_MARK = ".broken-"  # between the name and a time: a damaged file that was set aside
@@ -19,31 +20,92 @@ OUTDATED = "outdated"  # nobody needs the answer any more
 KEEP_CLOSED = 200
 KEEP_FILES_SECONDS = 7 * 24 * 60 * 60
 MAX_UPLOADS = 100  # for one question, including those a closed tab left behind
+LATEST_TIME = 10 ** 11  # seconds; browsers cannot show dates that are much later
+
+_NUMBER = (int, float)
+_TEXT_OR_NONE = (str, type(None))
+_QUESTION = {"id": int, "text": str, "context": str, "issue": (int, type(None)), "options": list, "multi": bool,
+             "allow_text": bool, "session": str, "status": str, "created_at": _NUMBER, "delivered": bool}
+_UPLOAD = {"question": int, "file": str, "name": str, "kind": str, "size": int}
+_ANSWER_FILE = {"path": str, "name": str, "kind": str, "size": int}
+
+
+def _has(item, shape):
+    return isinstance(item, dict) and all(isinstance(item.get(key), kind) for key, kind in shape.items())
+
+
+def _all(items, shape):
+    return isinstance(items, list) and all(_has(item, shape) for item in items)
+
+
+def _is_question(item):
+    if not _has(item, _QUESTION) or not {"issue", "answer", "closed_at"} <= set(item) \
+            or not _all(item["options"], {"label": str}) or not _all(item.get("show", []), {"path": str}) \
+            or not _all(item.get("fields", []), {"name": str, "label": str}) \
+            or not all(_all(field.get("options") or [], {"value": str, "label": str}) for field in item.get("fields", [])):
+        return False
+    times = [item["created_at"]] + ([] if item["status"] == OPEN else [item["closed_at"]])
+    if not all(isinstance(moment, _NUMBER) and 0 <= moment < LATEST_TIME for moment in times):
+        return False
+    if item["answer"] is None:
+        return item["status"] in (OPEN, OUTDATED)
+    return item["status"] in (ANSWERED, RESOLVED, OUTDATED) and _is_answer(item["answer"])
+
+
+def _is_answer(answer):
+    return _has(answer, {"choices": list, "text": str}) and all(isinstance(choice, str) for choice in answer["choices"]) \
+        and isinstance(answer.get("fields", {}), dict) and _all(answer.get("files", []), _ANSWER_FILE) \
+        and all(isinstance(item.get("sheet"), _TEXT_OR_NONE) for item in answer.get("files", []))
+
+
+def _is_session(entry):
+    return _has(entry, {"pid": (int, type(None)), "stamp": _TEXT_OR_NONE}) and {"pid", "stamp"} <= set(entry)
+
+
+def _is_upload(entry):
+    return _has(entry, _UPLOAD) and isinstance(entry.get("sheet"), _TEXT_OR_NONE) \
+        and ("sheet_of" in entry or {"sheet", "seconds"} <= set(entry))
 
 
 def _well_formed(data):
-    return isinstance(data, dict) and isinstance(data.get("next_id"), int) and isinstance(data.get("questions"), list)
+    """One server shows all projects, so nothing in a damaged file may surprise it later."""
+    if not _has(data, {"next_id": int, "questions": list}):
+        return False
+    sessions, uploaded = data.get("sessions") or {}, data.get("uploads") or {}
+    return all(map(_is_question, data["questions"])) and isinstance(sessions, dict) and isinstance(uploaded, dict) \
+        and all(map(_is_session, sessions.values())) and all(map(_is_upload, uploaded.values()))
 
 
-class Store:
-    """Every change is on disk before it becomes visible, so an acknowledged answer survives a crash."""
+def _upgraded(question):
+    """Plugins before 0.4 saved in words who asks."""
+    asker = re.fullmatch(r"worker #(\d{1,9})", str(question.pop("asked_by", "")), re.ASCII)
+    question.setdefault("kind", QUESTION)
+    question.setdefault("worker", int(asker.group(1)) if asker else None)
+    return question
 
-    def __init__(self, directory, now=time.time):
+
+class Saved:
+    """What questions.json holds. Reading never changes anything on disk."""
+
+    def __init__(self, directory):
         self.path = os.path.join(directory, FILE_NAME)
         self.files_dir = os.path.join(os.path.abspath(directory), uploads.FOLDER)
-        self.now = now
-        self.recovered_from = None  # set when an unreadable file was moved aside
-        self._data = {"version": 1, "next_id": 1, "questions": [], "sessions": {}, "uploads": {}}
-        if os.path.exists(self.path):
-            try:
-                data = read_json(self.path)
-            except OrcError:
-                data = None
-            if _well_formed(data):
-                self._data = dict(data, sessions=data.get("sessions") or {}, uploads=data.get("uploads") or {})
-            else:
-                self.recovered_from = "%s%s%d" % (self.path, BROKEN_MARK, int(now()))
-                os.replace(self.path, self.recovered_from)
+        self._data = self._read()
+
+    def _read(self):
+        try:
+            data = read_json(self.path)
+        except (OrcError, RecursionError):
+            data = {}
+        except OSError as error:
+            raise OrcError("store_failed", "Không đọc được file câu hỏi của dự án này (%s)." % type(error).__name__)
+        if data is None:
+            return {"version": 1, "next_id": 1, "questions": [], "sessions": {}, "uploads": {}}
+        if not _well_formed(data):
+            raise OrcError("store_damaged", "File câu hỏi của dự án này bị hỏng. Chạy `inbox start` thì file hỏng được cất "
+                                            "riêng và trang bắt đầu lại từ đầu.")
+        return dict(data, questions=[_upgraded(question) for question in data["questions"]],
+                    sessions=data.get("sessions") or {}, uploads=data.get("uploads") or {})
 
     @property
     def questions(self):
@@ -59,9 +121,6 @@ class Store:
         video is an entry of its own, with "sheet_of" instead of the last two."""
         return self._data["uploads"]
 
-    def save_sessions(self, table):
-        self._commit(lambda data: data.update(sessions=table))
-
     def get(self, question_id):
         return self._find(self._data, question_id)
 
@@ -70,6 +129,74 @@ class Store:
 
     def open(self):
         return [q for q in self.questions if q["status"] == OPEN]
+
+    def closed(self):
+        return [q for q in self.questions if q["status"] != OPEN]
+
+    def attached(self, question):
+        """The files of an answer by id, without their paths. "file": None when it is no longer kept."""
+        def kept(path):
+            file_id = os.path.splitext(os.path.basename(path or ""))[0]
+            return file_id if file_id in self.uploads and os.path.isfile(self._path(self.uploads[file_id])) else None
+        return [{"file": kept(item["path"]), "name": item["name"], "kind": item["kind"], "size": item["size"],
+                 "sheet": kept(item.get("sheet")), "seconds": item.get("seconds")}
+                for item in (question["answer"] or {}).get("files", [])]
+
+    def file_path(self, file_id):
+        """The path behind an id: an upload, or `show-<question>-<position>` for a file shown inside a question."""
+        shown = re.fullmatch(r"show-(\d{1,9})-(\d{1,2})", file_id, re.ASCII)
+        if shown:
+            question_id, position = map(int, shown.groups())
+            files = [q["show"] for q in self.questions if q["id"] == question_id and "show" in q]
+            if files and position < len(files[0]):
+                return files[0][position]["path"]
+        return self._path(self._upload(file_id))
+
+    def _upload(self, file_id):
+        if file_id not in self.uploads:
+            raise self._unknown_file(file_id)
+        return self.uploads[file_id]
+
+    @staticmethod
+    def _unknown_file(file_id):
+        return OrcError("file_not_found", "Có file không còn được lưu trên máy này. Hãy bỏ file đó rồi thêm lại.", file=file_id)
+
+    def _path(self, entry):
+        return os.path.join(self.files_dir, entry["file"])
+
+    @staticmethod
+    def _find(data, question_id):
+        for question in data["questions"]:
+            if question["id"] == question_id:
+                return question
+        raise OrcError("question_not_found", "Không tìm thấy câu hỏi này.", id=question_id)
+
+
+class Store(Saved):
+    """Every change is on disk before it becomes visible, so an acknowledged answer survives a crash."""
+
+    def __init__(self, directory, now=time.time):
+        self.now = now
+        self.recovered_from = None  # set when an unreadable file was moved aside
+        try:
+            super().__init__(directory)
+        except OrcError as damage:
+            if damage.code != "store_damaged":
+                raise
+            self.recovered_from = "%s%s%d" % (self.path, BROKEN_MARK, int(now()))
+            try:
+                os.replace(self.path, self.recovered_from)
+            except OSError as error:
+                raise OrcError("store_failed", "File câu hỏi của dự án này bị hỏng và chưa cất riêng được (%s)."
+                               % type(error).__name__)
+            self._data = self._read()
+
+    def reload(self):
+        """Somebody else may have written while this server did not hold the lock."""
+        self._data = self._read()
+
+    def save_sessions(self, table):
+        self._commit(lambda data: data.update(sessions=table))
 
     def ask(self, questions, session=""):
         """Add already validated questions; returns their ids."""
@@ -166,16 +293,6 @@ class Store:
         gone = [file_id, entry.get("sheet")]
         self._drop_files(gone, lambda data: [data["uploads"].pop(name, None) for name in gone])
 
-    def file_path(self, file_id):
-        """The path behind an id: an upload, or `show-<question>-<position>` for a file shown inside a question."""
-        shown = re.fullmatch(r"show-(\d{1,9})-(\d{1,2})", file_id, re.ASCII)
-        if shown:
-            question_id, position = map(int, shown.groups())
-            files = [q["show"] for q in self.questions if q["id"] == question_id and "show" in q]
-            if files and position < len(files[0]):
-                return files[0][position]["path"]
-        return self._path(self._upload(file_id))
-
     def clean_files(self, arriving=True):
         """Forget the files of questions that are long over, and delete what no question knows.
 
@@ -204,22 +321,12 @@ class Store:
             entry = self._upload(file_id)
             if entry["question"] != question["id"] or "sheet_of" in entry:
                 raise self._unknown_file(file_id)
-            files.append({"path": self._path(entry), "name": entry["name"], "kind": entry["kind"], "size": entry["size"],
-                          "sheet": self._path(self._upload(entry["sheet"])) if entry["sheet"] else None,
+            path, sheet = self._path(entry), self._path(self._upload(entry["sheet"])) if entry["sheet"] else None
+            if not all(os.path.isfile(needed) for needed in (path, sheet) if needed):
+                raise self._unknown_file(file_id)
+            files.append({"path": path, "name": entry["name"], "kind": entry["kind"], "size": entry["size"], "sheet": sheet,
                           "seconds": entry["seconds"]})
         return files
-
-    def _upload(self, file_id):
-        if file_id not in self.uploads:
-            raise self._unknown_file(file_id)
-        return self.uploads[file_id]
-
-    @staticmethod
-    def _unknown_file(file_id):
-        return OrcError("file_not_found", "Có file không còn được lưu trên máy này. Hãy bỏ file đó rồi thêm lại.", file=file_id)
-
-    def _path(self, entry):
-        return os.path.join(self.files_dir, entry["file"])
 
     def _drop_files(self, ids, change):
         """Delete from disk only after the change that forgets them is saved."""
@@ -236,6 +343,8 @@ class Store:
     # --- changes ---
 
     def _commit(self, change):
+        if not os.path.isdir(os.path.dirname(self.path)):  # writing would bring a deleted project back
+            raise OrcError("store_failed", "Không lưu được vì thư mục của dự án này không còn trên máy.")
         data = copy.deepcopy(self._data)
         result = change(data)
         try:
@@ -247,20 +356,15 @@ class Store:
 
     def _close(self, data, question_id, status, answer, delivered):
         question = self._find(data, question_id)
-        question.update(status=status, answer=answer, closed_at=self.now())
+        question.update(status=status, answer=answer)
+        if question["closed_at"] is None:  # the first time counts: the history keeps its order
+            question["closed_at"] = self.now()
         if delivered:
             self._mark_read(question)
 
     def _mark_read(self, question):
         if not question["delivered"]:
             question.update(delivered=True, delivered_at=self.now())
-
-    @staticmethod
-    def _find(data, question_id):
-        for question in data["questions"]:
-            if question["id"] == question_id:
-                return question
-        raise OrcError("question_not_found", "Không tìm thấy câu hỏi này.", id=question_id)
 
     @staticmethod
     def _require_open(question):

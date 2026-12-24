@@ -1,10 +1,8 @@
 """`orc.py inbox ...` and the hook script as separate processes, with a real detached server and no browser."""
-import http.client
 import json
 import os
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 import tempfile
@@ -12,14 +10,9 @@ import time
 import unittest
 from unittest import mock
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PLUGIN = os.path.join(REPO, "plugins", "github-orchestrator")
-SCRIPTS = os.path.join(PLUGIN, "scripts")
-sys.path.insert(0, SCRIPTS)
+from inbox_case import ORC, PLUGIN, CommandCase
+from orclib.inboxlib import client, commands
 
-from orclib.inboxlib import client, commands  # noqa: E402
-
-ORC = os.path.join(SCRIPTS, "orc.py")
 HOOK = os.path.join(PLUGIN, "hooks", "orc-hook.sh")
 HOOKS_JSON = os.path.join(PLUGIN, "hooks", "hooks.json")
 
@@ -34,62 +27,7 @@ def find_sh():
     return shutil.which("sh")
 
 
-def remove_tree(path):
-    """Windows refuses read-only files (git objects) and files a process that is just ending still has open."""
-    def retry(remove, name, _error):
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                os.chmod(name, stat.S_IWRITE)
-                return remove(name)
-            except PermissionError:
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.02)
-    shutil.rmtree(path, onerror=retry)
-
-
 SH = find_sh()
-
-
-class CommandCase(unittest.TestCase):
-    def setUp(self):
-        folder = tempfile.mkdtemp(prefix="orc inbox ")
-        self.addCleanup(remove_tree, folder)
-        self.root = os.path.join(folder, "cửa hàng")
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "GIT_"))}
-        self.env.update(ORC_INBOX_OPEN="0", CLAUDE_CODE_SESSION_ID="s1")
-        subprocess.run(["git", "init", "-q", self.root], check=True, env=self.env)
-        self.state = os.path.join(self.root, ".git", "orc", "inbox")
-        self.addCleanup(client.stop, self.state)
-
-    def popen(self, *args, **options):
-        return subprocess.Popen([sys.executable, options.get("script", ORC), "inbox"] + list(args),
-                                cwd=options.get("cwd", self.root),
-                                env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-
-    def finish(self, process, stdin=b""):
-        out, err = process.communicate(stdin, timeout=20)
-        self.assertEqual(err.decode("utf-8", "replace"), "")
-        data = json.loads(out.decode("utf-8"))
-        self.assertEqual(process.returncode == 0, data["ok"])
-        return data
-
-    def orc(self, *args, **options):
-        return self.finish(self.popen(*args, **options), options.get("stdin", b""))
-
-    def ask(self, *questions, **options):
-        path = os.path.join(self.root, "questions.json")
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump({"questions": list(questions) or [{"text": "Tên là gì?"}]}, handle)
-        return self.orc("ask", "--file", path, **options)
-
-    def answer(self, question, text):
-        client.connect(self.state).call("answer", {"id": question, "choices": [], "text": text})
-
-    def info(self):
-        with open(os.path.join(self.state, "server.json"), encoding="utf-8") as handle:
-            return json.load(handle)
 
 
 class LifecycleTest(CommandCase):
@@ -124,11 +62,7 @@ class LifecycleTest(CommandCase):
         self.orc("start")
         question, _ = self.ask({"text": "Một?"}, {"text": "Hai?"})["ids"]
         self.answer(question, "đã trả lời")
-        with open(os.path.join(self.state, "server.json"), encoding="utf-8") as handle:
-            os.kill(json.load(handle)["pid"], 9)
-        deadline = time.monotonic() + 5
-        while client.connect(self.state) and time.monotonic() < deadline:
-            time.sleep(0.02)
+        self.kill_server()
         self.assertEqual(self.orc("wait")["error"], "inbox_stopped")
         listed = self.orc("list")
         self.assertEqual((listed["running"], len(listed["questions"])), (False, 2))
@@ -187,9 +121,10 @@ class LifecycleTest(CommandCase):
         self.ask()
         token = self.info()["token"]
         self.orc("stop")
-        for name in os.listdir(self.state):
-            with open(os.path.join(self.state, name), "rb") as handle:
-                self.assertNotIn(token.encode(), handle.read(), name)
+        for folder in (self.state, self.user):
+            for name in os.listdir(folder):
+                with open(os.path.join(folder, name), "rb") as handle:
+                    self.assertNotIn(token.encode(), handle.read(), name)
 
 
 class StaleFileTest(unittest.TestCase):
@@ -214,8 +149,9 @@ class StaleFileTest(unittest.TestCase):
 class BrowserTest(CommandCase):
     def test_opened_only_when_no_page_is_there(self):
         args = mock.Mock(session="s1")
-        with mock.patch.object(commands, "state_dir", return_value=self.state), \
-                mock.patch.object(client, "open_browser", return_value=True) as opener:
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        with mock.patch.object(client, "open_browser", return_value=True) as opener:
             first, second = commands.start(args), commands.start(args)
         self.assertEqual((first["opened_page"], second["opened_page"]), (True, False))
         self.assertEqual((first["warnings"], second["warnings"]), ([], []))
@@ -246,14 +182,7 @@ class HookTest(CommandCase):
         self.assertEqual((done.returncode, done.stdout), (0, b""))
 
     def attention(self):
-        inbox = client.connect(self.state)
-        connection = http.client.HTTPConnection("127.0.0.1", inbox.port, timeout=5)
-        connection.request("GET", "/api/stream", headers={client.TOKEN_HEADER: inbox.token})
-        response = connection.getresponse()
-        items = json.loads(response.readline().decode("utf-8"))["attention"]
-        response.close()
-        connection.close()
-        return [item["folder"] for item in items]
+        return [item["folder"] for item in self.page_state()["attention"]]
 
     def test_silent_without_a_server(self):
         self.hook("notify", "Notification")

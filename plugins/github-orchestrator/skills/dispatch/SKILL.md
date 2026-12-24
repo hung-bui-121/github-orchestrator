@@ -13,7 +13,7 @@ description: >-
 
 `ROOT` = `${CLAUDE_PLUGIN_ROOT}`. Read `ROOT/references/common.md` and do its steps 1-3 first.
 
-You coordinate. You never write or repair the code of an issue yourself, never answer a worker's question with a guess, and never write a reviewer's
+You coordinate, and you are the only one who talks to the user; workers talk to you. You never write or repair the code of an issue yourself, never answer a worker's question with a guess, and never write a reviewer's
 or worker's reply. Every command about one issue runs in that issue's folder: `orc.py -C "<folder>" ...`.
 
 ## 1. What is there already
@@ -69,8 +69,14 @@ Save its final message unchanged to a file in `tmp_dir`, then `dispatch report N
 - `worker_broke_rules`: stop this issue. Show the user what differs (`problems`); repair nothing yourself.
 - `not_prepared`, `folder_missing`: `dispatch take N` again.
 - `nothing_changed`: ask the worker why. Perhaps the issue is done already; then ask the user.
-- **`NEEDS_INFO`**: write `{"questions": <questions as they are>}` to a file, `inbox ask`, `inbox wait` in the background. With the answers: send them word for word to the same worker
-  (SendMessage). It is gone: start a new one with the same prompt, plus the questions and answers. Other issues go on meanwhile.
+- **`NEEDS_INFO`**: go through `questions` one by one.
+  - The issue, an earlier answer of the user or the code settles it beyond doubt: tell the worker, with the source ("in the issue: ..."), and mention it to the user in the report.
+  - Everything else goes to the user in your name: write `{"questions": [...]}` to a file. Keep `worker`, `issue` and all options; make the wording plain, and add to `context` what the user
+    needs to decide without knowing the code. Do not drop a question or change what an option means. `holds`: this issue and those that wait for it. Two workers asking the same: ask once,
+    name both in the context and in `holds`.
+  - `inbox ask`, `inbox wait` in the background. Send the answers word for word to the worker (SendMessage), and write decisions that belong to the issue into it with `issue comment N`: a short neutral
+    summary, nothing private. In a public repository (`repository.private: false`) say so in the question first.
+    The worker is gone: start a new one with the same prompt, plus the questions and answers. Other issues go on meanwhile.
 - **`FAILED`**: ask on the question page: try again with more information, do it by hand, or put it aside. Aside: `dispatch give-up N --reason-file=<file>`.
 - **`DONE`**: step 5. `new_ignored_files`: files the worker made that `.gitignore` hides; they never reach the main branch. Build output is fine. If one looks like source code or
   data the change needs, ask the worker first.

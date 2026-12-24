@@ -1,7 +1,7 @@
-"""The question page's web server: one detached process per repository, on 127.0.0.1 only.
+"""The question page's web server: one detached process per user, on 127.0.0.1 only.
 
-`Hub` (hub.py) holds the shared state; the handler only translates HTTP to Hub calls.
-Run as `python -m orclib.inboxlib.server <state directory>` (see client.spawn).
+`Dashboard` holds the shared state and one `Hub` per project; the handler only translates HTTP to their calls.
+Run as `python -m orclib.inboxlib.server <the user's folder>` (see client.spawn).
 """
 import base64
 import contextlib
@@ -19,15 +19,13 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .. import VERSION, filelock, media
-from ..core import OrcError, read_json, write_json
-from .hub import Hub
-from .store import Store
+from .. import VERSION, media
+from ..core import OrcError, write_json
+from .dashboard import Dashboard
+from .runfiles import HANDOVER_NAME, INFO_NAME, acquire_lock, handed_over, remove
 from .uploads import CHUNK_BYTES, ClientGone
 
 APP = "github-orchestrator-inbox"
-INFO_NAME = "server.json"
-LOCK_NAME = "server.lock"
 TOKEN_HEADER = "X-Orc-Token"
 PAGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "inbox", "index.html")
 
@@ -39,17 +37,19 @@ MAX_UPLOAD_DISCARD = max(media.MAX_BYTES.values())
 CONTENT_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
                  ".svg": "image/svg+xml", ".mp4": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm"}
 SOCKET_TIMEOUT = 30
-LOCK_WAIT_SECONDS = 5       # a server that is stopping keeps the lock until its process ends
 
 # Raise when commands and server of different versions can no longer talk. `ping` and `stop` must keep working across
 # all versions: they are how a newer command replaces an older server.
-PROTOCOL = 1
-# Left behind for the server that takes over: with the same port and token, open pages just connect again.
-HANDOVER_NAME = "handover.json"
-HANDOVER_SECONDS = 60
+PROTOCOL = 2
+# Protocol 1 knew one server per project. Its commands get their refusal from this server, but what was started before the
+# update may finish: a `wait` in the background, and the hooks of a session that is still open. See Handler._from_before.
+FIRST_PROTOCOL = 1
+OLD_COMMANDS = {"/api/wait": "/api/wait", "/api/delivered": "/api/delivered", "/api/notify": "/api/notify",
+                "/api/clear": "/api/clear", "/api/session-end": "/api/session-end", "/api/stop": "/api/close"}
 BIND_ATTEMPTS = 10
 
 STATUS = {"forbidden": 403, "not_found": 404, "question_not_found": 404, "file_not_found": 404, "file_not_readable": 404,
+          "project_not_open": 404, "project_not_found": 404, "project_locked": 409, "plugin_outdated": 409,
           "already_answered": 409, "no_longer_needed": 409, "too_many_files": 409,
           "body_too_large": 413, "attachment_too_large": 413, "store_failed": 500, "inbox_stopped": 503}
 
@@ -104,7 +104,16 @@ def _str(body, name):
     return value
 
 
+def _optional(body, name):
+    return None if body.get(name) is None else _str(body, name)
+
+
+def _details(body):
+    return dict({name: _str(body, name) for name in ("directory", "name", "folder")}, repository=_optional(body, "repository"))
+
+
 class Handler(BaseHTTPRequestHandler):
+    old_project = ""  # set when a command of protocol 1 talks to us
     server_version = "orc"
     sys_version = ""
     timeout = SOCKET_TIMEOUT
@@ -114,34 +123,49 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._serve({"/api/ping": lambda body: {"app": APP, "pid": os.getpid(), "version": VERSION,
-                                                "protocol": PROTOCOL}})
+                                                "protocol": FIRST_PROTOCOL if self.old_project else PROTOCOL}})
 
     def do_POST(self):
-        hub = self.server.hub
-        self._serve({
-            "/api/register": lambda b: hub.register(_str(b, "session"), b.get("open_page") is True, _pid(b)),
-            "/api/page-failed": lambda b: hub.page_failed(),
-            "/api/ask": lambda b: hub.ask(_str(b, "session"), b.get("questions"), _pid(b), _str(b, "folder")),
-            "/api/wait": lambda b: hub.wait(_str(b, "session"), _str(b, "waiter"), b.get("first") is True, pid=_pid(b)),
-            "/api/delivered": lambda b: hub.delivered(b.get("ids") if isinstance(b.get("ids"), list) else []),
-            "/api/resolve": lambda b: hub.resolve(_int(b, "id"), _str(b, "answer")),
-            "/api/discard": lambda b: hub.discard(_int(b, "id")),
-            "/api/questions": lambda b: hub.questions(_str(b, "session")),
-            "/api/notify": lambda b: hub.notify(_str(b, "session"), _str(b, "folder")),
-            "/api/clear": lambda b: hub.clear(_str(b, "session")),
-            "/api/session-end": lambda b: hub.session_end(_str(b, "session"), _pid(b)),
-            "/api/stop": lambda b: hub.stop(b.get("replacing") is True),
-            "/api/answer": lambda b: hub.answer(_int(b, "id"), b.get("choices"), _str(b, "text"), b.get("fields"),
-                                               b.get("files")),
-            "/api/upload/remove": lambda b: hub.remove_upload(_str(b, "file")),
-            "/api/dismiss": lambda b: hub.dismiss(_int(b, "id")),
-        })
+        board = self.server.dashboard
+
+        def hub(body):
+            return board.hub(_str(body, "project"))
+        for_commands = {
+            "/api/register": lambda b: board.register(_details(b), _str(b, "session"), _pid(b), b.get("open_page") is True),
+            "/api/page-failed": lambda b: board.page_failed(),
+            "/api/ask": lambda b: board.ask(_str(b, "project"), _str(b, "session"), b.get("questions"), _pid(b),
+                                            _str(b, "folder")),
+            "/api/wait": lambda b: hub(b).wait(_str(b, "session"), _str(b, "waiter"), b.get("first") is True, pid=_pid(b)),
+            "/api/delivered": lambda b: hub(b).delivered(b.get("ids") if isinstance(b.get("ids"), list) else []),
+            "/api/resolve": lambda b: hub(b).resolve(_int(b, "id"), _str(b, "answer")),
+            "/api/discard": lambda b: hub(b).discard(_int(b, "id")),
+            "/api/questions": lambda b: hub(b).questions(_str(b, "session")),
+            "/api/notify": lambda b: hub(b).notify(_str(b, "session"), _str(b, "folder")),
+            "/api/clear": lambda b: hub(b).clear(_str(b, "session")),
+            "/api/session-end": lambda b: board.session_end(_str(b, "project"), _str(b, "session"), _pid(b)),
+            "/api/close": lambda b: board.close(_str(b, "project")),
+            "/api/stop": lambda b: board.stop(b.get("replacing") is True),
+        }
+        if self.path in for_commands and self.headers.get("Origin") is not None:
+            for_commands = {self.path: self._refuse}  # browsers name the origin of every POST: this one is from a web page
+        self._serve(dict(for_commands, **{
+            "/api/answer": lambda b: hub(b).answer(_int(b, "id"), b.get("choices"), _str(b, "text"), b.get("fields"),
+                                                  b.get("files")),
+            "/api/upload/remove": lambda b: hub(b).remove_upload(_str(b, "file")),
+            "/api/dismiss": lambda b: hub(b).dismiss(_int(b, "id")),
+            "/api/history": lambda b: board.history(_optional(b, "project"), _str(b, "text"), _optional(b, "before")),
+            "/api/theme": lambda b: board.set_theme(b.get("theme")),
+        }))
+
+    @staticmethod
+    def _refuse(_body):
+        raise OrcError("forbidden", "Yêu cầu bị từ chối.")
 
     def _serve(self, routes):
         path, _, query = self.path.partition("?")
         self.unread, self.discard_limit = 0, MAX_DISCARD
         try:
-            with self.server.hub.serving():
+            with self.server.dashboard.serving():
                 try:
                     if self.command == "POST":
                         self.unread = self._content_length()
@@ -162,7 +186,9 @@ class Handler(BaseHTTPRequestHandler):
                         return self._file(self._parse_query(query))
                     if self.path not in routes:
                         raise OrcError("not_found", "Không có địa chỉ này.")
-                    self._json(200, routes[self.path](self._parse(raw) if raw is not None else {}) or {})
+                    body = self._parse(raw) if raw is not None else {}
+                    route = self._from_before(body) if self.old_project and raw is not None else self.path
+                    self._json(200, routes[route](body) or {})
                 except OrcError as error:
                     self._discard()
                     self._json(STATUS.get(error.code, 400),
@@ -178,18 +204,26 @@ class Handler(BaseHTTPRequestHandler):
             raise OrcError("forbidden", "Yêu cầu bị từ chối.")
 
     def _check_token(self):
-        given = self.headers.get(TOKEN_HEADER, "").encode("utf-8", "replace")
-        if not hmac.compare_digest(given, self.server.token.encode()):
+        given, _, self.old_project = self.headers.get(TOKEN_HEADER, "").partition(".")  # see Claim.point
+        if not hmac.compare_digest(given.encode("utf-8", "replace"), self.server.token.encode()):
             raise OrcError("forbidden", "Đường dẫn này đã cũ hoặc không đúng.")
 
+    def _from_before(self, body):
+        """The route for a command of protocol 1, which does not name its project."""
+        if self.path not in OLD_COMMANDS:
+            raise OrcError("plugin_outdated", "Trang câu hỏi đang chạy bằng bản plugin mới hơn phiên này. Hãy mở lại Claude "
+                                              "Code để dùng bản mới.", running=VERSION)
+        body["project"] = self.old_project
+        return OLD_COMMANDS[self.path]
+
     def _sign_in(self, body):
-        if not self.server.hub.redeem(_str(body, "ticket")):
+        if not self.server.dashboard.redeem(_str(body, "ticket")):
             raise OrcError("forbidden", "Đường dẫn này đã cũ hoặc đã được dùng.")
         return {"token": self.server.token}
 
     def _upload(self, query):
         """The body is the file itself. Reading stops at the announced length, which `media` has checked by then."""
-        hub, length = self.server.hub, self.unread
+        hub, length = self.server.dashboard.hub(query.get("project", "")), self.unread
         if "sheet_of" in query:
             return hub.upload_sheet(query["sheet_of"], _number(query, "seconds"), length, self._read)
         return hub.upload(int(_number(query, "question")), query.get("name", ""), length, self._read)
@@ -197,8 +231,14 @@ class Handler(BaseHTTPRequestHandler):
     def _file(self, query):
         """An image or a video by id. It cannot be opened as a page: that request has no token, and the policy forbids
         everything in case it had."""
-        found = media.inspect(self.server.hub.file_path(query.get("id", "")))  # again: it may have changed on disk
-        with open(found.path, "rb") as handle:
+        path = self.server.dashboard.file_path(query.get("project", ""), query.get("id", ""))
+        try:
+            found = media.inspect(path)  # again: it may have changed on disk
+            handle = open(path, "rb")
+        except (OrcError, OSError) as error:  # their messages name the path
+            raise OrcError(getattr(error, "code", "file_not_readable"), "Không mở được file này: file đã bị xóa, đã đổi hoặc "
+                                                                       "không còn là ảnh, video.")
+        with handle:
             self._headers(200, CONTENT_TYPES[found.extension], found.size)
             self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
             self.send_header("Content-Disposition", "attachment")
@@ -270,6 +310,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _page(self):
         html, policy = self.server.page
+        html = html.replace(b"<html", b'<html data-theme="%s"' % self.server.dashboard.settings.theme.encode(), 1)
         self._headers(200, "text/html; charset=utf-8", len(html))
         self.send_header("Content-Security-Policy", policy)
         self.end_headers()
@@ -278,7 +319,7 @@ class Handler(BaseHTTPRequestHandler):
     def _stream(self):
         self._headers(200, "application/x-ndjson; charset=utf-8")
         self.end_headers()
-        self.server.hub.stream(self.connection, self.wfile.write)
+        self.server.dashboard.stream(self.connection, self.wfile.write)
 
 
 class Server(ThreadingHTTPServer):
@@ -289,11 +330,14 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
     allow_reuse_port = False
 
-    def __init__(self, hub, page=None, port=0, token=None):
-        self.hub = hub
+    def __init__(self, dashboard, page=None, port=0, token=None):
+        self.dashboard = dashboard
         self.page = page or load_page()
         self.token = token or secrets.token_urlsafe(24)
         super().__init__(("127.0.0.1", port), Handler)
+        # Forward slashes on Windows: the hook script reads this path without a JSON parser.
+        python = sys.executable.replace("\\", "/") if os.name == "nt" else sys.executable
+        dashboard.address = {"port": self.server_port, "token": self.token, "pid": os.getpid(), "python": python}
 
     def server_bind(self):
         # HTTPServer.server_bind also does a reverse DNS lookup, which can take seconds.
@@ -307,75 +351,49 @@ class Server(ThreadingHTTPServer):
 
 # --- process ---------------------------------------------------------------------------------------------------------
 
-def acquire_lock(directory, seconds=LOCK_WAIT_SECONDS, give_up=lambda: False):
-    """An open file holding an OS lock until this process ends, or None while another server has it."""
-    return filelock.acquire(os.path.join(directory, LOCK_NAME), seconds, give_up)
-
-
-def project_name(directory):
-    """<project>/.git/orc/inbox -> <project>"""
-    common = os.path.dirname(os.path.dirname(os.path.abspath(directory)))
-    parent, name = os.path.split(common)
-    return os.path.basename(parent) if name == ".git" else name
-
-
-def _remove(path):
-    """Best effort: a client may be reading the file right now, which blocks deleting it on Windows."""
-    for _ in range(20):
-        try:
-            os.remove(path)
-            return
-        except FileNotFoundError:
-            return
-        except OSError:
-            time.sleep(0.02)
-
-
-def _handed_over(path):
-    """(port, token) of the server that is being replaced, or None."""
-    try:
-        info = read_json(path)
-        fresh = time.time() - os.path.getmtime(path) < HANDOVER_SECONDS
-        return (int(info["port"]), str(info["token"])) if fresh else None
-    except (OrcError, OSError, ValueError, TypeError, KeyError):
-        return None
-
-
-def _bind(hub, handed_over):
+def _bind(dashboard, address):
+    """`address`: (port, token) of the server that is being replaced, or None."""
     page = load_page()
-    for _ in range(BIND_ATTEMPTS if handed_over else 0):
+    for _ in range(BIND_ATTEMPTS if address else 0):
         try:
-            server = Server(hub, page, *handed_over)
-            hub.expect_pages()
+            server = Server(dashboard, page, *address)
+            dashboard.expect_pages()
             return server
         except OSError:
             time.sleep(0.1)
-    return Server(hub, page)  # after a failed handover the old pages are lost and a new one is opened
+    # After a failed handover the old pages are lost and a new one is opened.
+    if dashboard.settings.port:
+        with contextlib.suppress(OSError):  # taken by another program
+            return Server(dashboard, page, dashboard.settings.port)
+    return Server(dashboard, page)
 
 
-def main(directory):
-    info, handover = os.path.join(directory, INFO_NAME), os.path.join(directory, HANDOVER_NAME)
+def main(folder):
+    info = os.path.join(folder, INFO_NAME)
     # Locked with the file present: another server is running. Without the file it is about to end, so wait for that.
-    lock = acquire_lock(directory, give_up=lambda: os.path.exists(info))
+    lock = acquire_lock(folder, give_up=lambda: os.path.exists(info))
     if lock is None:
         return
-    hub = Hub(Store(directory), project_name(directory), build=VERSION)
-    server = _bind(hub, _handed_over(handover))
-    # Forward slashes on Windows: the hook script reads this path without a JSON parser.
-    python = sys.executable.replace("\\", "/") if os.name == "nt" else sys.executable
-    write_json(info, {"port": server.server_port, "token": server.token, "pid": os.getpid(), "python": python})
-    _remove(handover)
+    dashboard = Dashboard(folder, build=VERSION)
+    address = handed_over(folder)
+    server = _bind(dashboard, address)
+    dashboard.settings.save(port=server.server_port)
     threading.Thread(target=server.serve_forever, args=(0.1,), daemon=True).start()
     try:
-        hub.run_until_stopped(lambda: os.path.exists(info))
+        write_json(info, dashboard.address)
+        dashboard.reopen(address is not None)
+        # Last: as long as it is there, a `wait` of another project looks for this server.
+        remove(os.path.join(folder, HANDOVER_NAME))
+        dashboard.run_until_stopped(lambda: os.path.exists(info))
     finally:
-        if hub.replacing:
+        if dashboard.replacing:
             with contextlib.suppress(OSError):
-                write_json(handover, {"port": server.server_port, "token": server.token})
-        _remove(info)
-        hub.drain()
+                write_json(os.path.join(folder, HANDOVER_NAME), {"port": server.server_port, "token": server.token})
+        remove(info)
+        dashboard.drain()
         server.shutdown()
         server.server_close()  # the port has to be free before the next server gets the lock
+        dashboard.release()
         lock.close()
 
 

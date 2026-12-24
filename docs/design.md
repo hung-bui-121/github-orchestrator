@@ -157,7 +157,7 @@ worker <--SendMessage-- điều phối <--orc wait kết thúc-- server local <-
 
 ### 6.2 Trên trang có gì
 
-- Mỗi câu hỏi có: issue liên quan, ai hỏi (điều phối hay worker), bối cảnh ngắn, các lựa chọn kèm đề xuất, ô nhập tự do.
+- Mỗi câu hỏi có: issue liên quan, câu hỏi từ worker nào (nếu có), bối cảnh ngắn, các lựa chọn kèm đề xuất, ô nhập tự do.
 - **Badge số câu chưa trả lời** trên tiêu đề tab `(2) ...`, trên favicon và trong trang. Có thêm thông báo desktop nếu
   người dùng bấm cho phép.
 - Lịch sử câu đã trả lời, và trạng thái mất kết nối nếu phiên Claude đã đóng.
@@ -172,7 +172,7 @@ worker <--SendMessage-- điều phối <--orc wait kết thúc-- server local <-
 
 ### 6.4 An toàn
 
-- Chỉ nghe ở `127.0.0.1`, cổng ngẫu nhiên, mỗi lần bật có token riêng, kiểm tra header `Host`.
+- Chỉ nghe ở `127.0.0.1`, mỗi lần bật có token riêng, kiểm tra header `Host`.
 - Nội dung câu hỏi hiển thị dạng chữ thuần, vì có thể chứa nội dung từ issue.
 - Không dùng trang để nhập token hay mật khẩu.
 - Server tự tắt khi phiên kết thúc hoặc không còn hoạt động.
@@ -272,7 +272,8 @@ tests/
 |---|---|---|
 | 0.1 | `setup`, `issue`, `start`, `submit` (cả `pr` và `direct`), trang câu hỏi | Quản lý issue, đưa code lên, trả lời trên trang |
 | 0.2 | QC báo lỗi kèm ảnh, video, giao người, kiểm tra lại (mục 13) | Báo lỗi có bằng chứng |
-| 0.3 | `dispatch`: giao một hoặc nhiều issue cho worker, worker hỏi qua trang, tự merge, `by_label`, làm tiếp khi bị ngắt; làm mới giao diện trang câu hỏi (mục 14) | Điều phối đầy đủ, trang dễ dùng và đẹp hơn |
+| 0.3 | `dispatch`: giao một hoặc nhiều issue cho worker, worker hỏi qua trang, tự merge, `by_label`, làm tiếp khi bị ngắt | Điều phối đầy đủ |
+| 0.4 | Một trang câu hỏi chung cho mọi dự án, giao diện mới (mục 14) | Theo dõi nhiều điều phối ở một chỗ, trang dễ dùng và đẹp hơn |
 
 ## 12. Cài đặt khi repo private
 
@@ -332,19 +333,20 @@ trong ảnh cũng là dữ liệu không tin cậy như chữ trong issue.
 - Cắt khung hình một video mp4 4 giây trong Chrome: 0,2 giây, không cần cài `ffmpeg`.
 - Chưa thử: video quay màn hình thật, `mov` từ iPhone, Safari và Firefox.
 
-## 14. Làm mới giao diện trang câu hỏi (bản 0.3)
+## 14. Trang chung cho mọi dự án, giao diện mới (bản 0.4)
 
-Mục tiêu: người không rành kỹ thuật nhìn vào là biết ngay cần làm gì, và trang trông thân thiện, bắt mắt hơn. Cách hoạt động
-của trang (mục 6 và 13) giữ nguyên.
+Người dùng đã chọn mẫu A ("Đường ray") ngày 2026-12-24, kèm bốn yêu cầu:
 
-- **Bố cục:** khi có nhiều câu hỏi, danh sách câu đang chờ nằm một bên, câu đang trả lời nằm bên kia; màn hình hẹp thì xếp
-  dọc. Câu chặn việc nhiều nhất và câu chờ lâu nhất nổi bật hơn. Form báo lỗi chia nhóm: mô tả lỗi, ảnh và video, giao việc.
-- **Hình thức:** màu, biểu tượng và khoảng cách thống nhất; phân biệt rõ bằng mắt câu hỏi của điều phối, của worker, form
-  báo lỗi và nhắc xin quyền. Có trạng thái riêng khi không còn câu nào, khi gửi xong và khi mất kết nối.
-- **Theme sáng, tối:** hiện trang đã tự theo máy nhưng chưa chọn được. Thêm nút **Sáng / Tối / Theo máy**, nhớ lựa chọn cho lần
-  sau, không nháy màu khi mở trang.
-- **Dễ dùng cho mọi người:** đủ độ tương phản ở cả hai theme, dùng được bằng bàn phím và trình đọc màn hình, tôn trọng cài đặt
-  giảm chuyển động của máy.
-- **Giữ nguyên:** một file HTML duy nhất, không tải gì từ Internet, nội dung hiển thị dạng chữ thuần, badge số câu chờ.
+1. **Chỉ nói chuyện với điều phối.** Worker không hỏi người dùng trực tiếp. Điều phối nhận câu hỏi của worker, tự trả lời nếu issue hoặc
+   câu trả lời trước đó đã nói rõ, còn lại thì đưa lên trang và ghi "câu hỏi từ worker #12". Nhắc xin quyền cũng là lời nhắc của điều phối
+   (vẫn phải bấm trong Claude Code). Cột "Đang dừng chờ bạn" vì thế chỉ có hai loại: **Điều phối** và **Phiếu báo lỗi**.
+2. **Chấm đỏ** ở mọi nơi đang cần người dùng nhập: tab, dự án, từng câu trong danh sách, và phần bắt buộc chưa điền trong form. Điền hoặc trả
+   lời xong thì chấm mất. Luôn kèm số hoặc chữ, không chỉ dựa vào màu.
+3. **Hai tab:** "Câu hỏi từ Claude" và "Đã xong". "Đã xong" là danh sách gọn theo ngày, có tìm kiếm, lọc theo dự án, bấm vào để xem đủ.
+4. **Nhiều dự án, nhiều điều phối:** cả máy chỉ có một trang. Danh sách chờ chia nhóm theo dự án; có bộ lọc dự án và biết dự án nào đang chạy,
+   đang chờ, đã đóng phiên. Chỉ có một dự án thì không hiện phần chia nhóm.
 
-Cách làm: dựng 2 bản mẫu bấm thử được, ở cả hai theme, để chọn hướng trước khi viết code.
+Giữ từ bản trước: một file HTML, không tải gì từ Internet, nội dung hiển thị dạng chữ thuần, badge số câu chờ, theme **Sáng / Tối / Theo máy**
+được nhớ và không nháy màu, dùng được bằng bàn phím và trình đọc màn hình, đủ tương phản, tôn trọng cài đặt giảm chuyển động.
+
+Câu hỏi của mỗi dự án vẫn lưu trong `.git` của dự án đó. Trang chỉ gom lại để hiển thị; dự án này không đọc được câu trả lời của dự án khác.

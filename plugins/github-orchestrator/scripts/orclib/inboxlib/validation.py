@@ -11,7 +11,8 @@ MAX_TEXT = 2000
 MAX_CONTEXT = 6000
 MAX_LABEL = 300
 MAX_DESCRIPTION = 1000
-MAX_ASKED_BY = 60
+MAX_NAME = 60
+MAX_HOLDS = 10
 MAX_ANSWER = 10000
 MAX_FIELDS = 12
 MAX_FIELD_OPTIONS = 500  # for example everybody who can be assigned to an issue
@@ -19,11 +20,14 @@ MAX_FILES = 20
 MAX_SHOW = 40
 MAX_SUBMIT = 60
 
+QUESTION, REPORT = "question", "report"
 TEXT, LINES, SELECT = "text", "lines", "select"
 MAX_VALUE = {TEXT: 1000, LINES: MAX_ANSWER, SELECT: MAX_LABEL}
 
-QUESTION_KEYS = {"text", "context", "issue", "asked_by", "options", "multi", "allow_text", "fields", "files", "show",
-                 "submit"}
+# `asked_by` is what plugins before 0.4 wrote; it is ignored.
+QUESTION_KEYS = {"text", "context", "issue", "kind", "worker", "holds", "asked_by", "options", "multi", "allow_text",
+                 "fields", "files", "show", "submit"}
+HOLDS_KEYS = {"issue", "title"}
 OPTION_KEYS = {"label", "description", "recommended"}
 FIELD_KEYS = {"name", "label", "type", "required", "value", "hint", "options"}
 FIELD_OPTION_KEYS = {"value", "label"}
@@ -56,6 +60,13 @@ def _flag(source, name, default, index):
     return value
 
 
+def _issue(source, name, index):
+    number = source.get(name)
+    if number is not None and (isinstance(number, bool) or not isinstance(number, int) or number < 1):
+        _invalid(index, "`%s` phải là số của issue" % name)
+    return number
+
+
 def _keys(source, allowed, index):
     unknown = sorted(str(key) for key in set(source) - allowed)
     if unknown:
@@ -86,7 +97,7 @@ def _field(raw, index):
     if not isinstance(raw, dict):
         _invalid(index, "mỗi mục trong `fields` phải là một object")
     _keys(raw, FIELD_KEYS, index)
-    name = _string(raw.get("name"), "name", MAX_ASKED_BY, index, required=True)
+    name = _string(raw.get("name"), "name", MAX_NAME, index, required=True)
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name):
         _invalid(index, "`name` của mục nhập chỉ gồm chữ không dấu, số, `_` và `-`")
     kind = raw.get("type")
@@ -155,10 +166,24 @@ def _show(raw, folder, index):
     return shown
 
 
+def _holds(raw, index):
+    if not isinstance(raw, list) or len(raw) > MAX_HOLDS:
+        _invalid(index, "`holds` phải là danh sách, nhiều nhất %d issue" % MAX_HOLDS)
+    holds = []
+    for item in raw:
+        if not isinstance(item, dict) or item.get("issue") is None:
+            _invalid(index, "mỗi mục trong `holds` phải là một object có `issue` và `title`")
+        _keys(item, HOLDS_KEYS, index)
+        holds.append({"issue": _issue(item, "issue", index),
+                      "title": _string(item.get("title"), "title", MAX_LABEL, index, required=True)})
+    return holds
+
+
 def _extras(item, folder, index):
     """The optional parts. Left out completely when a question does not use them."""
     extras = {"fields": lambda: _fields(item["fields"], index), "files": lambda: _files(item["files"], index),
               "show": lambda: _show(item["show"], folder, index),
+              "holds": lambda: _holds(item["holds"], index),
               "submit": lambda: _string(item["submit"], "submit", MAX_SUBMIT, index)}
     parts = {name: read() for name, read in extras.items() if item.get(name) is not None}
     return {name: value for name, value in parts.items() if value}
@@ -178,9 +203,9 @@ def validate_questions(raw, folder=""):
         if not isinstance(item, dict):
             _invalid(index, "phải là một object")
         _keys(item, QUESTION_KEYS, index)
-        issue = item.get("issue")
-        if issue is not None and (isinstance(issue, bool) or not isinstance(issue, int) or issue < 1):
-            _invalid(index, "`issue` phải là số của issue")
+        kind = item.get("kind", QUESTION)
+        if kind not in (QUESTION, REPORT):
+            _invalid(index, "`kind` phải là question hoặc report")
         multi = _flag(item, "multi", False, index)
         options = _options(item.get("options"), multi, index)
         extras = _extras(item, folder, index)
@@ -190,8 +215,7 @@ def validate_questions(raw, folder=""):
             _invalid(index, "không có lựa chọn nào mà cũng không cho nhập chữ")
         question = {"text": _string(item.get("text"), "text", MAX_TEXT, index, required=True),
                     "context": _string(item.get("context"), "context", MAX_CONTEXT, index),
-                    "issue": issue,
-                    "asked_by": _string(item.get("asked_by"), "asked_by", MAX_ASKED_BY, index) or "orchestrator",
+                    "issue": _issue(item, "issue", index), "kind": kind, "worker": _issue(item, "worker", index),
                     "options": options, "multi": multi, "allow_text": allow_text}
         questions.append(dict(question, **extras))
     return questions

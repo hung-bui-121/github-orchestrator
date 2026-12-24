@@ -63,6 +63,22 @@ def emit(payload):
     sys.stdout.flush()
 
 
+def user_dir():
+    """Where the plugin keeps what belongs to this user and to no single project. It may not exist yet."""
+    home = os.environ.get("ORC_HOME")
+    if home:
+        return os.path.abspath(home)
+    if sys.platform == "win32":
+        parent = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    elif sys.platform == "darwin":
+        parent = os.path.join(os.path.expanduser("~"), "Library", "Application Support")
+    else:
+        parent = os.environ.get("XDG_STATE_HOME", "")
+        if not os.path.isabs(parent):  # the specification says to ignore such a value
+            parent = os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(parent, "github-orchestrator")
+
+
 def read_text(path, newline=None):
     """A UTF-8 text file (a BOM is accepted), with Vietnamese errors for files named by the user.
 

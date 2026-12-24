@@ -1,47 +1,35 @@
-"""inboxlib.server: the hub's rules (with a fake clock) and the HTTP surface, in one process."""
-import http.client
-import json
+"""The rules of one project and of the server's life (with a fake clock), and the HTTP surface, in one process."""
 import os
 import re
-import sys
 import tempfile
 import threading
 import time
 import unittest
 
-SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugins", "github-orchestrator", "scripts")
-sys.path.insert(0, os.path.abspath(SCRIPTS))
-
-from orclib import media  # noqa: E402
-from orclib.core import OrcError  # noqa: E402
-from orclib.inboxlib import server as server_module  # noqa: E402
-from orclib.inboxlib.hub import MAX_PAGES, Hub  # noqa: E402
-from orclib.inboxlib.server import MAX_BODY, Server, load_page, project_name  # noqa: E402
-from orclib.inboxlib.store import Store  # noqa: E402
-from orclib.inboxlib.uploads import MAX_SHEET_BYTES  # noqa: E402
-from orclib.inboxlib.validation import MAX_VALUE  # noqa: E402
-
-QUESTION = {"text": "Chọn gì?", "issue": 12, "options": [{"label": "A"}, {"label": "B"}]}
+from inbox_case import QUESTION, BoardCase, HttpCase, wait_until
+from orclib import media
+from orclib.core import OrcError
+from orclib.inboxlib import server as server_module
+from orclib.inboxlib.dashboard import MAX_PAGES
+from orclib.inboxlib.server import MAX_BODY, load_page
+from orclib.inboxlib.uploads import MAX_SHEET_BYTES
+from orclib.inboxlib.validation import MAX_VALUE
 
 
-class Clock:
-    def __init__(self):
-        self.now = 1000.0
-
-    def __call__(self):
-        return self.now
-
-
-class HubCase(unittest.TestCase):
+class HubCase(BoardCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.clock = Clock()
-        self.hub = Hub(Store(folder.name), "shop", clock=self.clock)
+        super().setUp()
+        self.open()
 
     def poll(self, session, waiter=None, first=True):
         """What one `wait` request returns when it does not have to block."""
         return self.hub.wait(session, waiter or "w-" + session, first, seconds=0)
+
+    def end(self, session):
+        self.board.session_end(self.shop, session)
+
+    def ticket(self):
+        return self.register("shop", "a", open_page=True)["page_ticket"]
 
 
 class WaitTest(HubCase):
@@ -64,7 +52,7 @@ class WaitTest(HubCase):
         question, = self.hub.ask("a", [QUESTION])["ids"]
         self.hub.answer(question, [0], "")
         self.assertEqual(self.poll("b")["status"], "nothing_pending")
-        self.hub.session_end("a")  # nobody else will come for it
+        self.end("a")  # nobody else will come for it
         self.assertEqual(self.poll("b")["status"], "answered")
 
     def test_a_new_wait_replaces_the_old_one(self):
@@ -76,7 +64,7 @@ class WaitTest(HubCase):
 
     def test_stopping_ends_a_wait(self):
         self.hub.ask("a", [QUESTION])
-        self.hub.stop()
+        self.board.stop()
         with self.assertRaises(OrcError) as caught:
             self.poll("a")
         self.assertEqual(caught.exception.code, "inbox_stopped")
@@ -86,50 +74,52 @@ class LifetimeTest(HubCase):
     def test_stops_with_the_last_session(self):
         self.hub.register("a")
         self.hub.register("b")
-        self.hub.session_end("a")
-        self.hub.session_end("unknown")
-        self.assertFalse(self.hub.stopping)
-        self.hub.session_end("b")
-        self.assertTrue(self.hub.stopping)
+        self.end("a")
+        self.end("unknown")
+        self.assertFalse(self.board.stopping)
+        self.end("b")
+        self.assertTrue(self.board.stopping)
 
     def test_a_foreign_session_does_not_stop_it(self):
-        self.hub.session_end("someone")
-        self.assertFalse(self.hub.stopping)
+        self.end("someone")
+        self.assertFalse(self.board.stopping)
 
     def test_stops_after_twelve_quiet_hours(self):
         self.hub.register("a")
         self.clock.now += 12 * 3600 - 1
-        self.assertLessEqual(self.hub.tick(), 1)
-        self.assertFalse(self.hub.stopping)
+        self.assertLessEqual(self.board.tick(), 1)
+        self.assertFalse(self.board.stopping)
         self.clock.now += 2
-        self.hub.tick()
-        self.assertTrue(self.hub.stopping)
+        self.board.tick()
+        self.assertTrue(self.board.stopping)
 
     def test_browser_is_opened_once_and_again_after_a_failure(self):
-        self.assertTrue(self.hub.register("a", True)["page_ticket"])
-        self.assertIsNone(self.hub.ask("a", [QUESTION])["page_ticket"])
-        self.hub.page_failed()
-        self.assertTrue(self.hub.ask("a", [QUESTION])["page_ticket"])
+        def asked():
+            return self.board.ask(self.shop, "a", [QUESTION])["page_ticket"]
+        self.assertTrue(self.ticket())
+        self.assertIsNone(asked())
+        self.board.page_failed()
+        self.assertTrue(asked())
         self.clock.now += 60  # opened, but it never connected or was closed
-        self.assertTrue(self.hub.ask("a", [QUESTION])["page_ticket"])
+        self.assertTrue(asked())
 
     def test_no_second_browser_page_right_after_a_replacement(self):
-        self.hub.expect_pages()
-        self.assertIsNone(self.hub.register("a", True)["page_ticket"])
+        self.board.expect_pages()
+        self.assertIsNone(self.ticket())
 
     def test_tickets_work_once_and_not_forever(self):
-        ticket = self.hub.register("a", True)["page_ticket"]
-        self.assertFalse(self.hub.redeem("guess"))
-        self.assertTrue(self.hub.redeem(ticket))
-        self.assertFalse(self.hub.redeem(ticket))
+        ticket = self.ticket()
+        self.assertFalse(self.board.redeem("guess"))
+        self.assertTrue(self.board.redeem(ticket))
+        self.assertFalse(self.board.redeem(ticket))
         self.clock.now += 60
-        ticket = self.hub.register("a", True)["page_ticket"]
+        ticket = self.ticket()
         self.clock.now += 601
-        self.assertFalse(self.hub.redeem(ticket))
+        self.assertFalse(self.board.redeem(ticket))
 
     def test_nothing_is_changed_after_the_store_was_handed_over(self):
         question, = self.hub.ask("a", [QUESTION])["ids"]
-        self.hub.stop(replacing=True)
+        self.board.stop(replacing=True)
         for change in (lambda: self.hub.answer(question, [0], ""), lambda: self.hub.ask("a", [QUESTION])):
             with self.assertRaises(OrcError) as caught:
                 change()
@@ -154,52 +144,11 @@ class AttentionTest(HubCase):
     def test_reminders_expire(self):
         self.hub.notify("a", "shop")
         self.clock.now += 299
-        self.assertLessEqual(self.hub.tick(), 1)
+        self.assertLessEqual(self.board.tick(), 1)
         self.assertEqual(self.attention(), ["a"])
         self.clock.now += 1
-        self.hub.tick()
+        self.board.tick()
         self.assertEqual(self.attention(), [])
-
-
-class HttpCase(unittest.TestCase):
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.hub = Hub(Store(folder.name), "shop")
-        self.server = Server(self.hub)
-        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
-        self.addCleanup(self.hub.drain)
-        self.addCleanup(self.hub.stop)
-        self.origin = "http://127.0.0.1:%d" % self.server.server_port
-
-    def open(self, method, path, body=None, **headers):
-        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
-        self.addCleanup(connection.close)
-        sent = {"X-Orc-Token": self.server.token}
-        sent.update({name.replace("_", "-"): value for name, value in headers.items()})
-        payload = body if body is None or isinstance(body, bytes) else json.dumps(body).encode("utf-8")
-        connection.request(method, path, payload, {k: v for k, v in sent.items() if v is not None})
-        return connection, connection.getresponse()
-
-    def request(self, method, path, body=None, **headers):
-        _, response = self.open(method, path, body, **headers)
-        return response.status, json.loads(response.read().decode("utf-8"))
-
-    def stream(self):
-        """(connection, next_message) of a page."""
-        connection, response = self.open("GET", "/api/stream")
-        self.assertEqual(response.status, 200)
-
-        def next_message():
-            while True:
-                line = response.readline()
-                if not line:
-                    return None
-                if line.strip():
-                    return json.loads(line.decode("utf-8"))
-        return response, next_message
 
 
 class AccessTest(HttpCase):
@@ -207,18 +156,27 @@ class AccessTest(HttpCase):
         for method, path, body in (("GET", "/api/ping", None), ("GET", "/api/stream", None),
                                    ("POST", "/api/questions", {}), ("POST", "/api/answer", {}),
                                    ("POST", "/api/stop", {})):
-            for headers in ({"X_Orc_Token": None}, {"X_Orc_Token": "x"}, {"X_Orc_Token": "\xe9"},
+            for headers in ({"X_Orc_Token": None}, {"X_Orc_Token": "x"}, {"X_Orc_Token": "." + self.shop}, {"X_Orc_Token": "\xe9"},
                             {"Host": "evil.example"}, {"Host": "localhost:%d" % self.server.server_port},
                             {"Origin": "https://evil.example"}, {"Origin": "null"}):
                 with self.subTest(path=path, headers=headers):
                     status, data = self.request(method, path, body, **headers)
                     self.assertEqual((status, data["error"]), (403, "forbidden"))
-        self.assertFalse(self.hub.stopping)
+        self.assertFalse(self.board.stopping)
         self.assertEqual(self.request("GET", "/api/ping", Origin=self.origin)[0], 200)
+
+    def test_commands_cannot_be_reached_from_a_web_page(self):
+        """Not even from our own page, which has the token."""
+        for path, body in (("/api/register", self.details("other")), ("/api/ask", {"questions": [QUESTION]}),
+                           ("/api/close", {}), ("/api/stop", {}), ("/api/questions", {})):
+            with self.subTest(path=path):
+                self.assertEqual(self.request("POST", path, body, Origin=self.origin)[1]["error"], "forbidden")
+        self.assertEqual((len(self.board.hubs), self.board.stopping, self.hub.store.questions), (1, False, []))
+        self.assertEqual(self.request("POST", "/api/register", self.details("other"))[0], 200)
 
     def test_the_page_itself_is_public_but_guarded(self):
         self.assertEqual(self.request("GET", "/", Host="evil.example")[0], 403)
-        _, response = self.open("GET", "/", X_Orc_Token=None)
+        _, response = self.open_url("GET", "/", X_Orc_Token=None)
         html = response.read().decode("utf-8")
         self.assertEqual(response.status, 200)
         self.assertNotIn(self.server.token, html)
@@ -227,7 +185,7 @@ class AccessTest(HttpCase):
         self.assertIsNone(response.getheader("Set-Cookie"))
 
     def test_a_ticket_buys_the_token_once(self):
-        ticket = self.hub.register("a", True)["page_ticket"]
+        ticket = self.register("shop", "a", open_page=True)["page_ticket"]
 
         def attempt(**headers):
             return self.request("POST", "/api/sign-in", {"ticket": ticket}, X_Orc_Token=None, **headers)
@@ -261,10 +219,9 @@ class PageTest(HttpCase):
             self.assertNotIn("session", shown)
         self.assertEqual(self.request("POST", "/api/answer", {"id": question, "choices": [1], "text": ""})[0], 200)
         for page in pages:
-            state = page()
-            self.assertEqual(state["questions"], [])
-            self.assertEqual(state["history"][0]["answer"], {"choices": ["B"], "text": ""})
-            self.assertFalse(state["history"][0]["delivered"])
+            self.assertEqual(page()["questions"], [])
+        closed, = self.history()["items"]
+        self.assertEqual((closed["answer"], closed["delivered"]), ({"choices": ["B"], "text": ""}, False))
 
     def test_wrong_answers_are_explained(self):
         question = self.ask()
@@ -293,12 +250,10 @@ class PageTest(HttpCase):
     def test_connected_and_closed_pages_are_told_apart(self):
         response, page = self.stream()
         page()
-        self.assertIsNone(self.hub.register("a", True)["page_ticket"])
+        self.assertIsNone(self.register("shop", "a", open_page=True)["page_ticket"])
         response.close()
-        deadline = time.monotonic() + 5
-        while not self.hub.register("a", True)["page_ticket"]:  # noticed without waiting for a heartbeat
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(0.01)
+        # noticed without waiting for a heartbeat
+        wait_until(lambda: self.register("shop", "a", open_page=True)["page_ticket"], seconds=5)
 
     def test_too_many_pages_pause_the_oldest(self):
         pages = [self.stream()[1] for _ in range(MAX_PAGES)]
@@ -328,7 +283,9 @@ class PageFileTest(unittest.TestCase):
     def test_self_contained_and_plain_text_only(self):
         with open(server_module.PAGE_PATH, encoding="utf-8") as handle:
             html = handle.read()
-        for forbidden in (r"https?://", r"innerHTML", r"outerHTML", r"insertAdjacent", r"document\.write", r"\beval\(",
+        # The only address: an issue on GitHub. tests/browser checks what may become a part of it.
+        self.assertEqual(re.findall(r"\w+://[^\s,`\"']*", html), ["https://github.com/${repository}/issues/${number}"])
+        for forbidden in (r"innerHTML", r"outerHTML", r"insertAdjacent", r"document\.write", r"\beval\(",
                           r"@import", r"\ssrc=", r"\sstyle=", r"\son\w+=\"", r"setInterval"):
             self.assertIsNone(re.search(forbidden, html), forbidden)
         self.assertEqual(html.count("<script>"), 1)
@@ -358,10 +315,6 @@ class PageFileTest(unittest.TestCase):
                     handle.write(end.join([b"<style>", b"a{}", b"</style>", b"<script>", b"1", b"</script>"]))
                 results.append(load_page(path))
         self.assertEqual(results[0], results[1])
-
-    def test_project_name(self):
-        self.assertEqual(project_name(os.path.join("x", "shop", ".git", "orc", "inbox")), "shop")
-        self.assertEqual(project_name(os.path.join("x", "shop.git", "orc", "inbox")), "shop.git")
 
 
 if __name__ == "__main__":

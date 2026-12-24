@@ -303,6 +303,10 @@ def process_folder():
     return folder
 
 
+# No test may reach the question page of whoever runs the tests, not even one that forgets to choose a folder.
+os.environ["ORC_HOME"] = os.path.join(process_folder(), "home")
+
+
 class RepoTestCase(unittest.TestCase):
     maxDiff = None
     _prepared = {}  # {class: (folder with a copy of everything, attributes)}, see `prepare`
@@ -320,7 +324,8 @@ class RepoTestCase(unittest.TestCase):
         self.addCleanup(os.chdir, os.getcwd())
         gh, git = (types.SimpleNamespace(run=run, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL)
                    for run in (run_gh_here, run_git_here))
-        env = dict(git_environment(self.folder), ORC_GH=FAKE_GH, ORC_FAKE_GH_STATE=self.github.path)
+        env = dict(git_environment(self.folder), ORC_GH=FAKE_GH, ORC_FAKE_GH_STATE=self.github.path,
+                   ORC_HOME=os.path.join(self.folder, "home"), ORC_INBOX_OPEN="0")
         for patcher in (mock.patch.dict(os.environ, env), mock.patch.object(ghtool, "subprocess", gh),
                         mock.patch.object(gitrepo, "subprocess", git)):
             patcher.start()

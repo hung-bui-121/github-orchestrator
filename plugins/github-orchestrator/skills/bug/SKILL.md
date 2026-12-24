@@ -19,7 +19,7 @@ The user is often a tester who does not read code. Ask about what they saw, neve
 1. **Form.** Run `issue people` for the names. Put one question on the page, with what the user already told you as `value`:
 
    ```json
-   {"questions": [{"text": "Báo lỗi", "submit": "Gửi cho Claude soạn",
+   {"questions": [{"kind": "report", "text": "Báo lỗi", "submit": "Gửi cho Claude soạn",
      "context": "Kéo thả ảnh, video vào ô bên dưới, hoặc dán ảnh chụp màn hình bằng Ctrl+V.",
      "fields": [
        {"name": "what", "label": "Chuyện gì xảy ra?", "type": "lines", "required": true, "value": ""},

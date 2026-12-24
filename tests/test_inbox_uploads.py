@@ -1,24 +1,20 @@
 """Files on the question page: uploading, showing, removing, answering with them, and cleaning up."""
 import os
 import socket
-import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.parse
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-from test_inbox_server import QUESTION, HttpCase  # noqa: E402
-
-from orclib import media  # noqa: E402
-from orclib.core import OrcError  # noqa: E402
-from orclib.inboxlib import store as store_module  # noqa: E402
-from orclib.inboxlib import uploads  # noqa: E402
-from orclib.inboxlib.hub import Hub  # noqa: E402
-from orclib.inboxlib.server import MAX_DISCARD  # noqa: E402
-from orclib.inboxlib.store import Store  # noqa: E402
+from inbox_case import QUESTION, BoardCase, HttpCase, wait_until
+from orclib import media
+from orclib.core import OrcError
+from orclib.inboxlib import store as store_module
+from orclib.inboxlib import uploads
+from orclib.inboxlib.server import MAX_DISCARD
+from orclib.inboxlib.store import Store
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"p" * 3000
 JPG = b"\xff\xd8\xff\xe0" + b"j" * 100
@@ -31,13 +27,13 @@ DAY = 24 * 3600
 class UploadCase(HttpCase):
     def setUp(self):
         super().setUp()
-        self.folder = self.hub.store.files_dir
+        self.files = self.hub.store.files_dir
 
     def ask(self, *questions):
         return self.hub.ask("a", list(questions) or [FORM])["ids"][0]
 
     def upload(self, body, headers=None, **query):
-        return self.request("POST", "/api/upload?" + urllib.parse.urlencode(query), body, **(headers or {}))
+        return self.request("POST", "/api/upload?" + urllib.parse.urlencode(dict({"project": self.shop}, **query)), body, **(headers or {}))
 
     def add(self, question, body=PNG, name="a.png"):
         status, data = self.upload(body, question=question, name=name)
@@ -48,7 +44,7 @@ class UploadCase(HttpCase):
         return self.request("POST", "/api/answer", dict({"id": question, "choices": [], "text": "", "files": files}, **more))
 
     def on_disk(self):
-        return sorted(os.listdir(self.folder)) if os.path.isdir(self.folder) else []
+        return sorted(os.listdir(self.files)) if os.path.isdir(self.files) else []
 
     def refused(self, result, status, code):
         self.assertEqual((result[0], result[1].get("error")), (status, code))
@@ -66,9 +62,9 @@ class UploadTest(UploadCase):
         self.assertEqual(self.answer(question, [video, image["file"], video])[0], 200)
         answer = self.hub.store.get(question)["answer"]
         self.assertEqual(answer, {"choices": [], "text": "", "files": [
-            {"path": os.path.join(self.folder, video + ".mp4"), "name": "quay lỗi.mp4", "kind": "video", "size": len(MP4),
-             "sheet": os.path.join(self.folder, sheet["file"] + ".jpg"), "seconds": 4.02},
-            {"path": os.path.join(self.folder, image["file"] + ".png"), "name": "lỗi màn hình (1) #2.png", "kind": "image",
+            {"path": os.path.join(self.files, video + ".mp4"), "name": "quay lỗi.mp4", "kind": "video", "size": len(MP4),
+             "sheet": os.path.join(self.files, sheet["file"] + ".jpg"), "seconds": 4.02},
+            {"path": os.path.join(self.files, image["file"] + ".png"), "name": "lỗi màn hình (1) #2.png", "kind": "image",
              "size": len(PNG), "sheet": None, "seconds": None}]})
         for path, content in ((answer["files"][0]["path"], MP4), (answer["files"][0]["sheet"], JPG),
                               (answer["files"][1]["path"], PNG)):
@@ -137,23 +133,17 @@ class StreamingTest(UploadCase):
     def send(self, question, length, token=None):
         connection = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=10)
         self.addCleanup(connection.close)
-        connection.sendall(("POST /api/upload?question=%d&name=a.png HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Orc-Token: %s\r\n"
-                            "Content-Length: %d\r\n\r\n" % (question, self.server.server_port, token or self.server.token,
+        connection.sendall(("POST /api/upload?project=%s&question=%d&name=a.png HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Orc-Token: %s\r\n"
+                            "Content-Length: %d\r\n\r\n" % (self.shop, question, self.server.server_port, token or self.server.token,
                                                             length)).encode())
         return connection
-
-    def wait_until(self, condition):
-        deadline = time.monotonic() + 5
-        while not condition():
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(0.01)
 
     def test_a_broken_off_upload_leaves_nothing(self):
         connection = self.send(self.ask(), 5000000)
         connection.sendall(PNG)
-        self.wait_until(self.on_disk)
+        wait_until(self.on_disk)
         connection.close()
-        self.wait_until(lambda: self.hub.busy == 0)
+        wait_until(lambda: self.board.busy == 0)
         self.assertEqual((self.on_disk(), self.hub.store.uploads), ([], {}))
 
     def test_nothing_beyond_the_announced_length_is_stored(self):
@@ -161,7 +151,7 @@ class StreamingTest(UploadCase):
         connection.sendall(PNG + b"more")
         connection.makefile("rb").read(12)
         entry, = self.hub.store.uploads.values()
-        self.assertEqual(os.path.getsize(os.path.join(self.folder, entry["file"])), len(PNG))
+        self.assertEqual(os.path.getsize(os.path.join(self.files, entry["file"])), len(PNG))
 
     def test_a_stranger_cannot_make_the_server_read_a_lot(self):
         connection = self.send(self.ask(), 50000000, token="wrong")
@@ -188,13 +178,13 @@ class StreamingTest(UploadCase):
             sizes.append(size)
             return MP4[:size].ljust(size, b"v")
         length = 5 * uploads.CHUNK_BYTES + 1
-        with uploads.received(self.folder, "a.mp4", length, read) as stored:
+        with uploads.received(self.files, "a.mp4", length, read) as stored:
             self.assertEqual(stored.size, length)
         self.assertEqual((sum(sizes), max(sizes)), (length, uploads.CHUNK_BYTES))
         too_long = media.MAX_BYTES[media.VIDEO] + 1
         del sizes[:]
         with self.assertRaises(OrcError):
-            with uploads.received(self.folder, "a.mp4", too_long, read):
+            with uploads.received(self.files, "a.mp4", too_long, read):
                 pass
         self.assertEqual(sizes, [media.HEAD_BYTES])
 
@@ -266,7 +256,7 @@ class AnswerTest(UploadCase):
         self.assertEqual((shown["fields"], shown["files"], shown["submit"]),
                          ([field], {"max": 3, "required": False}, "Gửi báo lỗi"))
         self.assertEqual(self.answer(question, [], fields={"what": "Văng"})[0], 200)
-        self.assertEqual(page()["history"][0]["fields"], [field])
+        self.assertEqual(self.history()["items"][0]["fields"], [field])
         answer, = self.hub.wait("a", "w", True, seconds=0)["answers"]
         self.assertEqual(answer["answer"], {"choices": [], "text": "", "fields": {"what": "Văng"}, "files": []})
         self.assertEqual(answer["fields"], [field])
@@ -274,26 +264,28 @@ class AnswerTest(UploadCase):
     def test_questions_without_a_form_look_as_before(self):
         question = self.ask(QUESTION)
         page = self.stream()[1]
-        self.assertEqual(set(page()["questions"][0]), {"id", "text", "context", "issue", "asked_by", "options", "multi",
-                                                       "allow_text", "created_at"})
+        self.assertEqual(set(page()["questions"][0]), {"project", "id", "text", "context", "issue", "kind", "worker",
+                                                       "options", "multi", "allow_text", "created_at"})
         # what an older page sends
         self.assertEqual(self.request("POST", "/api/answer", {"id": question, "choices": [0], "text": ""})[0], 200)
-        entry = page()["history"][0]
-        self.assertEqual(set(entry), {"id", "text", "issue", "asked_by", "status", "answer", "closed_at", "delivered"})
+        entry, = self.history()["items"]
+        self.assertEqual(set(entry), {"project", "project_name", "repository", "folder", "id", "text", "context", "issue", "kind",
+                                      "worker", "options", "status", "answer", "files", "closed_at", "delivered"})
         self.assertEqual(entry["answer"], {"choices": ["A"], "text": ""})
         answer, = self.hub.wait("a", "w", True, seconds=0)["answers"]
-        self.assertEqual(list(answer), ["id", "text", "context", "issue", "asked_by", "options", "multi", "answer",
+        self.assertEqual(list(answer), ["id", "text", "context", "issue", "kind", "worker", "options", "multi", "answer",
                                         "from_earlier_session"])
         self.hub.delivered([question])
         listed, = self.hub.questions("a")["questions"]
-        self.assertEqual(set(listed), {"id", "text", "context", "issue", "asked_by", "options", "multi", "allow_text", "status",
+        self.assertEqual(set(listed), {"id", "text", "context", "issue", "kind", "worker", "options", "multi", "allow_text", "status",
                                        "answer", "created_at", "closed_at", "delivered", "from_earlier_session",
                                        "from_other_session"})
 
 
 class FileTest(UploadCase):
     def fetch(self, file_id, **headers):
-        _, response = self.open("GET", "/api/file?" + urllib.parse.urlencode({"id": file_id}), **headers)
+        query = {"project": self.shop, "id": file_id}
+        _, response = self.open_url("GET", "/api/file?" + urllib.parse.urlencode(query), **headers)
         return response, response.read()
 
     def test_by_id_with_the_token_and_inert(self):
@@ -312,7 +304,7 @@ class FileTest(UploadCase):
     def test_never_by_path(self):
         self.add(self.ask())
         name, = self.on_disk()
-        for file_id in ("", name, "../questions.json", self.folder + "/" + name, "show-1-0", "show--1-0", "show-٣-0"):
+        for file_id in ("", name, "../questions.json", self.files + "/" + name, "show-1-0", "show--1-0", "show-٣-0"):
             self.assertEqual(self.fetch(file_id)[0].status, 404, file_id)
         self.assertEqual(self.request("GET", "/api/file")[0], 404)
 
@@ -336,14 +328,16 @@ class FileTest(UploadCase):
             self.assertEqual(answer["show"], [{"path": path, "alt": "Màn hình", "kind": "image", "size": len(PNG)}])
 
 
-class CleanTest(unittest.TestCase):
+class CleanTest(BoardCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
         self.days = 0
-        self.store = Store(folder.name, now=lambda: time.time() + self.days * DAY)
-        self.clock = [0]
-        self.hub = Hub(self.store, clock=lambda: self.clock[0])
+        super().setUp()
+
+    def start_board(self, handed_over=False):
+        self.now = lambda: time.time() + self.days * DAY
+        super().start_board(handed_over)
+        self.open()
+        self.store = self.hub.store
 
     def upload(self, question):
         data = [PNG[:media.HEAD_BYTES], PNG[media.HEAD_BYTES:]]
@@ -392,46 +386,74 @@ class CleanTest(unittest.TestCase):
             with open(path, "wb"):
                 pass
         leave()
-        self.hub.tick()
+        self.restart()
         self.assertFalse(os.path.exists(path))  # cut off when the server before this one ended
         leave()
-        self.clock[0] = 3600
-        self.hub.tick()
+        self.board.tick()
         self.assertTrue(os.path.exists(path))  # it may still be arriving
-        self.days = 0.1
-        self.clock[0] = 7199
-        self.hub.tick()
+        self.clock.now += 3600
+        self.board.tick()
         self.assertTrue(os.path.exists(path))
-        self.clock[0] = 7200
-        self.hub.tick()
+        self.days = 0.1
+        self.clock.now += 3500
+        self.board.tick()
+        self.assertTrue(os.path.exists(path))
+        self.clock.now += 100
+        self.board.tick()
         self.assertFalse(os.path.exists(path))
+
+    def test_complete_but_not_registered_before_the_first_look(self):
+        """The answer would otherwise be accepted without the file."""
+        self.hub.ask("a", [FORM])
+        self.restart(handed_over=True)
+        data, last, go = [PNG[:1024], PNG[1024:]], threading.Event(), threading.Event()
+
+        def read(size):
+            if len(data) == 1:
+                last.set()
+                go.wait(5)
+            return data.pop(0)
+        stored = []
+        thread = threading.Thread(target=lambda: stored.append(self.hub.upload(1, "a.png", len(PNG), read)["file"]))
+        thread.start()
+        last.wait(5)
+        with self.board.changed:
+            go.set()
+            wait_until(lambda: os.listdir(self.store.files_dir)
+                       and os.path.getsize(os.path.join(self.store.files_dir, os.listdir(self.store.files_dir)[0])) == len(PNG))
+            self.board.tick()
+        thread.join(5)
+        self.hub.answer(1, [], "", None, stored)
+        self.assertTrue(os.path.isfile(self.saved()["questions"][0]["answer"]["files"][0]["path"]))
+
+    def test_an_answer_without_its_file_is_refused(self):
+        question = self.hub.ask("a", [FORM])["ids"][0]
+        file_id = self.upload(question)
+        os.remove(self.store.file_path(file_id))
+        self.assertCode("file_not_found", self.hub.answer, question, [], "", None, [file_id])
+        self.assertEqual(self.store.get(question)["status"], "open")
 
     def test_a_damaged_store_does_not_cost_the_files(self):
         file_id = self.upload(self.hub.ask("a", [FORM])["ids"][0])
         with open(self.store.path, "w", encoding="utf-8") as handle:
             handle.write("{")
-        folder = os.path.dirname(self.store.path)
-        now = [time.time()]
 
         def start():
-            clock = [0]
-            store = Store(folder, now=lambda: now[0])
-            hub = Hub(store, clock=lambda: clock[0])
-            hub.tick()
-            now[0] += DAY
-            clock[0] += 3600
-            hub.tick()
-            return store, hub
+            self.restart()
+            self.days += 1
+            self.clock.now += 3600
+            self.board.tick()
+            return self.hub.store, self.hub
         store, hub = start()
         self.assertTrue(store.recovered_from)
         self.assertEqual(self.left(), {file_id})
-        store, _ = start()  # nothing was saved in between
+        store, hub = start()  # nothing was saved in between
         self.assertIsNone(store.recovered_from)
         self.assertEqual(self.left(), {file_id})
         hub.ask("a", [QUESTION])
         start()  # and now there is a new store that does not know the file
         self.assertEqual(self.left(), {file_id})
-        now[0] += 5 * DAY
+        self.days += 5
         start()
         self.assertEqual(self.left(), set())
 

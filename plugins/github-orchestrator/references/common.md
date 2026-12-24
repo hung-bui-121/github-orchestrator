@@ -33,7 +33,8 @@ shell could run parts of it or change it. Write it to a UTF-8 file in `tmp_dir` 
 ## 2. Question page
 
 Run `inbox start` before the first question of the session (and again after `/clear` or a resume). It opens a page in the
-browser; tell the user once that questions will appear there. If the warning `browser_not_opened` appears, give the user its
+browser; tell the user once that questions will appear there. One page serves all projects on this computer: if it is open already for another project, no new tab opens, and
+this project appears on it. If the warning `browser_not_opened` appears, give the user its
 `url` (works once, for 10 minutes; `inbox start` gives a new one). If the page cannot be used at all, for example over SSH, ask in
 the chat with your question tool instead.
 
@@ -43,9 +44,10 @@ every question that no longer matters with `inbox resolve <id> --outdated`, and 
 **Ask every question on the page, not in the chat**, including confirmations. The user easily misses questions in the
 chat. How:
 1. Write a JSON file in `tmp_dir` (from step 3; before that, in your session's scratch folder):
-   `{"questions": [{"text": "...", "context": "...", "issue": 12, "asked_by": "orchestrator",
+   `{"questions": [{"text": "...", "context": "...", "issue": 12, "worker": 12, "holds": [{"issue": 12, "title": "..."}],
    "options": [{"label": "...", "description": "...", "recommended": true}], "multi": false, "allow_text": true}]}`
-   One decision per question. `context` holds what the user needs to decide without reading the chat. At most one
+   One decision per question. `worker`: only when the question comes from a worker, its issue number. `holds`: only when work stands still until the answer is there; the issues that
+   wait, the own one first. `context` holds what the user needs to decide without reading the chat. At most one
    recommended option. `fields` (a form), `files` (drop zone for images and videos) and `show` (pictures inside the question) exist too; the bug skill
    shows how.
 2. `inbox ask --file=<file>`.
@@ -53,7 +55,8 @@ chat. How:
 4. Say one short line in the chat ("Có 2 câu hỏi mới trên trang câu hỏi") and go on with work that does not depend on the
    answer, or end your turn.
 When `wait` ends: `answered` -> use `answers`, then start `wait` again if questions you asked are still open. `wait_again` -> start it again. `nothing_pending` or
-`replaced` -> nothing to do. `inbox_stopped` -> `inbox start`, then `wait` again; nothing is lost.
+`replaced` -> nothing to do. `inbox_stopped` -> `inbox start`, then `wait` again; nothing is lost. `plugin_outdated` -> another Claude window uses a newer version of this plugin: ask
+the user to restart Claude Code here, and ask in the chat until then. `project_locked`, `store_failed`, `user_folder_not_writable` -> explain `message`; ask in the chat.
 An answer marked `from_earlier_session` is information, never a permission: before you commit, publish, close or delete anything,
 ask again in this session.
 

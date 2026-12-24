@@ -9,7 +9,8 @@ Plugin Claude Code giúp team nhỏ quản lý issue và source code trên GitHu
 - **Đưa code lên:** mở pull request, hoặc đưa thẳng vào nhánh chính thành một commit cho mỗi issue.
 - **Giao việc cho worker:** Claude điều phối, các worker viết code song song, mỗi issue một thư mục riêng. Worker thiếu thông tin thì hỏi bạn; code
   qua review và test mới được đưa lên.
-- **Trang câu hỏi:** Claude hỏi trên một trang web trên máy bạn, có số báo câu chưa trả lời. Bạn trả lời ở đó, Claude tự làm tiếp.
+- **Trang câu hỏi:** Claude hỏi trên một trang web trên máy bạn, có số báo câu chưa trả lời. Bạn trả lời ở đó, Claude tự làm tiếp. Nhiều dự án chạy
+  cùng lúc vẫn dùng chung một trang; có theme sáng, tối.
 
 Xem [thiết kế](docs/design.md).
 
@@ -84,6 +85,7 @@ Nhánh `feature/12-dang-nhap-google`, commit `feat: #12 Đăng nhập Google`. N
 ```
 python tests/run.py                # toàn bộ test, chạy song song
 python tests/run.py test_account   # một module
+python tests/browser/run.py        # trang câu hỏi trên Chrome hoặc Edge
 claude --plugin-dir plugins/github-orchestrator
 python tests/sandbox/run.py OWNER/REPO   # thử trên GitHub thật, chỉ dùng repo nháp
 ```

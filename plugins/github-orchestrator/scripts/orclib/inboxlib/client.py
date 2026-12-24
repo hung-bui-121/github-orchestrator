@@ -1,4 +1,6 @@
-"""Finding, starting, replacing and talking to the question page's server."""
+"""Finding, starting, replacing and talking to the question page's server.
+
+`project` (see commands.Project) is where a command runs: `directory` holds its store and the pointer to the server."""
 import contextlib
 import http.client
 import json
@@ -9,9 +11,10 @@ import tempfile
 import time
 
 from .. import VERSION
-from ..core import OrcError, read_json
+from ..core import OrcError, read_json, write_json
 from .hub import LONG_POLL_SECONDS
-from .server import APP, HANDOVER_NAME, INFO_NAME, PROTOCOL, TOKEN_HEADER, acquire_lock
+from .runfiles import HANDOVER_NAME, INFO_NAME, acquire_lock, handed_over, user_folder
+from .server import APP, FIRST_PROTOCOL, PROTOCOL, TOKEN_HEADER
 
 SCRIPTS_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 LOG_NAME = "server.log"
@@ -35,8 +38,10 @@ class ServerGone(OrcError):
 
 
 class Client:
-    def __init__(self, port, token):
-        self.port, self.token = port, token
+    """`project`: the id that goes with every call; "" until the project is registered."""
+
+    def __init__(self, port, token, project=""):
+        self.port, self.token, self.project = port, token, project
         self.version, self.protocol = "", None  # known after `alive`
 
     def page_url(self, ticket):
@@ -48,7 +53,7 @@ class Client:
         try:
             connection.connect()
             connection.sock.settimeout(timeout)
-            payload = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+            payload = None if body is None else json.dumps(dict(body, project=self.project), ensure_ascii=False).encode("utf-8")
             connection.request("GET" if body is None else "POST", "/api/" + path, payload,
                                {TOKEN_HEADER: self.token, "Content-Type": "application/json"})
             response = connection.getresponse()
@@ -61,7 +66,8 @@ class Client:
             connection.close()
         if response.status == 200:
             return data
-        if data.get("error") in (None, "inbox_stopped", "forbidden"):  # forbidden: another server took the port
+        # forbidden: another server took the port. project_not_open: for this project it is as if there were no server.
+        if data.get("error") in (None, "inbox_stopped", "forbidden", "project_not_open"):
             raise ServerGone(data.get("replacing") is True)
         details = {key: value for key, value in data.items() if key not in ("error", "message")}
         raise OrcError(data["error"], data.get("message", ""), **details)
@@ -71,57 +77,130 @@ class Client:
             data = self.call("ping", timeout=PING_TIMEOUT)
         except OrcError:
             return False
-        self.version, self.protocol = str(data.get("version", "")), data.get("protocol")
+        self.version, self.protocol = str(data.get("version", "")), data.get("protocol") or FIRST_PROTOCOL
         return data.get("app") == APP
 
 
 def connect(directory):
-    """A client for the running server, or None. The file alone proves nothing: the server itself has to answer."""
+    """A client for the server that a server.json leads to, or None. The file alone proves nothing: the server itself has
+    to answer, and a pointer must have been written for this folder and not for the one it was copied from."""
     try:
         info = read_json(os.path.join(directory, INFO_NAME))
-        client = Client(int(info["port"]), str(info["token"]))
+        if "directory" in info and not os.path.samefile(info["directory"], directory):
+            return None
+        token, _, project = str(info["token"]).partition(".")  # see Claim.point
+        client = Client(int(info["port"]), token, project)
     except (OrcError, OSError, ValueError, TypeError, KeyError):
         return None
     return client if client.alive() else None
 
 
-def running(directory):
-    """Like `connect`, but never a server that is older than this command."""
-    client = connect(directory)
-    return client and _matching(directory, client)
-
-
-def require(directory):
-    client = running(directory)
+def running(project):
+    """The server, when this project is open on it. Never a server that is older than this command."""
+    client = connect(project.directory)
     if client is None:
-        raise ServerGone()
-    return client
+        return None
+    return _join(project)[0] if _is_older(client) else _checked(client)
+
+
+def require(project):
+    """Like `running`, and a project that is not open joins a server that runs for others."""
+    return running(project) or _join(project)[0]
+
+
+def start(project):
+    """(client, whether this command started the server, what `register` returned). Safe to run several times at once, also
+    in different projects, see server.main."""
+    deadline = time.monotonic() + REPLACE_TIMEOUT
+    while True:
+        try:
+            return _join(project, launch=True, open_page=True)
+        except ServerGone:  # it was about to stop, for example because the last session of another project ended
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(POLL_SECONDS)
+
+
+def _join(project, launch=False, open_page=False):
+    client, launched = _server(project, launch)
+    state = client.call("register", dict(project.details(), session=project.session, pid=project.pid, open_page=open_page))
+    client.project = state["project"]
+    return client, launched, state
+
+
+def _server(project, launch):
+    """(client, whether it was started here). The server that has the project now comes first: it may belong to another user
+    folder, and a second one could not open the project. An older one is replaced, with `launch` or without."""
+    deadline = time.monotonic() + REPLACE_TIMEOUT
+    while True:
+        client = connect(project.directory) or connect(user_folder())
+        if client is None:
+            if launch:
+                return _checked(_launch(user_folder())), True
+            raise ServerGone()
+        if not _is_older(client):
+            return _checked(client), False
+        if time.monotonic() >= deadline:
+            raise _start_failed()
+        _stop_for_update(client, project)
+        launch = True
 
 
 def _version(text):
     return [int(part) for part in text.split(".") if part.isdigit()]
 
 
-def _matching(directory, client):
-    """Replace a server left over from before a plugin update.
+def _is_older(client):
+    return (client.protocol, _version(client.version)) < (PROTOCOL, _version(VERSION))
 
-    Never the other way round: two sessions with different plugin versions would keep replacing each other's server.
-    """
-    if _version(client.version) < _version(VERSION):
-        with contextlib.suppress(ServerGone):  # another command was faster
-            client.call("stop", {"replacing": True})
-        _wait_until_free(directory)
-        return _launch(directory)
+
+def _checked(client):
+    """Never replace a newer server: two sessions with different plugin versions would keep replacing each other's."""
     if client.protocol != PROTOCOL:
         raise OrcError("plugin_outdated", "Trang câu hỏi đang chạy bằng bản plugin mới hơn phiên này. Hãy mở lại "
                                           "Claude Code để dùng bản mới.", running=client.version, installed=VERSION)
     return client
 
 
+def _stop_for_update(client, project):
+    """Make room for the server of this version."""
+    with contextlib.suppress(ServerGone):  # another command was faster
+        client.call("stop", {"replacing": True})
+    if client.protocol == FIRST_PROTOCOL:  # a server of this project alone
+        _wait_until_free(project.directory)
+        _keep_address(project.directory)
+    else:
+        _wait_until_free(user_folder())
+
+
+def _keep_address(directory):
+    """The first server for all projects takes over the address of the old one, so that its page connects again."""
+    folder = user_folder()
+    address = handed_over(directory)
+    if address and connect(folder) is None:
+        _make(folder)
+        with contextlib.suppress(OSError):  # without it a new page is opened
+            write_json(os.path.join(folder, HANDOVER_NAME), {"port": address[0], "token": address[1]})
+
+
 def _wait_until_free(directory):
-    lock = acquire_lock(directory, STOP_TIMEOUT)
-    if lock:
-        lock.close()
+    with contextlib.suppress(FileNotFoundError):
+        lock = acquire_lock(directory, STOP_TIMEOUT)
+        if lock:
+            lock.close()
+
+
+def _make(folder):
+    try:
+        os.makedirs(os.path.dirname(folder), mode=0o700, exist_ok=True)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+    except OSError as error:
+        raise _not_writable(folder, error)
+
+
+def _not_writable(folder, error):
+    return OrcError("user_folder_not_writable", "Không ghi được vào thư mục dữ liệu của plugin: %s. Hãy kiểm tra ổ đĩa và "
+                                                "quyền ghi." % folder, path=folder, details=type(error).__name__)
 
 
 def _popen(command, **options):
@@ -136,45 +215,51 @@ def _popen(command, **options):
         return subprocess.Popen(command, creationflags=flags, **options)
 
 
-def spawn(directory):
+def spawn(folder):
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [SCRIPTS_DIR, env.get("PYTHONPATH")]))
-    with open(os.path.join(directory, LOG_NAME), "wb") as log:
-        # Not in the project folder: on Windows a running process would keep it from being deleted.
-        return _popen([sys.executable, "-m", __package__ + ".server", directory], cwd=tempfile.gettempdir(), env=env,
+    try:
+        log = open(os.path.join(folder, LOG_NAME), "wb")
+    except OSError as error:
+        raise _not_writable(folder, error)
+    with log:
+        # Not in a project folder: on Windows a running process would keep it from being deleted.
+        return _popen([sys.executable, "-m", __package__ + ".server", folder], cwd=tempfile.gettempdir(), env=env,
                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log)
 
 
-def ensure(directory):
-    """(client, started): reuse the live server or start one. Safe to run twice at once, see server.acquire_lock."""
-    client = running(directory)
-    if client:
-        return client, False
-    os.makedirs(directory, mode=0o700, exist_ok=True)
-    return _launch(directory), True
-
-
-def _launch(directory):
-    process = spawn(directory)
+def _launch(folder):
+    _make(folder)
+    process = spawn(folder)
     deadline = time.monotonic() + START_TIMEOUT
     while time.monotonic() < deadline:
-        client = connect(directory)
+        client = connect(folder)
         if client:
             return client
         if process.poll() is not None and process.returncode != 0:
             break
         time.sleep(POLL_SECONDS)
-    raise OrcError("inbox_start_failed", "Không bật được trang câu hỏi. Hãy hỏi người dùng ngay trong khung chat.",
-                   log=os.path.join(directory, LOG_NAME))
+    raise _start_failed()
 
 
-def stop(directory):
-    """True when a server was running. Returns after it is gone, so that a start right after works."""
-    client = connect(directory)
+def _start_failed():
+    return OrcError("inbox_start_failed", "Không bật được trang câu hỏi. Hãy hỏi người dùng ngay trong khung chat.",
+                    log=os.path.join(user_folder(), LOG_NAME))
+
+
+def stop(project):
+    """Take the project off the page; the server ends with the last one. True when it was open. Returns after everything
+    is released, so that a start right after works."""
+    client = connect(project.directory)
     if client is None:
         return False
-    client.call("stop", {})
-    _wait_until_free(directory)
+    try:
+        stopping = client.call("stop" if client.protocol == FIRST_PROTOCOL else "close", {}).get("stopping")
+    except ServerGone:
+        return False
+    _wait_until_free(project.directory)
+    if stopping:
+        _wait_until_free(user_folder())
     return True
 
 
@@ -194,28 +279,30 @@ def open_browser(url):
         return False
 
 
-def wait(directory, session, pid, waiter):
+def wait(project, waiter):
     """Poll until there is something to report; follows the server to its new port when it was restarted."""
-    client, first = require(directory), True
+    client, first = require(project), True
     while True:
         try:
-            result = client.call("wait", {"session": session, "pid": pid, "waiter": waiter, "first": first},
+            result = client.call("wait", {"session": project.session, "pid": project.pid, "waiter": waiter,
+                                          "first": first},
                                  timeout=LONG_POLL_SECONDS + CALL_TIMEOUT)
         except ServerGone as gone:
-            client = _successor(directory, gone.replacing)
+            client = _successor(project, gone.replacing)
             continue
         if result["status"] != "waiting":
             return client, result
         first = False
 
 
-def _successor(directory, replacing):
+def _successor(project, replacing):
     """The server that took over; waits for it only while a replacement is under way."""
-    handover = os.path.join(directory, HANDOVER_NAME)
     deadline = time.monotonic() + REPLACE_TIMEOUT
-    while (replacing or os.path.exists(handover)) and time.monotonic() < deadline:
-        client = running(directory)
+    while True:
+        # Only where the project is open again: a `wait` that outlived its session must not open it.
+        client = running(project)
         if client:
             return client
+        if not (replacing or handed_over(user_folder())) or time.monotonic() >= deadline:
+            raise ServerGone()
         time.sleep(POLL_SECONDS)
-    return require(directory)

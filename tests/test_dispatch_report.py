@@ -33,19 +33,23 @@ class ReportTest(DispatchTestCase):
     def test_questions(self):
         questions = self.report(QUESTIONS)["questions"]
         self.assertEqual(questions, [
-            {"text": "Màu nào?", "context": "Nút nằm trên nền tối.", "issue": 12, "asked_by": "worker #12", "options": [
+            {"text": "Màu nào?", "context": "Nút nằm trên nền tối.", "issue": 12, "worker": 12, "options": [
                 {"label": "Đỏ", "description": "Nổi bật", "recommended": False},
                 {"label": "Xanh", "description": "Hợp nền", "recommended": True}]},
-            {"text": "Chữ gì?", "context": "", "issue": 12, "asked_by": "worker #12", "options": []}])
+            {"text": "Chữ gì?", "context": "", "issue": 12, "worker": 12, "options": []}])
         now = self.entries()[12]["taken_at"]
         saved = [{"id": 1, "issue": 12, "status": "answered", "created_at": now - 100},  # about an earlier try
                  {"id": 2, "issue": 12, "status": "open", "created_at": now + 1},
                  {"id": 3, "issue": 12, "status": "outdated", "created_at": now + 1},
-                 {"id": 4, "issue": 13, "status": "open", "created_at": now + 1}]
+                 {"id": 4, "issue": 13, "status": "open", "created_at": now + 1},
+                 {"id": 5, "issue": 13, "holds": [{"issue": 13, "title": "A"}, {"issue": 12, "title": "B"}], "status": "open",
+                  "created_at": now + 1},  # one question for two workers
+                 {"id": 6, "issue": 13, "holds": [12, None], "status": "open", "created_at": now + 1},
+                 {"id": 7, "issue": 13, "holds": 12, "status": "open", "created_at": now + 1}]
         path = os.path.join(gitrepo.shared_dir(self.repo), "inbox", "questions.json")
         helpers.write_file(os.path.dirname(path), "questions.json", json.dumps({"questions": saved}))
         shown = self.issue_in_status()
-        self.assertEqual((shown["phase"], shown["question_ids"]), ("needs_info", [2]))
+        self.assertEqual((shown["phase"], shown["question_ids"]), ("needs_info", [2, 5]))
         helpers.write_file(os.path.dirname(path), "questions.json", "[")
         self.assertEqual(self.issue_in_status()["question_ids"], [])
 
