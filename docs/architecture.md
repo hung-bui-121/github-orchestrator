@@ -419,6 +419,12 @@ Product view: `design.md` section 15. Replaces what 0.4 says about `kind`.
 `questions` no longer contains the form. Each entry of `projects` has `report`: `{"id", "text", "context", "fields", "files", "submit"}`. `waiting` counts questions and reminders. The page answers and uploads with that id as before.
 When the form was answered, the next state carries the new one. `people` changing alters `fields` under the same id: the page must not lose what is typed.
 
+Drafts live in `sessionStorage` under `draft:<project>-<id>`, with their text ready to copy (`unsent`), their project and their question. They are dropped when the answer was sent or when the user throws the
+text away, and at no other time. After a reload a draft whose question is gone is shown in the place of the form or in the list; when its project comes back with the question still open, it is the form again. A page that may not
+connect any more lists its drafts under the banner. Files chosen while their project is away wait for it.
+Two tabs may send different reports for the same form: what the history holds decides which one arrived.
+The form never closes, so its limit of 100 uploads does not refuse: the oldest unsent ones make room.
+
 ### Delivery
 
 - `inbox wait` stays open while its session lives, also with nothing asked, because a report can come at any time. `nothing_pending` is gone for sessions; without a session id it stays.

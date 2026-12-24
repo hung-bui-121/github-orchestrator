@@ -149,6 +149,19 @@ class FormTest(ReportCase):
         self.assertEqual((os.path.exists(path), os.path.exists(left_over)), (True, False))  # nobody is done with the report
         self.assertEqual(list(self.hub.store.uploads), [sent])
 
+    def test_a_process_that_becomes_known_is_no_new_session(self):
+        self.processes[30] = None  # it cannot be read at first
+        self.register("shop", "slow", 30)
+        report = self.report()
+        self.assertEqual(self.poll("slow", 30), ("answered", [report]))
+        self.hub.delivered([report], "slow")
+        self.processes[30] = "c"
+        self.register("shop", "slow", 30)
+        self.assertEqual(self.poll("slow", 30, first=False)[1], [])
+        self.processes[30] = "d"  # started once more: what it did with the report is unknown
+        self.register("shop", "slow", 30)
+        self.assertEqual(self.poll("slow", 30, first=False)[1], [report])
+
     def test_done_reports_go_like_questions(self):
         first, second, third = self.report(), self.report(), self.report()
         with mock.patch.object(store_module, "KEEP_CLOSED", 1):

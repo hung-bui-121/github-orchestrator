@@ -92,6 +92,11 @@ def is_open_form(question):
     return question["kind"] == REPORT and question["status"] == OPEN
 
 
+def _is_same(before, now):
+    """Is this entry of a session id still the same Claude? Its process may have become known only now."""
+    return before == now or (before is not None and before["pid"] is None)
+
+
 def owner(question):
     """The session a question belongs to. A report belongs to nobody until a session took it."""
     return question.get("taken_by") or question["session"]
@@ -247,7 +252,7 @@ class Store(Saved):
     def save_sessions(self, table):
         """Reports are free again when their session is over, or was started once more in another process."""
         def change(data):
-            still_there = {session for session, entry in table.items() if data["sessions"].get(session) == entry}
+            still_there = {session for session, entry in table.items() if _is_same(data["sessions"].get(session), entry)}
             for question in [q for q in data["questions"] if q["kind"] == REPORT and not q["delivered"]]:
                 if question.get("taken_by") not in still_there:
                     question.pop("taken_by", None)
@@ -368,14 +373,27 @@ class Store(Saved):
         self._require_open(question)
         if "files" not in question:
             raise OrcError("files_not_wanted", "Câu hỏi này không nhận file.", id=question_id)
-        if sum(entry["question"] == question_id for entry in self.uploads.values()) >= MAX_UPLOADS:
+        if len(self._uploads_of(question_id)) >= MAX_UPLOADS and question_id != self.form()["id"]:
             raise OrcError("too_many_files", "Câu hỏi này đã nhận quá nhiều file.", id=question_id)
 
     def add_upload(self, question_id, name, stored):
         self.expect_upload(question_id)
         entry = {"question": question_id, "file": stored.file, "name": uploads.display_name(name), "kind": stored.kind,
                  "size": stored.size, "sheet": None, "seconds": None}
-        self._commit(lambda data: data["uploads"].update({stored.id: entry}))
+        # The form of a project stays open, so what closed tabs left in it makes room, the oldest first.
+        mine = self._uploads_of(question_id)
+        gone = mine[:max(0, len(mine) + 1 - MAX_UPLOADS)]
+        gone += [self.uploads[file_id]["sheet"] for file_id in gone if self.uploads[file_id]["sheet"]]
+
+        def change(data):
+            for file_id in gone:
+                data["uploads"].pop(file_id, None)
+            data["uploads"][stored.id] = entry
+        self._drop_files(gone, change)
+
+    def _uploads_of(self, question_id):
+        """Ids of what the user added, the oldest first. The images with frames belong to their videos."""
+        return [file_id for file_id, entry in self.uploads.items() if entry["question"] == question_id and "sheet_of" not in entry]
 
     def expect_sheet(self, video_id):
         entry = self._upload(video_id)

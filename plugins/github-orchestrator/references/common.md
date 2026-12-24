@@ -58,6 +58,7 @@ chat. How:
    answer, or end your turn.
 When `wait` ends: `answered` -> start `wait` again in the background, then use `answers`. One with `"kind": "report"` is a bug report that a tester sent without being asked:
 finish the step you are in, then follow the bug skill (`ROOT/skills/bug/SKILL.md`) from "Look at every image" on. Say one short line in the chat that a report arrived.
+`nothing_pending` -> this Claude Code gives no session id, so reports do not come here by themselves: run `wait` again only after `inbox ask`.
 `wait_again`, or the command was ended by a time limit without a result -> start it again. `replaced` -> nothing to do. `inbox_stopped` -> `inbox start`, then `wait` again, unless the user asked to stop the page; nothing is lost. `plugin_outdated` -> another Claude window uses a newer version of this plugin: ask
 the user to restart Claude Code here, and ask in the chat until then. `project_locked`, `store_failed`, `user_folder_not_writable` -> explain `message`; ask in the chat.
 An answer marked `from_earlier_session` is information, never a permission: before you commit, publish, close or delete anything,

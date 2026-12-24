@@ -595,6 +595,94 @@ class PageCase(CommandCase):
         page.wait("connection === 'stopped'")
         self.assertIn("Bạn có thể đóng trang này", page.run("$('banner').innerText"))
 
+    def reload(self, page):
+        page.run("window.old = true; location.reload()")
+        page.wait("!window.old && document.documentElement.dataset.view !== 'loading'")
+
+    def test_a_draft_without_a_place_is_shown_after_a_reload(self):
+        game = self.second()
+        page = self.open_page()
+        self.orc("start", **game)
+        page.wait("document.querySelectorAll('.stop').length === 4")
+        self.show(page, 3)
+        self.write(page, "lỗi của game")
+        self.orc("stop", **game)
+        page.wait("snapshot.projects.length === 1")
+        page.run("window.old = true")
+        newer = self.other_version("99.0.0")
+        self.orc("start", script=newer)  # the page loads itself again
+        page.wait("!window.old && document.documentElement.dataset.view === 'page'")
+        self.assertIn("Phiếu này chưa được gửi, vì dự án đã đóng", page.run(FORM + ".innerText"))
+        self.assertEqual(page.run(FORM + ".querySelector('.draft').textContent"), "Chuyện gì xảy ra? lỗi của game")
+        self.orc("start", script=newer, **game)
+        page.wait(FORM + "?.querySelector('textarea')?.value === 'lỗi của game'")
+
+        report = page.run("formOf(place.project).item.id")
+        client.connect(self.inbox_of(game["cwd"])).call("answer", {"id": report, "choices": [], "text": "", "files": [],
+                                                                    "fields": {"what": "từ thẻ khác", "severity": "minor"}})
+        page.wait(FORM + ".innerText.includes('đã được gửi ở nơi khác')")
+        self.reload(page)
+        self.assertEqual(page.run(FORM + ".querySelector('.draft').textContent"), "Chuyện gì xảy ra? lỗi của game")
+        page.run(FORM + ".querySelector('.unsent button').click()")
+        self.assertEqual(page.run(FORM + ".querySelector('textarea').value"), "")
+        self.reload(page)  # thrown away for good
+        self.assertFalse(page.run("Boolean(document.querySelector('.draft'))"))
+
+    def test_an_old_page_still_shows_what_was_typed(self):
+        page = self.open_page()
+        self.show(page, 1)
+        self.write(page, "viết lúc hết phiên")
+        self.hook("session-end", "SessionEnd")
+        page.wait("connection === 'stopped'")
+        self.orc("start", env={"CLAUDE_CODE_SESSION_ID": "s2"})
+        self.reload(page)
+        page.wait("connection === 'forbidden'")
+        self.assertEqual(page.run("[$('kept').checkVisibility(), $('kept').innerText.replace(/\\s+/g, ' ')]"),
+                         [True, "shop · Báo lỗi Chuyện gì xảy ra? viết lúc hết phiên"])
+        self.assertIn("sao chép lại trước khi đóng trang", page.run("$('banner').innerText"))
+
+    def test_a_form_of_an_older_version_is_not_lost(self):
+        page = self.open_page()
+        page.run("""sessionStorage.setItem("draft:" + snapshot.projects[0].id + "-99", JSON.stringify(
+            { checked: [], text: "", fields: { what: "gõ dở ở bản 0.4", severity: "major" }, files: [] }))""")
+        self.reload(page)
+        self.show(page, 1)
+        self.assertEqual(page.run(FORM + ".querySelector('.draft').textContent"), "Chuyện gì xảy ra? gõ dở ở bản 0.4\nMức độ: Lớn: một chức năng chạy sai")
+
+    def test_two_tabs_send_at_the_same_moment(self):
+        page = self.open_page()
+        self.show(page, 1)
+        self.write(page, "của tôi")
+        page.run(FORM + ".querySelector('.level input[value=major]').click()")
+        page.run("""(() => { const real = fetch; window.fetch = async (path, options) => {
+            if (path === "/api/answer") await pause(1500);
+            return real(path, options); }; })()""")
+        report = page.run("snapshot.projects[0].report.id")
+        page.run(SEND)
+        client.connect(self.state).call("answer", {"id": report, "choices": [], "text": "", "files": [],
+                                                    "fields": {"what": "từ thẻ khác", "severity": "minor"}})
+        page.wait(FORM + ".innerText.includes('đã được gửi ở nơi khác')")
+        self.assertIn("của tôi", page.run(FORM + ".querySelector('.draft').textContent"))
+        page.run("pause(1800)")  # the refused request comes back
+        self.assertIn("của tôi", page.run(FORM + ".querySelector('.draft').textContent"))
+        self.assertEqual([answer["fields"]["what"] for answer in self.answers()], ["từ thẻ khác"])
+
+    def test_files_wait_for_a_project_that_is_away(self):
+        game = self.second()
+        page = self.open_page()
+        self.orc("start", **game)
+        page.wait("document.querySelectorAll('.stop').length === 4")
+        self.show(page, 3)
+        self.orc("stop", **game)
+        page.wait("snapshot.projects.length === 1")
+        self.assertIn("Bạn gửi được phiếu khi dự án được mở lại", page.run("$('report-closed').innerText"))
+        self.assertNotIn("vẫn còn ở đây", page.run("$('report').innerText"))  # nothing was typed
+        page.choose_files("#forms > :not([hidden]) .drop input", self.media()[:1])
+        page.wait(FORM + ".innerText.includes('Sẽ tải lên khi dự án được mở lại')")
+        self.assertIn("Phiếu này chưa được gửi", page.run("$('report-closed').innerText"))
+        self.orc("start", **game)
+        page.wait("document.querySelector('.upload .upload-thumb img')")
+
     def test_two_windows_of_one_project(self):
         page = self.open_page()
         self.ask({"text": "Một?"})

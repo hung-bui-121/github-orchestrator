@@ -126,6 +126,16 @@ class UploadTest(UploadCase):
             self.add(question)
             self.refused(self.upload(PNG, question=question, name="b.png"), 409, "too_many_files")
 
+    def test_the_standing_form_makes_room(self):
+        """Closed tabs leave files behind, and nobody could empty a form that never closes."""
+        form = self.state()["projects"][0]["report"]["id"]
+        with mock.patch.object(store_module, "MAX_UPLOADS", 2):
+            video = self.add(form, MP4, "a.mp4")
+            self.assertEqual(self.upload(JPG, sheet_of=video, seconds="4")[0], 200)
+            kept, last = self.add(form), self.add(form)
+        self.assertEqual(list(self.hub.store.uploads), [kept, last])
+        self.assertEqual(len(self.on_disk()), 2)
+
 
 class StreamingTest(UploadCase):
     """Uploads as raw bytes on a socket."""

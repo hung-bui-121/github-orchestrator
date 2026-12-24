@@ -19,7 +19,7 @@ The user is often a tester who does not read code. Ask about what they saw, neve
 1. **Form.** Every project has a standing form on the question page, entry "Báo lỗi". A tester sends it without asking you first; the running `inbox wait` brings it as an
    answer with `"kind": "report"`: `answer.fields` has `what`, `expected`, `steps`, `environment`, `severity`, `assignee` (a login; empty or missing: nobody), `answer.files` the images and
    videos. Go on with step 2, once for each report.
-   A report stays with the project until you close it with `inbox resolve <id> --done`: do that after step 7, or when the user decided not to create anything. If this session ends before, the
+   A report stays with the project until you close it with `inbox resolve <id> --done`: do that after step 7, after its evidence went into an existing issue (step 3), or when the user decided not to create anything. If this session ends before, the
    next one gets the report again; that is why step 3 comes before every issue.
    The user says "báo bug" in the chat: point them to "Báo lỗi" of this project on the page, make sure `inbox wait` runs, and end your turn. Never ask the same with a form of your own.
    They already told you everything in the chat, with file paths: skip the form and go on.
@@ -28,7 +28,7 @@ The user is often a tester who does not read code. Ask about what they saw, neve
    or when nobody could reproduce the bug from what is there. At most one round of questions; what stays unknown is written down as unknown.
 3. **Duplicates.** `issue search --text-file=...` with two wordings. Likely the same bug: show it and ask. The same and open: draft a
    comment instead of an issue and confirm it as in step 5, then `issue comment N --body-file=... --attachments=...` in the background. The same but
-   waiting for verification: see "Verify", failed.
+   waiting for verification: see "Verify", failed. Either way the evidence is in that issue then: `inbox resolve <id> --done`, and the report is finished.
 4. **Draft** in the user's language, following the bug template of the project (`.github/ISSUE_TEMPLATE/`, otherwise
    `ROOT/templates/issue-templates/bug.md`):
    - Title: what is wrong and where, in one line, no `fix:` and no number. Kind is always `bug`.

@@ -332,6 +332,10 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
 .unsent { margin-top: 0.75rem; }
 .draft { max-width: 44rem; max-height: 16rem; overflow-y: auto; margin: 0.375rem 0 0.75rem; padding: 0.625rem 0.875rem; border: 0.0625rem dashed var(--control); border-radius: var(--radius); background: var(--well); user-select: text; }
 
+.card-body > .unsent { padding-bottom: 1.5rem; }
+.kept { width: 100%; max-width: 40rem; margin-inline: auto; padding: 1rem 0.75rem; }
+.kept .question { margin-top: 1rem; }
+
 .empty { overflow: hidden; border-radius: 0 0 var(--radius) var(--radius); }
 .clear-road { display: block; width: 100%; height: 6rem; background: var(--go-soft); }
 .rail { stroke: var(--go); stroke-width: 9; }
@@ -511,6 +515,7 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
       <p id="banner-text"></p></div>
     <button id="banner-action" class="button" type="button" hidden>Dùng thẻ này</button>
   </div>
+  <section id="kept" class="kept" aria-label="Phần chưa được gửi" hidden></section>
   <div id="panel-open" class="yard panel" role="tabpanel" aria-labelledby="tab-open">
     <button id="queue-toggle" class="queue-toggle" type="button" aria-expanded="false" aria-controls="queue-area" hidden><span class="need"></span><span id="queue-toggle-text"></span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
     <nav id="queue-area" class="queue-area" aria-labelledby="queue-title" hidden>
@@ -641,8 +646,10 @@ const OUTCOMES = {
   elsewhere: "Câu này đã được trả lời ở nơi khác",
   outdated: "Câu này không còn cần trả lời",
   closed: "Dự án của câu này đã đóng trên trang",
+  left: "Phần viết dở từ trước khi trang được tải lại",
 };
-const REPORT_OUTCOMES = { sent: "Đã gửi cho điều phối", elsewhere: "Phiếu này đã được gửi ở nơi khác" };
+const REPORT_OUTCOMES = { sent: "Đã gửi cho điều phối", elsewhere: "Phiếu này đã được gửi ở nơi khác",
+  closed: "Phiếu này chưa được gửi, vì dự án đã đóng" };
 
 /* ---------- state ---------- */
 
@@ -799,6 +806,9 @@ const storage = {
   remove(key) {
     try { sessionStorage.removeItem(key); } catch { /* see above */ }
   },
+  keys() {
+    try { return Object.keys(sessionStorage); } catch { return []; }
+  },
 };
 
 const drafts = { // survive a reload of the tab
@@ -813,6 +823,24 @@ const drafts = { // survive a reload of the tab
   },
   save: (id, draft) => storage.set(drafts.key(id), JSON.stringify(draft)),
   drop: (id) => storage.remove(drafts.key(id)),
+  /** Every draft with something in it: what it belongs to, and as `unsent` the text the user can copy. */
+  all() {
+    const found = [];
+    for (const key of storage.keys().filter((key) => /^draft:\w+-\d+$/.test(key))) {
+      const draft = JSON.parse(storage.get(key));
+      const [projectId, number] = key.slice(drafts.key("").length).split("-");
+      const project = snapshot?.projects.find((project) => project.id === projectId) || draft.project;
+      if (!project) continue;
+      // Pages of 0.4 saved only the answer itself.
+      const names = Object.keys(draft.fields || {});
+      const unsent = draft.unsent ?? answerText({ answer: { choices: [], text: draft.text.trim(), fields: draft.fields }, files: draft.files || [],
+        fields: names.map((name) => project.report?.fields.find((field) => field.name === name) || { name, label: name }) });
+      const item = { kind: names.length ? "report" : "question", text: "Câu hỏi trước khi trang được cập nhật", created_at: Date.now() / 1000,
+        ...draft.item, id: Number(number), project: projectId };
+      if (unsent) found.push({ project, item, unsent });
+    }
+    return found;
+  },
 };
 
 /* ---------- server ---------- */
@@ -923,18 +951,24 @@ function setConnection(state) {
 const waitingFiles = []; // one at a time: browsers allow few connections, and the answers need one of them
 let handlingFiles = false;
 
+/** The next file whose project is on the page. The others stay until it is back. */
+function nextFile() {
+  const position = waitingFiles.findIndex((entry) => entry.removed || isOnPage({ id: entry.project }));
+  return position < 0 ? null : waitingFiles.splice(position, 1)[0];
+}
+
 async function handleFiles() {
   if (handlingFiles) return;
   handlingFiles = true;
-  while (waitingFiles.length && connection === "connected") {
-    const entry = waitingFiles.shift();
+  for (let entry; connection === "connected" && (entry = nextFile());) {
     if (entry.removed) continue;
     try {
       await prepareFile(entry);
       entry.show("ready");
     } catch (reason) {
       if (entry.removed) continue;
-      const mayWorkLater = !reason.code || reason.code === "inbox_stopped" || reason.code === "forbidden";
+      const mayWorkLater = !reason.code || ["inbox_stopped", "forbidden", "project_not_open"].includes(reason.code);
+      if (reason.code === "project_not_open" && !isOnPage({ id: entry.project })) entry.attempts = 0;
       if (mayWorkLater && ++entry.attempts < MAX_ATTEMPTS) {
         waitingFiles.unshift(entry);
         entry.show("waiting");
@@ -1283,7 +1317,7 @@ function createEntry(box, start) {
     entry.root.classList.toggle("refused", isRefused);
     status.className = isRefused ? "error" : "hint";
     status.textContent = {
-      waiting: "Đang chờ tải lên", uploading: "Đang tải lên…", framing: "Đang lấy hình từ video để Claude xem…",
+      waiting: isOnPage({ id: entry.project }) ? "Đang chờ tải lên" : "Sẽ tải lên khi dự án được mở lại", uploading: "Đang tải lên…", framing: "Đang lấy hình từ video để Claude xem…",
       refused: "Chưa thêm được. " + entry.reason,
       ready: [kind, entry.seconds ? lengthText(entry.seconds) : "", sizeText(entry.size)].filter(Boolean).join(" · "),
     }[phase];
@@ -1563,10 +1597,15 @@ function createQuestion(question) {
     if (card.phase !== "open") return;
     say("");
     card.sent = null;
-    drafts.save(key, read());
+    const { id, name: projectName, folder } = card.project;
+    drafts.save(key, { ...read(), unsent: unsentText(), project: { id, name: projectName, folder, repository },
+      item: { kind: question.kind, text: question.text, created_at: question.created_at } });
     refresh();
     const isRestored = cards.get(key) === card; // before that the page does not know the card yet
-    if (isRestored && card.isReport && card.isStarted !== Boolean(unsentText())) showQueue(); // "Đang viết dở"
+    if (isRestored && card.isReport && card.isStarted !== Boolean(unsentText())) {
+      showQueue(); // "Đang viết dở"
+      if (isInPlace(card)) showReport(projectOf(card.project.id));
+    }
   }
 
   function restore(draft) {
@@ -1647,7 +1686,7 @@ function createQuestion(question) {
     sendText.textContent = isSending ? "Đang gửi…" : question.submit || "Gửi câu trả lời";
     target.hidden = !severalProjects();
     target.textContent = "cho " + projectLabel(card.project);
-    hint.textContent = !isOnPage(card.project) ? "Chưa gửi được vì dự án này đã đóng. Nội dung của bạn vẫn còn ở đây."
+    hint.textContent = !isOnPage(card.project) ? "Chưa gửi được vì dự án này đã đóng." + (unsentText() ? " Nội dung của bạn vẫn còn ở đây." : "")
       : connection !== "connected" ? "Đang mất kết nối nên chưa gửi được. Nội dung của bạn vẫn còn ở đây."
       : isUploading ? "Đang tải file lên, xong là gửi được." : missing ? `Còn ${missing} mục bắt buộc chưa điền.` : "";
   }
@@ -1741,7 +1780,7 @@ function finish(card, how, entry) {
   card.release();
   if (how !== "closed") {
     settled.add(card.key);
-    if (!card.isReminder) drafts.drop(card.key);
+    if (!card.isReminder && !card.unsent) drafts.drop(card.key); // otherwise it is there until the user has seen to it
   }
   if (card.unsent || (wasInView && (isDone || !card.isReport))) (card.isReport ? showReportOutcome : showOutcome)(card, entry);
   else removeCard(card);
@@ -1799,12 +1838,22 @@ function deliveryText(card) {
 function createUnsent(card, buttonText, after) {
   const discard = el("button", { type: "button", className: "button", textContent: buttonText });
   discard.addEventListener("click", () => {
+    drafts.drop(card.key);
     removeCard(card);
     render();
-    after();
+    if (place) after();
   });
   return el("div", { className: "unsent" }, el("p", { textContent: "Phần bạn đang viết chưa được gửi, bạn có thể sao chép:" }),
     el("p", { className: "draft keep-lines", textContent: card.unsent }), discard);
+}
+
+/** A draft found after a reload whose question is not there any more. */
+function createLeftover({ project, item, unsent }) {
+  const isReport = item.kind === "report";
+  const card = isReport ? createSheet(item) : createRow(item, item.text);
+  Object.assign(card, { project, unsent, phase: "done", how: isOnPage(project) ? "left" : "closed" });
+  (isReport ? showReportOutcome : showOutcome)(card);
+  return card;
 }
 
 /** Two or three lines take the place of the question. */
@@ -1837,7 +1886,9 @@ function showReportOutcome(card) {
   card.heading = heading;
   if (unsent) {
     card.refresh = () => {};
-    body.replaceChildren(heading, createUnsent(card, "Bỏ và mở phiếu mới", focusPlace));
+    const isClosed = card.how === "closed";
+    body.replaceChildren(heading, isClosed ? el("p", { className: "hint", textContent: "Phiếu viết dở hiện lại khi dự án được mở lại trong Claude Code." }) : "",
+      createUnsent(card, isClosed ? "Bỏ nội dung này" : "Bỏ và mở phiếu mới", focusPlace));
   } else {
     const about = el("p", { className: "context" });
     const status = el("p", { className: "hint", role: "status" });
@@ -1916,7 +1967,7 @@ function restorePlace() {
     const saved = JSON.parse(storage.get(PLACE_KEY));
     if (!saved || !projectOf(saved.project)) return;
     place = { project: saved.project, part: saved.part === REPORT ? REPORT : DESK };
-    for (const card of cards.values()) if (!card.isReport && saved.expanded.includes(card.key)) expand(card, true);
+    for (const card of cards.values()) if (!card.isReport && isOpen(card) && saved.expanded.includes(card.key)) expand(card, true);
   } catch { /* saved by a page of another version */ }
 }
 
@@ -2017,6 +2068,7 @@ function render() {
   $("banner-text").textContent = [offline && connection !== "paused" && unsentNote(), text].filter(Boolean).join(" ");
   $("banner-action").hidden = connection !== "paused";
   $("banner").hidden = !title;
+  showKept(offline && !snapshot);
 
   if (snapshot) {
     sweep();
@@ -2033,8 +2085,18 @@ function render() {
   showCount(waiting.length);
 }
 
+/** A page that was loaded again and may not connect any more still holds what was typed in it. */
+function showKept(isWanted) {
+  const kept = isWanted ? drafts.all() : [];
+  $("kept").hidden = !kept.length;
+  $("kept").replaceChildren(...kept.flatMap(({ project, item, unsent }) => [
+    el("h2", { className: "question", textContent: `${project.name} · ` + (item.kind === "report" ? "Báo lỗi" : shorten(item.text, 200)) }),
+    el("p", { className: "draft keep-lines", textContent: unsent })]));
+}
+
 /** For somebody whose connection is gone: what did not get out, or that there is nothing to lose. */
 function unsentNote() {
+  if (!snapshot) return drafts.all().length ? KEEP_TEXT : "";
   const reports = [...cards.values()].filter((card) => card.isReport && isOpen(card) && card.unsentText());
   const isWriting = [...cards.values()].some((card) => isOpen(card) ? card.unsentText?.() : card.unsent);
   if (!isWriting) return connection === "stopped" ? "Bạn có thể đóng trang này." : "";
@@ -2092,7 +2154,8 @@ function showReport(project) {
   $("report-closed").hidden = !project.ended || !form || !isOpen(form);
   $("report-closed").textContent = isOnPage(project)
     ? "Phiên Claude Code của dự án này đã đóng. Bạn vẫn gửi được phiếu, Claude nhận khi dự án được mở lại."
-    : "Phiếu này chưa được gửi, vì dự án đã đóng trong Claude Code. Chữ bạn viết vẫn còn ở đây: hãy sao chép lại, hoặc giữ trang này mở và gửi khi dự án được mở lại.";
+    : form?.unsentText?.() ? "Phiếu này chưa được gửi, vì dự án đã đóng trong Claude Code. Chữ bạn viết vẫn còn ở đây: hãy sao chép lại, hoặc giữ trang này mở và gửi khi dự án được mở lại."
+      : "Dự án này đã đóng trong Claude Code. Bạn gửi được phiếu khi dự án được mở lại.";
   $("report-closed").classList.toggle("is-warning", !isOnPage(project));
 }
 
@@ -2158,6 +2221,10 @@ function applyState(state) {
   for (const key of settled) if (!items.has(key)) settled.delete(key);
   for (const card of cards.values()) card.project = state.projects.find((project) => project.id === card.project.id) || card.project;
 
+  if (isFirst) {
+    for (const draft of drafts.all().filter((draft) => !items.has(keyOf(draft.item)))) cards.set(keyOf(draft.item), createLeftover(draft));
+  }
+
   const added = [];
   let mayFocus = document.activeElement === document.body;
   let mayOpen = wasAtRest;
@@ -2167,7 +2234,7 @@ function applyState(state) {
       known.item.window = item.window; // a second session makes the first one "cửa sổ 1"
       if (item.fields) known.setFields(item.fields);
     }
-    if ((known && known.how !== "closed") || settled.has(key)) continue;
+    if ((known && known.how !== "closed" && known.how !== "left") || settled.has(key)) continue;
     if (known) { // its project was closed and is back
       mayFocus ||= known.root.contains(document.activeElement);
       removeCard(known);
@@ -2209,6 +2276,7 @@ function applyState(state) {
   }
   if (mayFocus && !$("panel-open").hidden && added.some((card) => !card.isReport && isInView(card))) focusPlace(); // number keys work at once
 
+  handleFiles(); // those that waited for a project
   settle(state.history_version);
   if (!$("panel-done").hidden && past.version !== state.history_version) loadHistory("update");
   if (!isFirst) tellNews(added.filter((card) => !card.isReport));
@@ -2248,7 +2316,8 @@ async function settle(version) {
     const entry = entries.get(card.key);
     if (isGone(card)) {
       const how = { resolved: "chat", outdated: "outdated" }[entry && entry.status];
-      finish(card, how || (card.phase === "sending" || isWhatWasSent(card, entry) ? "sent" : "elsewhere"), entry);
+      const hasArrived = entry ? isWhatWasSent(card, entry) : card.phase === "sending"; // two tabs may send at the same moment
+      finish(card, how || (hasArrived ? "sent" : "elsewhere"), entry);
     }
     if (isUnread(card) && entry && entry.delivered) {
       card.isDelivered = true;
