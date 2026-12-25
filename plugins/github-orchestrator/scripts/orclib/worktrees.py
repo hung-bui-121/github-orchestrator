@@ -1,4 +1,5 @@
-"""The folders workers write in: git worktrees at <main folder>/.claude/worktrees/issue-<N>.
+"""The folders workers write in: git worktrees. Every worker has one of his own, and `teamstate` knows which issue he has in it.
+Before 0.6 every issue had a folder at <main folder>/.claude/worktrees/issue-<N>; those are still found, but none is made.
 
 A folder disappears in steps. Renaming it either works completely or not at all, even while a program has a file in it open
 (Windows). Out of the way, it is looked at once more, and only then becomes trash, which is deleted whenever that succeeds.
@@ -14,16 +15,19 @@ import stat
 import sys
 import time
 
-from . import account, gitrepo, obstacles
+from . import account, gitrepo, obstacles, teamplace, teamstate
 from .core import OrcError, warning
-from .gitrepo import git
+from .gitrepo import git, git_on_index
 from .tempindex import TemporaryIndex
 
 PLACE = (".claude", "worktrees")
-EXCLUDE_LINE = "/%s/" % "/".join(PLACE)
+EXCLUDE_LINES = ("/%s/" % "/".join(PLACE), "/%s/" % teamstate.WORK_FOLDER)
 FOLDER_NAME = "issue-%d"
 CHECKING_PREFIX = ".check-"
 TRASH_PREFIX = ".removed-"
+# The user chose the team folder, so other things may lie there: only names that can come from here count.
+_IN_TEAM_FOLDER = re.compile(r"\.(?:check|removed)-[0-9a-f]{4}-(?:worker-\d+|self-check)")
+NO_HOOKS = ["-c", "core.hooksPath=/dev/null"]
 RENAME_ATTEMPTS = 5
 RENAME_RETRY_SECONDS = 0.2
 UNFINISHED_LOCK = "initializing"  # git's own, while it is creating a worktree
@@ -46,8 +50,40 @@ def _place(main):
     return os.path.join(main, *PLACE)
 
 
+def _team(main):
+    return teamstate.read(gitrepo.shared_dir(main))
+
+
+def _our_places(main):
+    """[(folder, whether everything in there is ours)] where `take_away` leaves things."""
+    return [(_place(main), True)] + [(folder, False) for folder in [teamplace.folder_in_force(main)] + teamplace.former_folders(main)]
+
+
+def _left_in(place, all_ours, prefix):
+    """Names of what `take_away` left there."""
+    names = sorted(os.listdir(place)) if os.path.isdir(place) else []
+    return [name for name in names if name.startswith(prefix) and (all_ours or _IN_TEAM_FOLDER.fullmatch(name))]
+
+
 def folder_of(main, number):
-    return os.path.join(_place(main), FOLDER_NAME % number)
+    """The folder of the worker that has the issue. Without one: where it was before 0.6, whether there is such a folder or not."""
+    team = _team(main)
+    name = teamstate.name_with(team, number)
+    return team["workers"][name]["folder"] if name else os.path.join(_place(main), FOLDER_NAME % number)
+
+
+def worker_in(main, folder):
+    """The name of the worker that lives in `folder`, or None."""
+    return teamstate.name_in(_team(main), folder)
+
+
+def tree_at(main, folder):
+    """What git knows about one folder, or None."""
+    return next((_tree(item) for item in gitrepo.worktrees(main) if is_same(item["folder"], folder)), None)
+
+
+def _tree(item):
+    return Tree(item["folder"], item["head"], item["branch"], is_usable(item["folder"]), item["lock"] == UNFINISHED_LOCK)
 
 
 def is_usable(folder):
@@ -55,24 +91,21 @@ def is_usable(folder):
     return os.path.isfile(os.path.join(folder, ".git"))
 
 
-def _real(path):
-    """For comparing: `.claude` may be a link, and git tells where it leads."""
-    return os.path.normcase(os.path.realpath(path))
-
-
-def is_same(folder, other):
-    return _real(folder) == _real(other)
+is_same = gitrepo.is_same_folder  # `.claude` may be a link, and git tells where it leads
 
 
 def find(main):
-    """{issue number: Tree} of every worktree registered at our place."""
-    place, found = _real(_place(main)), {}
+    """{issue number: Tree} of every worktree that has an issue."""
+    place, found = _place(main), {}
+    with_worker = [(worker["folder"], worker["issue"]) for worker in _team(main)["workers"].values() if worker["issue"]]
     for item in gitrepo.worktrees(main):
         parent, name = os.path.split(item["folder"])
         match = re.fullmatch(r"issue-([1-9]\d{0,9})", name)
-        if match and _real(parent) == place:
-            found[int(match.group(1))] = Tree(item["folder"], item["head"], item["branch"], is_usable(item["folder"]),
-                                              item["lock"] == UNFINISHED_LOCK)
+        number = next((number for folder, number in with_worker if is_same(folder, item["folder"])), None)
+        if number:
+            found[number] = _tree(item)
+        elif match and is_same(parent, place):
+            found.setdefault(int(match.group(1)), _tree(item))
     return found
 
 
@@ -80,6 +113,11 @@ def uncommitted(folder):
     """Changed and new files, those that git was told not to look at included, and git repositories somebody made inside."""
     status = gitrepo.status(folder)
     return sorted(set(status["paths"]) | _edited_unseen(folder)) + status["nested"]
+
+
+def is_in_use(folder):
+    """A folder without an issue is on no branch and has nothing uncommitted."""
+    return is_usable(folder) and bool(gitrepo.current_branch(folder) or uncommitted(folder))
 
 
 def _edited_unseen(folder):
@@ -93,11 +131,11 @@ def _edited_unseen(folder):
 
 
 def ignored(folder):
-    """Files and folders that git ignores; an ignored folder is one entry and ends with "/"."""
+    """Files and folders that git ignores, but not our own; an ignored folder is one entry and ends with "/"."""
     found = gitrepo.split_z(git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], folder).out)
     # Git also names a folder that is not ignored itself but holds nothing else.
     around = {path[:index + 1] for path in found for index in range(len(path) - 1) if path[index] == "/"}
-    return [path for path in found if path not in around]
+    return [path for path in found if path not in around and path.split("/")[0] != teamstate.WORK_FOLDER]
 
 
 # --- creating ---------------------------------------------------------------------------------------------------------
@@ -105,29 +143,45 @@ def ignored(folder):
 
 def create(main, folder, commit):
     """A worktree on `commit`, on no branch. The project's hooks do not run, as with every other change of a folder."""
-    _exclude(main)
-    _allow_long_paths(main)
+    get_ready(main)
     os.makedirs(os.path.dirname(folder), exist_ok=True)
     # Over the network runner, because Git LFS may have to download files.
-    result = account.git_network(main, ["-c", "core.hooksPath=/dev/null", "worktree", "add", "--quiet", "--detach", folder,
-                                        commit], check=False)
+    result = account.git_network(main, NO_HOOKS + ["worktree", "add", "--quiet", "--detach", folder, commit], check=False)
     if result.code != 0:
         raise OrcError("folder_not_created", "Không tạo được thư mục làm việc %s." % folder, folder=folder,
                        details=result.err.strip())
 
 
+def step_off_branch(folder, commit):
+    """Leave the branch for `commit`. Only when nothing in the folder is uncommitted; files that git ignores stay. When one of
+    them is in the way, the folder stays on the source it has, which the next task brings up to date."""
+    args = ["checkout", "--quiet", "--detach"]
+    moved = account.git_network(folder, NO_HOOKS + args + ["--no-overwrite-ignore", commit], check=False)
+    if moved.code != 0:
+        git_on_index(NO_HOOKS + args, folder)
+    elif os.path.isfile(os.path.join(folder, ".gitmodules")):  # otherwise their old commits would look like a change
+        account.git_network(folder, ["submodule", "--quiet", "update", "--recursive"], check=False)
+
+
+def get_ready(main):
+    """What has to be set once in the repository. Before several folders are made at the same time, or the settings collide."""
+    _exclude(main)
+    _allow_long_paths(main)
+
+
 def _exclude(main):
-    """The main folder must not see these folders as changes. Nobody else gets to see this setting."""
+    """Neither the main folder nor those of the workers must see our folders as changes. Nobody else gets to see this setting."""
     path = os.path.join(gitrepo.common_dir(main), "info", "exclude")
     current = b""
     if os.path.isfile(path):
         with open(path, "rb") as handle:
             current = handle.read()
-    line = EXCLUDE_LINE.encode()
-    if line not in [item.strip() for item in current.splitlines()]:
+    present = [item.strip() for item in current.splitlines()]
+    missing = [line.encode() for line in EXCLUDE_LINES if line.encode() not in present]
+    if missing:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "ab") as handle:
-            handle.write((b"" if not current or current.endswith(b"\n") else b"\n") + line + b"\n")
+            handle.write((b"" if not current or current.endswith(b"\n") else b"\n") + b"\n".join(missing) + b"\n")
 
 
 def _allow_long_paths(main):
@@ -148,6 +202,8 @@ def take_away(main, folder, check=None):
     _step_out_of(main, folder)
     if os.path.lexists(folder):
         place, name = os.path.split(folder)
+        if not any(is_same(known, place) for known, _ in _our_places(main)):  # the team folder is another one by now
+            teamplace.remember_former(main, place)
         code = secrets.token_hex(2)
         aside = os.path.join(place, CHECKING_PREFIX + code + "-" + name)
         _keep_registration(folder)
@@ -170,9 +226,8 @@ def _keep_registration(folder):
 
 def put_back(main):
     """Folders that a killed process was looking at, see `take_away`."""
-    place = _place(main)
-    for name in os.listdir(place) if os.path.isdir(place) else []:
-        if name.startswith(CHECKING_PREFIX):
+    for place, all_ours in _our_places(main):
+        for name in _left_in(place, all_ours, CHECKING_PREFIX):
             folder = os.path.join(place, name[len(CHECKING_PREFIX):].partition("-")[2])
             if not os.path.lexists(folder):
                 with contextlib.suppress(OSError):  # still open somewhere: the next command tries again
@@ -219,17 +274,17 @@ def _step_out_of(main, folder):
 
 def sweep(main):
     """Delete the files of folders that were taken away, now or earlier. Returns warnings."""
-    place, warnings = _place(main), []
-    for name in sorted(os.listdir(place)) if os.path.isdir(place) else []:
-        path = os.path.join(place, name)
-        if not name.startswith(TRASH_PREFIX):
-            continue
+    warnings = []
+    for path in [os.path.join(place, name) for place, all_ours in _our_places(main) for name in _left_in(place, all_ours, TRASH_PREFIX)]:
         try:
             _delete(path)
         except OSError as exc:
             if os.path.lexists(path):
                 warnings.append(warning("folder_not_deleted", "Còn file chưa xóa được trong %s vì có chương trình đang mở. Việc "
                                         "đã xong; lần dọn sau sẽ xóa nốt." % path, folder=path, details=str(exc)))
+    for place in teamplace.former_folders(main):
+        if not _left_in(place, False, TRASH_PREFIX) and not _left_in(place, False, CHECKING_PREFIX):
+            teamplace.forget_former(main, place)
     return warnings
 
 

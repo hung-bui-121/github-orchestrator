@@ -4,12 +4,9 @@ them knows comes from `dispatchstate`."""
 import collections
 import hashlib
 
-from . import account, changes, dispatchstate, earlierwork, gitrepo, issues, reviewstate, worktrees
+from . import account, changes, earlierwork, gitrepo, issues, reviewstate, worktrees
 from .core import OrcError
 from .dispatchstate import (COMMITTED, DELIVERED, FAILED, GONE_ISSUE, NEEDS_INFO, PREPARING, REPORTED, REVIEWED, WORKING)
-
-# These need no worker any more, so they do not count against `max_parallel`.
-FINISHED = (DELIVERED, FAILED, GONE_ISSUE)
 
 # folder_exists: there is a folder and git works in it.
 Facts = collections.namedtuple("Facts", "phase folder folder_exists changed_files")
@@ -53,12 +50,13 @@ def _local_phase(folder, entry, tree, mark):
     except OrcError:
         review = None
     committed = bool(review) and review["committed"] and not worktrees.uncommitted(folder)
-    if committed and gitrepo.branch_meta(folder, tree.branch)["pushed"] == tree.head:
+    # A pull request that is open already when the worker gets the issue once more is not what he has delivered.
+    if committed and gitrepo.branch_meta(folder, tree.branch)["pushed"] == tree.head and entry["remote"] != tree.head:
         return DELIVERED
     edited = bool(mark) and entry["mark"] != mark
     if entry["given_up"] or (entry["phase"] in (NEEDS_INFO, FAILED) and not edited):
         return entry["phase"]  # newer than any review
-    if committed:
+    if committed and entry["remote"] != tree.head:
         return COMMITTED
     bundle = review and review["bundle"]
     if bundle and not bundle["accepted"] and not bundle["stale_reason"] and not bundle["missing"]:
@@ -109,20 +107,3 @@ def is_others(issue, login):
 
 def is_gone(issue, login):
     return issue["state"] == "closed" or is_others(issue, login)
-
-
-def busy(main, state, except_for=None):
-    """[{"number", "phase"}] of the issues that use up a place, as far as this computer knows; see `still_busy`. A folder that
-    is gone, or whose preparation was cut off, has no worker."""
-    trees, found = worktrees.find(main), []
-    for number, entry in sorted(state.entries.items()):
-        facts = look(main, number, entry, trees.get(number))
-        active = dispatchstate.is_being_prepared(entry) if facts.phase == PREPARING else facts.folder_exists
-        if active and number != except_for and facts.phase not in FINISHED:
-            found.append({"number": number, "phase": facts.phase})
-    return found
-
-
-def still_busy(main, found, login):
-    """`busy` without the issues that somebody has closed or taken over on GitHub."""
-    return [item for item in found if not is_gone(issues.fetch_issue(main, item["number"]), login)]

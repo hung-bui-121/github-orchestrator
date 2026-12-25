@@ -1,8 +1,9 @@
-"""`dispatch report`: read a worker's final message, after making sure that the worker left git alone."""
+"""`dispatch report`: read a worker's reply, after making sure that the worker left git alone."""
 
 import hashlib
+import os
 
-from . import dispatchfacts, dispatchstate, gitrepo, reviewstate, setaside, workerreply, worktrees
+from . import dispatchfacts, dispatchrelease, dispatchstate, gitrepo, reviewstate, setaside, teamstate, workerreply, worktrees
 from .core import OrcError, read_text, warning
 from .dispatchstate import FAILED, NEEDS_INFO, PREPARING, REPORTED
 
@@ -12,7 +13,7 @@ COMMITS_SHOWN = 10
 
 def report(args):
     main, number = worktrees.main_folder(), args.number
-    content = read_text(args.result_file)
+    content = read_text(args.result_file or _stored_reply(main, number))
     entry, tree, warnings = _entry_of(dispatchstate.State(main), number)
     folder = worktrees.folder_of(main, number)
     reply = workerreply.parse(content, number)
@@ -27,11 +28,27 @@ def report(args):
         entry = _entry_of(state, number)[0]
         if (entry["reply"] or {}).get("digest") != digest:  # otherwise the command was repeated
             entry["rounds"] += 1
-        entry.update(phase=PHASES[reply["status"]], mark=mark, reply=dict(reply, digest=digest), updated_at=dispatchstate.now())
+        entry.update(phase=PHASES[reply["status"]], mark=mark, reply=dict(reply, digest=digest), updated_at=dispatchstate.now(),
+                     files=sorted(snapshot.net)[:teamstate.MAX_FILES])
         state.save()
-    return dict(reply, number=number, folder=folder, branch=entry["branch"], changed_files=sorted(snapshot.net),
-                new_ignored_files=setaside.without_caches(dispatchfacts.new_ignored(entry, folder)),
+    return dict(reply, number=number, worker=entry["worker"], folder=folder, branch=entry["branch"], changed_files=sorted(snapshot.net),
+                new_ignored_files=setaside.without_caches(_new_ignored(main, number, entry, folder)),
                 round=entry["rounds"], warnings=warnings)
+
+
+def _new_ignored(main, number, entry, folder):
+    """What an earlier issue left in the folder says nothing about this one. A landing sets it aside all the same."""
+    worker = teamstate.read(gitrepo.shared_dir(main))["workers"].get(entry["worker"]) or {"strays": []}
+    others = [item["path"] for item in worker["strays"] if item["number"] != number]
+    return [path for path in dispatchfacts.new_ignored(entry, folder) if path not in others]
+
+
+def _stored_reply(main, number):
+    """What the worker has handed in with `worker reply`."""
+    path = dispatchrelease.reply_path(gitrepo.shared_dir(main), number)
+    if not os.path.isfile(path):
+        raise OrcError("no_reply", "Worker của issue #%d chưa gửi câu trả lời nào mới." % number, number=number)
+    return path
 
 
 def _entry_of(state, number):

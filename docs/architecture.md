@@ -20,7 +20,7 @@ Technical contract for the plugin. Product decisions live in `docs/design.md` (V
 ```
 .claude-plugin/marketplace.json
 plugins/github-orchestrator/
-  .claude-plugin/plugin.json            name github-orchestrator, version 0.5.0
+  .claude-plugin/plugin.json            name github-orchestrator, version 0.6.0
   hooks/hooks.json, hooks/orc-hook.sh   [inbox]
   inbox/index.html                      [inbox]
   rules/{base,python,web,unity-csharp}.md                       [review]
@@ -29,7 +29,7 @@ plugins/github-orchestrator/
   references/common.md                  steps shared by all skills [skills]
   references/worker-prompt.md           rules and reply format for workers [skills]
   agents/{scope-reviewer,code-reviewer}.md  read-only reviewers  [skills]
-  agents/worker.md                      writes the code of one issue [skills]
+  agents/worker.md                      writes the code, issue after issue [skills]
   scripts/orc.py                        entry point             [core]
   scripts/bootstrap.ps1, bootstrap.sh   installs git, Python, gh [bootstrap]
   scripts/orclib/
@@ -43,15 +43,16 @@ plugins/github-orchestrator/
     secretscan.py, scope.py, rules.py, findings.py, bundles.py  pure review engine [review]
     inboxlib/     store.py, server.py, client.py, commands.py   [inbox]
     reviewcmd.py, submit.py          command groups             [delivery]
-    dispatch*.py, worktrees.py, taskfile.py, workerreply.py, filelock.py   workers [dispatch]
+    dispatch*.py, worktrees.py, taskfile.py, workerreply.py, filelock.py   issues given to workers [dispatch]
+    team*.py, worker*.py, claudeprogram.py        the workers themselves, see "A fixed team of workers" [dispatch]
     autoland.py, protectedfiles.py, setaside.py   conditions for automatic landing [delivery]
-  skills/{setup,issue,bug,start,submit,dispatch}/SKILL.md                    [skills]
+  skills/{setup,issue,bug,start,submit,dispatch,orchestrate,worker}/SKILL.md [skills]
 tests/test_<module>.py, tests/helpers.py (helpers: core); tests/sandbox/run.py: trials on the real GitHub, throwaway repository only; tests/browser/run.py: the page in headless Chrome or Edge
 ```
 
 `cli.py` maps a group name to a module and imports only the one being used, so groups can be built independently:
 `env`, `account`, `project` -> `project`; `issue` -> `issuecmd`; `work` -> `work`; `review` -> `reviewcmd`; `submit` ->
-`submit`; `inbox` -> `inboxlib.commands`; `dispatch` -> `dispatchcmd`. Each module exposes `register(group_name, parser)`, which adds its
+`submit`; `inbox` -> `inboxlib.commands`; `dispatch` -> `dispatchcmd`; `team` -> `teamcmd`; `worker` -> `workercmd`. Each module exposes `register(group_name, parser)`, which adds its
 subcommands and sets `func` with `parser.set_defaults(func=...)`. `func(args)` returns the result dict (without `ok`) or
 raises `OrcError`.
 
@@ -439,3 +440,137 @@ The form never closes, so its limit of 100 uploads does not refuse: the oldest u
 
 `references/common.md`: after `inbox start` always run `inbox wait` in the background, and start it again after everything it returns. A `report` is handled by the bug skill from "look at every image" on, after the current step.
 The bug skill no longer asks with a form: it points the tester to "Báo lỗi" on the page.
+
+## A fixed team of workers (0.6)
+
+Product view: `design.md` section 16. Replaces what 0.3 says about folders, about workers as subagents and about `max_parallel`. What 0.3 says about claiming, branches, limits of a worker, review,
+landing and undoing stays.
+
+| Module | Job |
+|---|---|
+| `teamstate` | `team.json`: reading, changing under its own lock, `describe`, mail, events, queue, owner. Runs no program |
+| `teamplace` | settings of this computer, the team folder, free space |
+| `claudeprogram` | the only one that runs `claude` |
+| `teamrebuild` | the team again after `team.json` was damaged: folders, sessions, issues |
+| `teamsessions` | start, wake, stop one worker's session; `Supervisor`, what the orchestrator does every 5 s |
+| `permissionrules` | what may be handed to `claude` as a permission rule, and which check can be one |
+| `teamstart`, `teamcmd`, `teamcheck` | `team start`; the other `team` commands; `team self-check` |
+| `workercmd` | `worker join`, `leave`, `wait`, `reply`, `check` |
+| `workerfiles`, `workersetup` | what lies in `.orc/`; when `workers.setup` has to run again |
+| `dispatchmail`, `dispatchrelease` | `dispatch queue`, `unqueue`, `send`; release of a folder and parked work |
+| `teamwatch`, `inboxlib/teamview` | the team in `inbox wait`; the team on the page |
+
+### Terms
+
+- **Worker**: a name (`worker-1`), a folder (a linked worktree of the repository, kept from issue to issue) and a Claude Code session of its own. *Managed*: started by us as a background session
+  (`claude --bg`). *Declared*: the user opened Claude Code in a worktree and joined it.
+- **Team**: the workers of one project on one computer. One orchestrator session holds it. Reviewers are read-only subagents of the orchestrator and no workers.
+
+### Settings
+
+- Shared, `.github/orchestrator.json`: `workers.count` (1-5, default 1), `default_agent`, `by_label`, `setup`, and `allow`: permission rules such as `Bash(npm *)` or `Bash(npm:*)` that worker sessions get in advance. The error for one that is refused names it and the reason.
+  `max_parallel` is read as `count` when that is missing, without a warning; `project setup` writes only `count`. The repository decides what goes into `allow`, so only rules that open one thing are accepted (else `config_invalid`): `Bash(...)` and
+  `PowerShell(...)` whose first word is a literal program name, without parentheses, comma, backslash or line break; `WebSearch`; `WebFetch(domain:...)`; `mcp__...` without a wildcard.
+- This computer, `<shared_dir>/team-settings.json`, wins over shared: `count`, `folder`, `permission_mode` (`acceptEdits`, the default, or `auto`), `model`. Never committed: a path or a mode of one person must not reach others.
+  It also remembers `former` (team folders used before, until nothing of ours is left in them) and `seen_rules` (what `team start` has told the user about).
+- Default folder: `<parent of the main folder>/<name of the main folder>-workers`, a worker lives in `<folder>/worker-1`. Any drive will do. Refused: a folder inside the main folder or inside any other
+  git repository's work tree (`team_folder_invalid`), one that cannot be written (`team_folder_not_writable`, names a missing drive or volume). On macOS below Desktop, Documents or Downloads: warning `folder_protected_by_system` with the place in System
+  Settings. Free space: the size of the tracked files and, when a worker folder exists, the size of the largest one, times the number of folders to make; less free than that plus 2 GB: `not_enough_space`, `--ignore-space` goes on.
+
+### State: `<shared_dir>/team.json`
+
+Written under a lock of its own (`team.lock`), held for moments only and never while git, GitHub or `claude` runs: the lock of `dispatchstate` may be held for minutes, and a waiting worker must not wait for that. Whoever needs both takes `dispatch.lock` first; `team start`
+and `team remove` take `team-start.lock` before both. Whoever starts, wakes, replaces or stops the session of a worker holds `session-<name>.lock` meanwhile (after `team-start.lock`, before `dispatch.lock`), so that two never start one for the same folder; the supervisor does not wait for it, it comes back in 5 s. Read by everybody without a lock, also by the server of the question page (stat first, read only when the file changed). A file that cannot be opened is not damaged: other programs keep one for themselves for a moment on Windows. Readers go on with what they
+know, writers try for 5 s, then `team_busy`. Only content that cannot be parsed is damage: set aside like `dispatch.json`, and rebuilt from the worktrees of the repository that hold `.orc/worker.json` (`{"name", "origin"}`), wherever they are. Sessions are found again in
+`claude agents` by their name `<project>/<worker>` (no answer: the worker is not started before there is one, else two would run in one folder), titles in `dispatch.json`, a reply that was not dealt with in the shared folder. A worker with an issue is told to look at its task and its mail folder again.
+Which issue that is tell the mark of `take` on the branch in the folder (missing when somebody else had begun the branch), then `worker` in `dispatch.json`, then, in our own folders, the issue of the branch. When none does and the folder is on a branch or has uncommitted files, the worker is `unclear`: nothing is given to it (`worker_folder_not_free`) or set aside until somebody has looked.
+Of a declared worker nobody knows whether its window is open: with an issue in work it counts as alive, and its files do not move, until its next `wait`, `reply` or `check` tells which session it is, or `team restart` replaces it. The queue and the history are lost; whoever reads
+damaged notes repairs them, `inbox wait` included, which takes the team over again and ends with `team_rebuilt`.
+
+`{"version": 1, "owner": {"pid", "stamp", "session"} | null, "workers": {name: {...}}, "queue": [{"number", "title", "worker", "why"}], "events": [...], "next_event": n}`. A worker:
+`origin` (`managed` | `declared`), `folder`, `session` ({"id", "short_id", "pid", "stamp"} or null), `issue` (number or null), `since`, `state` (see below), `stop` (bool), `restarts`, `setup_digest`,
+`title`, `busy` (it has fetched mail and not replied since), `quiet_since` (busy, but its session did nothing when we last asked), `waiter` (its newest `worker wait`), `lost` (nobody could wake it), `unclear` (see above), `told_quiet` (the `since` for which `worker_quiet` was told), `strays` (files git ignores that its earlier issues left, with the issue), `history` (the last 30: `{"number", "title", "parent", "labels", "files" (at most 50), "session", "finished_at"}`), `mail` ([{"id", "kind", "path"}]: what the worker has not fetched yet).
+
+State as shown, worked out by `teamstate.describe`, never guessed: `starting`, `idle` (alive, no issue), `working`, `needs_user` (its issue has open questions, or its session waits for a permission), `review` (it has reported and the
+orchestrator reviews or lands), `gone` (no live process and no way to wake it by itself). A managed worker without a process, that Claude Code put to sleep, is `idle` (`asleep: true`): the next mail wakes it.
+
+### Folder of a worker
+
+- `worktrees.folder_of(main, number)` and `worktrees.find(main)` keep their meaning for all callers: they map an issue to the folder of the worker that has it, by `team.json`. Folders of 0.3-0.5 at
+  `.claude/worktrees/issue-N` are still found, finished and cleaned as before; new ones are never made there.
+- `/.orc/` in the worker's folder, excluded through `.git/info/exclude`, holds all a worker reads and writes for us, so that it needs no permission outside its folder: `task.md`, `rules/`, `media/`, `worker-prompt.md`, `mail/`, `reply.md`.
+  It never counts as work, as ignored new file, or as part of a review.
+- `<shared_dir>/worker`, a two-line `sh` script that runs `orc.py worker "$@"` with the right Python, is the one command a worker may run without a question. One for all of them, told apart by their folder, and below `.git`, because a worker may change every file in its own folder (tried: it could
+  overwrite the script when it lay in `.orc/`). `worker-prompt.md`, the first prompt, wake-ups and `next` in every result name the command in full, `sh "<path>/worker" wait`. Paths with `"`, `$`, backtick, parentheses, `*`, a comma or a line break: `project_path_unsupported`. Spaces and Vietnamese letters are fine (tried).
+- **Release** takes the place of removing, wherever 0.3 removes a folder: the same checks (`ensure_nothing_uncommitted`, `_ensure_not_needed`), then a detached HEAD on the newest base, the branch deleted as before, and `issue` null.
+  Files git ignores stay (dependencies, build caches). Uncommitted work never stops a release by `give-up`: it is kept with `folderupdate.keep_uncommitted`, noted as `parked` in the issue's entry (a list of `refs/orc/parked/...`), and put back by the next `take`, in whichever folder.
+  Files that no longer fit stay under their ref (`parked_work_not_restored`). Results of landing and `give-up` say `folder_released`. `give-up --keep` cannot keep the folder of a worker as it is: the work is parked and the warning `keep_not_possible` says so.
+  Order, because a command can be killed anywhere: look for what cannot be parked (`nested_repository`, an operation in progress: nothing changes then), save the work under its ref, note it in the entry, only then empty the folder, free the worker. When something fails after that, the work goes back.
+  While the entry names parked work that is not known to be in a folder, `take` never says `resumed` but puts it back first. Lost notes are made again from the refs.
+- Files that lie in a free managed folder and belong to no issue are saved as a rescue commit before the next `take` (`leftover_files_set_aside`); in a declared folder they stop it (`worker_folder_not_free`).
+- **Pull request mode:** the folder is released as soon as the pull request is open. Remarks later: `dispatch take N` puts the branch into the folder of the chosen worker again.
+- `workers.setup` runs after creating a folder. For later issues only when the commands or a tracked file that declares dependencies changed (lock files and manifests of the common package managers, `.gitmodules`, Unity's `Packages/*.json`); a project
+  without any such file runs it every time.
+- `team remove NAME`: managed folders only, with all checks of `dispatchfolders.remove`. Nothing ever deletes a declared folder. What could not be deleted (`.removed-*`, `.check-*`) is swept from the present and from former team folders by every later command.
+- A folder that is out of reach while its worker has an issue, or whose drive is away: `folder_missing` in `failed`. Its worktree stays registered; only `take` to another worker or `give-up` decide about it.
+- Folders are compared by what the system says (`os.path.samestat`), then by name (case as the system has it, NFC): macOS knows one folder under several names.
+
+### Sessions
+
+- Start: `claude --bg --name "<project>/<worker>" --agent <agent> --permission-mode <mode> --allowedTools <rules> [--model M] "<first prompt>"` in the worker's folder. `--plugin-dir` is added when this plugin itself was loaded that way (`ORC_PLUGIN_DIR`, tests and development).
+  Rules: `Bash(sh "<shared_dir>/worker" *)`, the `checks` of the base branch and `workers.allow`. A check with parentheses, `*`, a comma, a backslash or a line break never becomes a rule: the first ones end it early and open everything (tried), `*` is a wildcard. The worker runs all checks with `worker check`,
+  which takes them from the base branch and not from the worker. `team start` and `team status` show `rules`; `new_rules` are those of the repository that this computer has not seen yet, for the user to hear about. Never `bypassPermissions`. The program: `ORC_CLAUDE` (tests), else `claude` on the PATH; `claude_not_found`, `claude_too_old` (below 2.1.234).
+- `Workspace not trusted` -> `workspace_not_trusted` with the folder to open once. We never write into Claude Code's own files to get around this.
+- The first prompt and every wake-up say the same: `Read .orc/worker-prompt.md and follow it. Your own command is: sh "<shared_dir>/worker"`. Nothing outside its folder: reading the plugin's own files would already need a permission (tried). That file tells the worker to run its command with `wait` as a background command and to end its turn.
+- `claude --bg` prints `no agent named ...` for an agent of a plugin and uses it all the same (tried); do not treat this as an error. Its short id is in `backgrounded · <id> · <name>`. A session gets `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` in its commands; the short id is the first eight characters. `claude --bg --resume <id>` without flags goes on with the saved options; with flags it makes a copy.
+- **Mail**: `orc.py worker wait` (in the worker's session, found by its folder) notes the session as alive, then looks at `team.json` twice a second, without the server and without the network. It ends with `{"status": "task" | "message" | "stop", "path"}`; an item is gone from `mail` only
+  after it was printed. As long as the Claude process is known (`CLAUDE_PID` with a start time) it waits without a limit, because every return costs the worker a turn (tried: 75 minutes, the same process took its next task within
+  seconds and kept its memory); only without a known process `wait_again` after 30 minutes, as in `inbox wait`. A second `wait` replaces the first one; one whose Claude is gone hands out nothing.
+- **Reply**: the worker writes `.orc/reply.md` and runs its command with `reply`. It is checked at once with `workerreply.parse` (`worker_reply_invalid` goes to the worker itself), moved to the shared folder, and noted as event `reported`.
+  With unread mail nothing is handed in: the result is that message (`handed_in: false`), confirmed after printing as in `wait`, and the worker replies again when it has dealt with it. So a reply always comes from somebody who has read everything. `submit commit` and `submit deliver` for a dispatched issue refuse
+  while its worker is busy or has mail (`worker_still_busy`), `deliver` once more after the checks. By hand, without `--auto`, a worker that is gone for good does not count.
+- **New memory**: `dispatch take --fresh` stops the session of a managed worker (`claude stop`) and starts a new one in the same folder. Without it the session goes on, unless the label of the issue asks for another agent: only a new session can be one. A session that has done nothing yet is not replaced. We never call `claude rm`: it may delete a folder.
+  A declared worker cannot be started afresh; every task says that what was decided for earlier issues does not count.
+- **Asleep or killed**: a managed worker with mail and no process is woken with `claude --bg --resume <id> "<wake-up>"`. Before that, always `claude stop <id>`: Claude Code opens a session that died again by itself after ten seconds or more, and `--resume` before that makes a copy, so that two sessions work in one folder (tried). A copy that comes all the same (another id) is stopped at once. A worker that dies in the middle of an issue is woken at most twice (`restarts`, 0 again after a report), then event `worker_gone`. It then gets a message in its mail that it was interrupted. A session that lives but fetches its mail for 60 s neither with a running `wait` nor otherwise is deaf: it is stopped and woken like a dead one.
+  The same for a busy one whose turn has ended without a reply (an error of the API, a usage limit): without a waiter `claude agents` is asked once a minute, and neither `busy` nor `waitingFor` twice in a row counts as dead. No answer changes nothing. When its restarts are used up the session is left alone for the user to look at, as is the window of a declared worker, who gets
+  `worker_gone` with a message. One whose process died is told to stop for good, else Claude Code would open it again in a folder that somebody else has by then. Busy for more than 2 hours without a waiter: event `worker_quiet`, once each time it began to work, and nothing else happens. A program that a worker left in the background keeps `claude agents` at `busy` long after its turn.
+  Before a folder is emptied (`take` by another worker, `give-up`) a managed session that may still write there is stopped, and nothing is moved unless `claude agents` confirms it (`worker_still_working`). One that only waits stays, and mail it has not fetched is taken from it first. A worker that leaves or is given up loses its queue: `unqueued` in the event names the issues. A declared one that ends: event `worker_gone` at once; without an issue it just leaves the team. The number of managed workers never exceeds `count`.
+- **End**: `worker wait` also watches `owner`. When that process is gone for 60 s, a managed worker that has no mail and no issue in work stops its own session (`claude stop <short id>`). A busy one finishes, replies, and stops then; the reply waits for the next orchestrator. A declared one just goes on waiting.
+
+### Commands
+
+- `team start [--count N] [--folder DIR] [--permission-mode M] [--model M] [--ignore-space]`: options are saved in the settings of this computer. Takes the team over (`team_held_by_other_session` while the owner lives), makes missing folders, runs `setup`, starts or adopts sessions. Several workers at the same time.
+  One that fails does not stop the others: `workers: [...]`, `failed: [{worker, code, message}]`. Run as a background command. More managed workers than `count`: the surplus stops when it is idle, its folder stays (`surplus`).
+- `team self-check [--model M]`: for a computer nobody has tried. Starts one worker (`self-check`, never shown) in the team folder of the current project, sends a task through the mail, waits for the reply, stops it, removes the folder. At most 3 minutes; cleans up after a failure and after a run that was killed. `steps`: `ok` or `failed` with the reason;
+  `system`: operating system and versions. Folders are masked, so the result can be sent to somebody. It needs no team and disturbs none.
+- `team status`: workers with state (also `stopped`: the user stopped it), issue, queue, history, session name; the settings in force and where they come from; `rules`; free space.
+- `team stop [NAME]`: idle ones at once, busy ones after their issue. `team restart NAME`: wakes or replaces a session, also in a declared folder after the user's yes. `team remove NAME`.
+- `worker join [--name NAME]`, `worker leave`: run in the user's own window. `join` refuses the main folder, a folder that is no worktree of the repository, one with uncommitted work or on somebody's branch with commits of its own (`worker_folder_not_free`), a name in use. `leave` refuses while it works on an issue (`worker_has_issue`), but not after its reply, and not when no orchestrator is there to finish it: the window is free then, the folder stays bound to the issue until that has landed, moved or been given up (`folder_needed_for`).
+- `worker wait`, `worker reply`: see above. `worker check [N]`: the checks a delivery will run, or the N-th of them, in the worker's folder: `{"passed", "checks": [{"command", "ok", "seconds", "exit_code", "output"}]}`. They come from the settings of the project on GitHub, whatever branch the issue started from; without a network from those seen last (`github_not_reached`). No checks declared: `passed` is null, with a `message`.
+- `dispatch plan` adds `workers` (state, issue, queue, history of the present session) and for every ready issue `related`: `[{"worker", "number", "reasons": ["same_parent" | "depends_on" | "same_area"]}]`, from facts only: the same parent, a `blocked by` relation, the same `area:*` label.
+  Whether two issues touch the same code is for the orchestrator to judge, with the files in `history`. `urgent`: severity critical. `free_slots` = idle workers without a queue.
+- `dispatch take N --worker NAME [--fresh] [--note-file F]`: as before, in the folder of that worker, and sends the task to it. The note (what the worker has to know beside the issue) becomes a section of `task.md`; when the worker has the issue already it is sent as a message. Parked work that did not fit is named in the task with the command that shows it. `worker_busy`, `worker_unknown`, `worker_gone`. `no_free_slot` is gone.
+- `dispatch queue N --worker NAME --why TEXT [--first]`, `dispatch unqueue N`: issue N waits for this worker, last or first. Only a note: nothing on GitHub changes until `take`. `plan` leaves queued issues out of `ready` (`reason: queued`).
+- `dispatch send N --file F`: answers, review findings, or a message, to the worker that has issue N.
+- `dispatch report N`: the reply that `worker reply` has stored (`<shared_dir>/replies/N.md`), `no_reply` when there is nothing new; `--result-file` stays for tests and for replies by hand. `new_ignored_files` leaves out what an earlier issue left in the folder.
+
+### Waking the orchestrator
+
+`inbox wait` also ends for the team this session holds: `{"status": "team", "events": [...]}`. The client process looks at `team.json` twice a second beside its request to the server; an event is confirmed after printing, like an answer. Answers come first when both are there.
+Events: `reported` {worker, number}, `worker_gone` {worker, number[, message][, unqueued]}, `worker_quiet` {worker, number, minutes}, `issues_ready` {numbers}, `worker_joined`, `worker_left` {worker[, number][, unqueued]}, `team_rebuilt`. The process also watches: every 5 s the worker processes (wakes, `worker_gone`, `worker_quiet`), and every 5 minutes, while a worker is idle, GitHub for open `status:ready` issues that it has
+not named yet. No network: no event and no noise.
+
+### Question page
+
+- `projects[].team`: `{"held": bool, "workers": [{"name", "state", "asleep", "issue": {"number", "title"} | null, "since", "waiting_for": "permission" | "answer" | null, "queue": [{"number", "title", "why"}]}]}`, or missing without a team. The server reads `team.json` of its open projects once a second, only when the file changed, and works the
+  state out with `teamstate.describe`, together with open questions and permission reminders. Read only: the server never writes it.
+- What the page relies on: `since` is Unix time in seconds, when the present state (not the session) began. `why` is lower case and without a full stop, with or without a leading "vì"; `dispatch queue` normalises it. A question made from a worker's reply carries `worker`: the page finds the question a worker waits for by `worker`, then by `issue`.
+- A permission reminder from the session of a worker carries `worker_name` and `worker_id` (the short id, only when it is one: `[0-9a-f]{8}`) from its first appearance, so that the page can say who waits and how to get there (`claude attach <short id>`).
+  It does not expire after five minutes as others do, because nobody sits in front of that window. It ends when the worker goes on (it fetches, waits or replies), when its session ends, or when `claude agents` says `busy` without `waitingFor` (asked at most every 15 s, only while such a reminder is shown).
+- A worker's session is no session of the project: it gets no reports, counts no windows, and does not keep a project on the page.
+- The page shows one line per worker below the questions of "Điều phối". Only `needs_user` gets a red dot, and it does not add to the badge: the question or the reminder it waits for is counted already.
+
+### Assigning
+
+The orchestrator assigns without asking the user first (their decision). Rules for the skill: only `status:ready`; related to what a worker does or has in its present session -> that worker, queued when it is busy, even while others are idle; related to nobody -> an idle worker, `--fresh` unless its session is empty; urgent (critical, or the user says so) -> any idle
+worker, with a summary of the related work in `take --note-file`; no idle one -> `queue --first`. A running issue is never interrupted.

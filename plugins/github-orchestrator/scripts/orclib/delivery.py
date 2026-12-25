@@ -3,8 +3,8 @@
 import collections
 import functools
 
-from . import (account, autoland, changes, checks, config, findings, gitrepo, issues, landing, pullrequest, reviewstate,
-               secretgate, setaside, text, work)
+from . import (account, autoland, changes, checks, config, dispatchrelease, findings, gitrepo, issues, landing, pullrequest, reviewstate,
+               secretgate, setaside, text, work, worktrees)
 from .core import OrcError, warning
 from .secretscan import is_env_file
 
@@ -42,14 +42,16 @@ def deliver(args):
         ignored = setaside.without_caches(autoland.new_ignored(root, meta["issue"])) if auto_folder else []
         result = landing.finish(job, landed)
     else:
+        dispatchrelease.ensure_replied(root, meta["issue"], job.auto)
         if job.auto:
             _refuse_early(job, settings)
         result, ignored = _publish(job, prepare(job, settings)) if job.mode == "pr" else _land(job, settings)
     result["warnings"] = warnings + result["warnings"]
     if job.auto:
         result["ignored_files"] = ignored
-    if auto_folder and result["mode"] == "direct":
-        landing.remove_folder(root, meta["issue"], result)
+    of_worker = autoland.is_dispatched(meta) and worktrees.worker_in(root, root) is not None
+    if of_worker or (auto_folder and result["mode"] == "direct"):
+        landing.leave_folder(root, meta["issue"], result, of_worker)
     return result
 
 
@@ -117,6 +119,7 @@ def prepare(job, settings):
             settings = config.load(root)[0]
         autoland.ensure_delivery_allowed(job, settings, base_commit, head, _subject(job))
     warnings, passed, ignored = _run_checks(job, settings, head, leftovers)
+    dispatchrelease.ensure_replied(root, job.meta["issue"], job.auto)  # they may have taken long, and somebody has written to him
     if job.auto:
         autoland.ensure_issue_allowed(_with_issue_as_it_is(job))
     warnings = work.ignored_warning(synced["now_ignored"]) + warnings

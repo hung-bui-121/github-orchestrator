@@ -3,6 +3,7 @@ import atexit
 import contextlib
 import json
 import os
+import queue
 import sys
 import threading
 import time
@@ -140,8 +141,31 @@ def ask(args):
 
 
 def wait(args):
+    """The request to the page runs in a thread, so that the workers are heard at the same time. When one of them has something to
+    say, the request just ends with this process: the page then keeps its answers for the next `wait`."""
     project = Project(args.session)
-    inbox, result = client.wait(project, uuid.uuid4().hex)
+    replies = queue.Queue()
+
+    def ask_the_page():
+        try:
+            replies.put((client.wait(project, uuid.uuid4().hex), None))
+        except BaseException as error:
+            replies.put((None, error))
+    threading.Thread(target=ask_the_page, daemon=True).start()
+    from .. import teamwatch  # here, because the hooks have to be fast
+    watch = teamwatch.Watch(os.path.dirname(project.directory))
+    while True:
+        try:
+            found, error = replies.get(timeout=teamwatch.POLL_SECONDS)
+            break
+        except queue.Empty:
+            events = watch.events()
+        if events and replies.empty():
+            watch.confirm_after_printing(events)
+            return {"status": "team", "events": events}
+    if error:
+        raise error
+    inbox, result = found
     if result["answers"]:
         # Only after the answers are printed: printing them twice is better than losing one.
         atexit.register(_confirm, inbox, project.session, [answer["id"] for answer in result["answers"]])

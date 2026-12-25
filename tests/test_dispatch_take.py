@@ -25,9 +25,9 @@ class TakeTest(DispatchTestCase):
         self.git("add", "README.md")
         before = self.state()
         result = self.take()
-        self.assertEqual({key: result[key] for key in ("number", "kind", "folder", "branch", "base", "agent", "model", "resumed")},
+        self.assertEqual({key: result[key] for key in ("number", "kind", "folder", "branch", "base", "agent", "worker", "resumed")},
                          {"number": 12, "kind": "feature", "folder": self.place(), "branch": "feature/12-them-nut-touch-hacked-id",
-                          "base": "main", "agent": "github-orchestrator:worker", "model": None, "resumed": False})
+                          "base": "main", "agent": "github-orchestrator:worker", "worker": "worker-1", "resumed": False})
         self.assertEqual((self.git("rev-parse", "HEAD", cwd=result["folder"]), gitrepo.current_branch(result["folder"])),
                          (newest, result["branch"]))
         self.assertEqual(worktrees.uncommitted(result["folder"]), [])
@@ -52,20 +52,21 @@ class TakeTest(DispatchTestCase):
         self.assertEqual(self.git("rev-list", "--count", first["branch"]), "1")
         with self.github.edit_repo() as repo:
             repo["issues"]["12"]["assignees"] = [{"login": "bob"}]
-        self.fails("issue_assigned_to_others", "dispatch", "take", 12)
+        self.fails("issue_assigned_to_others", *self.take_args(12))
         self.assertTrue(os.path.isdir(first["folder"]))
 
     def test_from_a_linked_worktree(self):
         self.add_ready()
         linked = os.path.join(os.path.dirname(self.repo), "khác")
         self.git("worktree", "add", "--quiet", "--detach", linked)
-        self.assertEqual(self.ok("-C", linked, "dispatch", "take", 12)["folder"], self.place())
+        self.assertEqual(self.ok("-C", linked, *self.take_args(12))["folder"], self.place())
         self.assertEqual(self.git("status", "--porcelain", cwd=linked), "")
 
     def test_agent_and_setup_come_from_the_settings_on_github(self):
         setup = self.script("setup.py", "import os\nopen('ready.txt', 'w').write(ascii(os.getcwd()))\nopen('.ignored', 'w').close()\n")
         self.push_upstream({".gitignore": ".ignored\n"})
         self.configure(workers={"setup": [setup], "by_label": {"area:frontend": "frontend-web-dev"}, "default_agent": "x"})
+        self.add_worker()
         self.write(".github/orchestrator.json", json.dumps({"workers": {"setup": ["exit 1"]}}))
         self.add_ready(labels=["bug", "Area:Frontend"])
         result = self.take()
@@ -83,28 +84,24 @@ class TakeTest(DispatchTestCase):
         before = [self.everything(number) for number in range(1, 6)]
         for number, code in ((1, "issue_not_ready"), (2, "issue_assigned_to_others"), (3, "issue_blocked"), (4, "issue_closed"),
                              (5, "issue_kind_missing"), (6, "issue_not_found")):
-            self.fails(code, "dispatch", "take", number)
+            self.fails(code, *self.take_args(number))
         self.assertEqual([self.everything(number) for number in range(1, 6)], before)
         self.assertEqual(self.entries(), {})
 
-    def test_no_free_slot_until_one_is_out_of_the_way(self):
-        self.configure(workers={"max_parallel": 1})
+    def test_a_worker_has_one_issue_at_a_time(self):
         self.add_ready(1)
         self.add_ready(2)
+        self.fails("worker_required", "dispatch", "take", 1)
+        self.assertEqual(self.fails("worker_unknown", "dispatch", "take", 1, "--worker", "worker-9")["workers"], ["worker-1"])
         self.take(1)
-        result = self.fails("no_free_slot", "dispatch", "take", 2)
-        self.assertEqual((result["max_parallel"], result["running"]), (1, [{"number": 1, "phase": "working"}]))
-        self.assertEqual(self.github.assignees_of(2), [])
-        self.ok("issue", "close", 1, "--reason", "not-planned")  # nobody told this computer
-        self.take(2)
-
-    def test_a_folder_of_somebody_else_at_that_place(self):
-        self.add_ready()
-        self.git("worktree", "add", "--quiet", "-b", "their-branch", self.place())
-        before = self.everything()
-        self.assertEqual(self.fails("folder_exists", "dispatch", "take", 12)["folder"], self.place())
-        self.assertEqual(self.everything(), before)
-        self.assertEqual(self.ok("dispatch", "status")["issues"], [])
+        before = self.everything(2)
+        result = self.fails("worker_busy", "dispatch", "take", 2, "--worker", "worker-1")
+        self.assertEqual((result["worker"], result["busy_with"]), ("worker-1", 1))
+        for values in ({"stop": True}, {"lost": True}):
+            self.add_worker("worker-2", **values)
+            self.fails("worker_gone", "dispatch", "take", 2, "--worker", "worker-2")
+        self.assertEqual(self.everything(2)["issue"], before["issue"])
+        self.assertEqual(self.ok("dispatch", "take", 1)["worker"], "worker-1")  # already known
 
     def test_folder_was_deleted(self):
         self.add_ready()
@@ -112,11 +109,14 @@ class TakeTest(DispatchTestCase):
         self.commit({"app.txt": "1\n"}, cwd=self.place())
         tip = self.git("rev-parse", branch)
         helpers.remove_tree(self.place())
-        self.github.fail("issue view", "error connecting to github.com")
-        self.fails("network_unreachable", "dispatch", "take", 12)
-        self.github.works_again()
         self.assertFalse(self.issue_in_status()["folder_exists"])
-        result = self.take()
+        self.fails("folder_missing", *self.take_args(12))
+        self.add_worker("worker-2")
+        args = "dispatch", "take", 12, "--worker", "worker-2"
+        self.github.fail("issue view", "error connecting to github.com")
+        self.fails("network_unreachable", *args)
+        self.github.works_again()
+        result = self.ok(*args)
         self.assertEqual((result["resumed"], result["branch"], self.git("rev-parse", "HEAD", cwd=self.place())), (False, branch, tip))
         self.assertTrue(self.give_up()["unassigned"])  # still known: the first `take` assigned it
 
@@ -148,9 +148,9 @@ class SessionTest(DispatchTestCase):
         self.assertEqual(self.shown(), (True, True))
         self.use(second)
         self.assertEqual(self.shown(), (True, False))
-        self.fails("held_by_other_session", "dispatch", "take", 12)
+        self.fails("held_by_other_session", *self.take_args(12))
         self.use(None)
-        self.fails("held_by_other_session", "dispatch", "take", 12)
+        self.fails("held_by_other_session", *self.take_args(12))
         self.use(second)
         self.write_there()
         self.report()
@@ -178,8 +178,7 @@ class ReopenedTest(DispatchTestCase):
         self.write_there(number=7)
         self.land(number=7)
         self.write_reopened(7)
-        self.fails("already_delivered", "dispatch", "take", 7)  # the folder is still on the old state
-        self.ok("dispatch", "clean")
+        self.assertEqual(self.entries(), {})  # the worker was free at once
         again = self.take(7)
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=again["folder"]), self.remote_git("rev-parse", "main"))
         self.assertEqual(self.entries()[7]["rounds"], 0)
@@ -193,16 +192,16 @@ class ReopenedTest(DispatchTestCase):
         """Somebody began the issue by hand and has a commit there."""
         self.begin()
         branch = gitrepo.current_branch(self.repo)
-        self.fails("issue_not_ready", "dispatch", "take", 12)
+        self.fails("issue_not_ready", *self.take_args(12))
         self.ok("issue", "status", 12, "--to", "ready")
         before = self.everything()
-        self.assertEqual(self.fails("branch_in_other_worktree", "dispatch", "take", 12)["branch"], branch)
+        self.assertEqual(self.fails("branch_in_other_worktree", *self.take_args(12))["branch"], branch)
         self.assertEqual(self.everything(), before)
         mine = self.commit({"mine.txt": "x\n"})
         self.git("checkout", "--quiet", "main")
         before = self.everything()
         with mock.patch.object(dispatchtake.taskfile, "render", side_effect=OrcError("broken", "")):
-            self.fails("broken", "dispatch", "take", 12)
+            self.fails("broken", *self.take_args(12))
         self.assertEqual(self.everything(), before)
         result = self.take()
         self.assertEqual((result["branch"], self.git("rev-parse", "HEAD", cwd=result["folder"])), (branch, mine))
@@ -217,7 +216,7 @@ class FailureTest(DispatchTestCase):
 
     def fails_cleanly(self, error, **details):
         before = self.everything()
-        result = self.fails(error, "dispatch", "take", 12)
+        result = self.fails(error, *self.take_args(12))
         self.assertEqual(self.everything(), before)
         self.assertEqual(self.entries(), {})
         self.assertNotIn("not_undone", result)
@@ -242,7 +241,7 @@ class FailureTest(DispatchTestCase):
                 before = self.everything()
                 with mock.patch.object(dispatchtake._Take, "take_back", self.with_working_github):
                     self.github.fail("issue edit", "error connecting to github.com", having=[having], done=done)
-                    self.fails("network_unreachable", "dispatch", "take", 12)
+                    self.fails("network_unreachable", *self.take_args(12))
                 self.assertEqual((self.everything(), self.entries()), (before, {}))
         self.take()
 
@@ -256,14 +255,14 @@ class FailureTest(DispatchTestCase):
     def test_network_stays_away(self):
         self.add_ready()
         before = self.everything()
-        original = worktrees.create
+        original = dispatchtake.work.put_on_branch
 
-        def create(*args):
+        def put_on_branch(*args):
             original(*args)
             self.github.fail("issue", "error connecting to github.com")
             raise OrcError("network_unreachable", "Không có mạng.")
-        with mock.patch.object(worktrees, "create", create):
-            result = self.fails("network_unreachable", "dispatch", "take", 12)
+        with mock.patch.object(dispatchtake.work, "put_on_branch", put_on_branch):
+            result = self.fails("network_unreachable", *self.take_args(12))
         self.assertEqual([item["code"] for item in result["not_undone"]], ["network_unreachable"])
         now = self.everything()
         self.assertEqual({key: now[key] for key in now if key != "issue"}, {key: before[key] for key in before if key != "issue"})
@@ -275,14 +274,6 @@ class FailureTest(DispatchTestCase):
         self.assertEqual(len(self.ok("dispatch", "clean", 12)["removed"]), 1)
         self.assertEqual((self.everything(), self.entries()), (before, {}))
 
-    def test_folder_cannot_be_created(self):
-        self.add_ready()
-        helpers.write_file(self.repo, ".git/info/exclude", "/.claude\n")
-        helpers.write_file(self.repo, ".claude/worktrees", "a file")
-        before = self.everything()
-        code, result = self.orc("dispatch", "take", 12)
-        self.assertEqual((code != 0, self.everything(), self.entries()), (True, before, {}), result)
-
     def test_somebody_else_is_faster(self):
         self.add_ready()
         original = dispatchtake.issues.assign
@@ -292,7 +283,7 @@ class FailureTest(DispatchTestCase):
                 repo["issues"]["12"]["assignees"] = [{"login": "bob"}]
             original(*args)
         with mock.patch.object(dispatchtake.issues, "assign", assign):
-            self.assertEqual(self.fails("issue_taken", "dispatch", "take", 12)["assignees"], ["bob"])
+            self.assertEqual(self.fails("issue_taken", *self.take_args(12))["assignees"], ["bob"])
         self.assertEqual((self.github.assignees_of(12), self.github.labels_of(12)), (["bob"], ["enhancement", "status:ready"]))
 
         def assign_elsewhere(*args):  # the same account on another computer
@@ -301,7 +292,7 @@ class FailureTest(DispatchTestCase):
         with self.github.edit_repo() as repo:
             repo["issues"]["12"]["assignees"] = []
         with mock.patch.object(dispatchtake.issues, "assign", assign_elsewhere):
-            self.fails("issue_taken", "dispatch", "take", 12)
+            self.fails("issue_taken", *self.take_args(12))
         self.assertEqual((self.github.assignees_of(12), self.github.labels_of(12)), (["alice"], ["enhancement", "status:in-progress"]))
         self.assertEqual(self.entries(), {})
 
@@ -313,8 +304,25 @@ class FailureTest(DispatchTestCase):
                 repo["issues"]["12"]["assignees"].append({"login": "bob"})
             raise OrcError("broken", "")
         with mock.patch.object(dispatchtake.taskfile, "render", fail):
-            self.fails("broken", "dispatch", "take", 12)
+            self.fails("broken", *self.take_args(12))
         self.assertEqual((self.github.assignees_of(12), self.github.labels_of(12)), (["bob"], ["enhancement", "status:in-progress"]))
+
+
+class UnreadTaskTest(DispatchTestCase):
+    def test_a_worker_that_waits_never_hears_of_an_issue_that_moves(self):
+        """There is no `claude` here, so nothing could stop its session. That is not necessary either."""
+        self.add_ready()
+        self.take()
+        mail, seen = self.worker()["mail"], []
+
+        def fail(*_args):
+            seen.append(self.worker()["mail"])
+            raise OrcError("broken", "")
+        with mock.patch.object(dispatchtake.dispatchrelease, "release", fail):
+            self.assertEqual(self.give_up()["kept_because"], "broken")
+        self.assertEqual((len(mail), seen, self.worker()["mail"]), (1, [[]], mail))  # it stays, so it has to hear of it after all
+        self.assertTrue(self.give_up()["folder_released"])
+        self.assertEqual((self.worker()["mail"], self.worker()["issue"]), ([], None))
 
 
 class KilledTest(DispatchTestCase):
@@ -326,74 +334,84 @@ class KilledTest(DispatchTestCase):
             raise Killed()
         return run
 
-    def half_created(self, *args):
-        worktrees_create(*args)
-        helpers.write_file(self.repo, ".git/worktrees/issue-12/locked", "initializing")
-        os.remove(os.path.join(self.repo, ".git", "worktrees", "issue-12", "index"))
-        os.remove(os.path.join(self.place(), "README.md"))
-        raise Killed()
-
     def points(self):
-        return [(dispatchtake.issues, "assign", None), (dispatchtake.issues, "set_status", None),
-                (worktrees, "_exclude", None), (worktrees, "create", self.half_created), (worktrees, "create", None),
-                (dispatchtake.work.branching.treesync, "carry_to_branch", None), (dispatchtake.work, "put_on_branch", None),
-                (dispatchtake._Take, "make_folder", None), (checks, "run", None), (issuemedia, "fetch", None),
-                (dispatchtake.taskfile, "render", None)]
+        return [(dispatchtake._Take, "reserve"), (dispatchtake.issues, "assign"), (dispatchtake.issues, "set_status"),
+                (worktrees, "get_ready"), (dispatchtake.work.branching.treesync, "carry_to_branch"),
+                (dispatchtake.work, "put_on_branch"), (dispatchtake.dispatchrelease, "bring_back"), (dispatchtake._Take, "make_folder"),
+                (checks, "run"), (issuemedia, "fetch"), (dispatchtake.taskfile, "render"), (dispatchtake._Take, "end_old_session")]
 
-    def kill_at(self, target, name, replacement, number=12):
-        with mock.patch.object(target, name, replacement or self.after(getattr(target, name))), \
+    def kill_at(self, target, name, number=12):
+        with mock.patch.object(target, name, self.after(getattr(target, name))), \
                 mock.patch.object(dispatchtake._Take, "take_back", lambda *_args: None):
             with self.assertRaises(Killed):
-                self.orc("dispatch", "take", number)
+                self.orc(*self.take_args(number))
+
+    def prepare(self):
+        self.configure(workers={"setup": ["git --version"]})
+        self.add_worker()
+        self.add_ready()
 
     def test_clean_puts_everything_back(self):
-        self.add_ready()
         before = self.everything()
-        for target, name, replacement in self.points():
-            with self.subTest(name, replacement=bool(replacement)):
-                self.kill_at(target, name, replacement)
+        for target, name in self.points():
+            with self.subTest(name):
+                self.kill_at(target, name)
                 self.assertTrue(self.issue_in_status()["interrupted"])
                 self.assertEqual(self.ok("dispatch", "clean")["kept"], [])
                 self.assertEqual((self.everything(), self.entries()), (before, {}))
 
     def test_take_goes_on(self):
-        self.add_ready()
         expected = None
-        for target, name, replacement in [(None, None, None)] + self.points():
-            with self.subTest(name, replacement=bool(replacement)):
+        for target, name in [(None, None)] + self.points():
+            with self.subTest(name):
                 if target:
-                    self.kill_at(target, name, replacement)
+                    self.kill_at(target, name)
                 result, now = self.take(), self.everything()
+                mail, = now["workers"].pop("worker-1")[2]
+                self.assertEqual((mail["kind"], mail["path"]), ("task", ".orc/task.md"))
                 expected = expected or (result, now)
                 self.assertEqual((result, now), expected)
                 self.assertEqual((worktrees.uncommitted(self.place()), self.read_there("README.md")), ([], self.read("README.md")))
-                self.assertTrue(self.give_up()["folder_removed"])
+                self.assertTrue(self.give_up()["folder_released"])
                 self.ok("issue", "status", 12, "--to", "ready")
                 self.assertEqual(self.github.assignees_of(12), [])
                 with self.github.edit_repo() as repo:
                     repo["issues"]["12"]["comments"] = []
 
+    def test_just_before_the_task_was_sent(self):
+        with mock.patch.object(dispatchtake._Take, "_add_task", side_effect=Killed):
+            with self.assertRaises(Killed):
+                self.orc(*self.take_args())
+        self.assertEqual((self.worker()["state"], self.worker()["mail"], self.entries()[12]["phase"]), ("preparing", [], "working"))
+        self.assertTrue(self.take()["resumed"])
+        self.assertEqual((self.worker()["state"], [item["kind"] for item in self.worker()["mail"]]), ("working", ["task"]))
+
+    def test_another_worker_goes_on(self):
+        self.kill_at(checks, "run")
+        self.add_worker("worker-2")
+        result = self.ok("dispatch", "take", 12, "--worker", "worker-2")
+        self.assertEqual((result["worker"], self.worker()["issue"], self.worker("worker-2")["issue"]), ("worker-2", None, 12))
+
     def read_there(self, path):
         return helpers.read_file(self.place(), path)
 
     def test_the_user_goes_on_himself(self):
-        self.add_ready()
         self.git("branch", "feature/12-them-nut", "main")
-        self.kill_at(worktrees, "create", None)
+        self.kill_at(dispatchtake.issues, "set_status")
         self.ok("work", "begin", "--issue", 12)  # the branch was there already, now it is open
         self.ok("dispatch", "clean")
         self.begun_by_hand()
         self.git("checkout", "--quiet", "main")
         self.git("branch", "--quiet", "-D", "feature/12-them-nut")
-        for number, command in ((12, ("dispatch", "clean")), (13, ("dispatch", "take", 13))):
+        for number, command in ((12, lambda: ("dispatch", "clean")), (13, lambda: self.take_args(13))):
             self.add_ready(number)
-            self.kill_at(worktrees, "create", None, number)
+            self.kill_at(dispatchtake.issues, "set_status", number)
             self.ok("work", "begin", "--issue", number)
-            code, result = self.orc(*command)
-            self.assertIn(result.get("error"), (None, "branch_in_other_worktree"))
+            code, result = self.orc(*command())
+            self.assertIn(result.get("error"), (None, "issue_not_ready", "branch_in_other_worktree"))
             self.begun_by_hand(number)
         self.add_ready(14)
-        self.kill_at(worktrees, "create", None, 14)
+        self.kill_at(dispatchtake.issues, "set_status", 14)
         self.ok("work", "begin", "--issue", 14)
         self.git("checkout", "--quiet", "main")  # looks at something else meanwhile
         self.ok("dispatch", "clean")
@@ -405,17 +423,20 @@ class KilledTest(DispatchTestCase):
         self.assertEqual(gitrepo.branch_meta(self.repo, "feature/%d-them-nut" % number)["issue"], number)
 
     def test_files_that_appeared_since_are_never_removed(self):
-        self.add_ready()
-        self.kill_at(worktrees, "create", self.half_created)
+        self.kill_at(checks, "run")
         self.write_there("của ai.txt")
+        with self.changing_team() as team:
+            team["workers"]["worker-1"]["origin"] = "declared"
         kept, = self.ok("dispatch", "clean")["kept"]
-        self.assertEqual((kept["reason"], self.read_there("của ai.txt")), ("folder_exists", "new\n"))
-        self.fails("folder_exists", "dispatch", "take", 12)
+        self.assertEqual((kept["reason"], self.read_there("của ai.txt")), ("uncommitted_changes", "new\n"))
+        self.fails("uncommitted_changes", *self.take_args(12))
         self.assertEqual(self.read_there("của ai.txt"), "new\n")
+        with self.changing_team() as team:
+            team["workers"]["worker-1"]["origin"] = "managed"  # nobody else writes there: a copy will do
+        self.assertEqual(self.ok("dispatch", "clean")["kept"], [])
+        rescued = self.git("for-each-ref", "--format=%(refname)", "refs/orc/").split()
+        self.assertIn("của ai.txt", [path for ref in rescued for path in self.git("ls-tree", "--name-only", ref).split("\n")])
         self.assertEqual(self.github.assignees_of(12), [])
-
-
-worktrees_create = worktrees.create
 
 
 if __name__ == "__main__":

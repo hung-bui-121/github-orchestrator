@@ -1,6 +1,7 @@
 import os
 import os
 import unittest
+from unittest import mock
 
 import helpers
 from orclib import gitrepo
@@ -49,6 +50,18 @@ class GitRepoTest(helpers.RepoTestCase):
         self.assertFalse(gitrepo.is_linked_worktree(self.repo))
         self.assertEqual(gitrepo.worktree_of(self.repo, "side"), linked)
         self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_the_same_folder_under_two_names(self):
+        """On a Mac another case and another way to write an accent lead to the same folder; only the system knows that."""
+        first, second = "/Volumes/Work/D\u1ef1 \u00e1n", "/volumes/work/Du\u031b\u0323 a\u0301n"
+        place, other = os.stat(self.repo), os.stat(self.folder)
+        for found, same in (({first: place, second: place}, True), ({first: place, second: other}, False)):
+            with mock.patch.object(gitrepo.os, "stat", found.__getitem__):
+                self.assertEqual(gitrepo.is_same_folder(first, second), same)
+        # A folder that is gone: then the names have to do.
+        self.assertTrue(gitrepo.is_same_folder(self.folder + "/D\u1ef1 \u00e1n", self.folder + "/x/../Du\u031b\u0323 a\u0301n"))
+        self.assertFalse(gitrepo.is_same_folder(self.folder + "/a", self.folder + "/b"))
+        self.assertFalse(gitrepo.is_same_folder(self.repo, self.folder))
 
     def test_branch_meta(self):
         branch = "feature/12-tên.có.chấm"

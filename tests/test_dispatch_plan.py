@@ -11,8 +11,9 @@ class PlanTest(DispatchTestCase):
         return {item["number"]: item["reason"] for item in result["skipped"]}
 
     def test_order_and_reasons(self):
-        self.configure(workers={"by_label": {"area:ui": "frontend-web-dev", "bug": "worker"}, "default_agent": "coder",
-                                "max_parallel": 3})
+        self.configure(workers={"by_label": {"area:ui": "frontend-web-dev", "bug": "worker"}, "default_agent": "coder"})
+        self.add_worker("worker-2")
+        self.add_worker("worker-3")
         self.github.add_issue(1, labels=["bug"])
         self.add_ready(2)
         self.add_ready(3, labels=["bug", "severity:minor", "AREA:UI"])
@@ -59,7 +60,7 @@ class OtherFolderTest(DispatchTestCase):
         self.fails("folder_not_found", "-C")
         self.fails("usage_error", "-C", folder)
         self.assertEqual(os.path.normcase(os.getcwd()), os.path.normcase(self.repo))
-        self.assertTrue(self.there("dispatch", "give-up", 12, "--reason-file", self.reply("reason", "x"))["folder_removed"])
+        self.assertTrue(self.there("dispatch", "give-up", 12, "--reason-file", self.reply("reason", "x"))["folder_released"])
 
 
 if __name__ == "__main__":

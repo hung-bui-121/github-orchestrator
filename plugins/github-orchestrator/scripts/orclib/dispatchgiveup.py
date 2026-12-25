@@ -2,8 +2,8 @@
 
 import hashlib
 
-from . import (account, dispatchfacts, dispatchfolders, dispatchstate, folderupdate, issues, publishing, secretgate,
-               worktrees)
+from . import (account, dispatchfacts, dispatchfolders, dispatchrelease, dispatchstate, folderupdate, issues, publishing,
+               secretgate, worktrees)
 from .core import OrcError, warning
 from .dispatchreport import find_prepared
 from .dispatchstate import FAILED
@@ -19,6 +19,7 @@ def give_up(args):
     account.require_write(main)
     with dispatchstate.locked(main) as state:
         entry = find_prepared(state, number)
+        dispatchrelease.ensure_not_working(main, number)
         result = {"number": number, "folder": worktrees.folder_of(main, number), "branch": entry["branch"]}
         result.update(_tell_github(main, number, entry, reason))
         result["warnings"] = state.warnings + result["warnings"]
@@ -52,7 +53,11 @@ def _put_folder_aside(main, state, number, entry, keep, result):
     entry.update(phase=FAILED, given_up=True, keep=keep, claim=None, updated_at=dispatchstate.now())
     state.save()
     notes = []
-    result.update(folder_removed=False, kept_because=None, rescue_ref=None, branch_deleted=False)
+    result.update(folder_removed=False, folder_released=False, kept_because=None, rescue_ref=None, parked_ref=None,
+                  branch_deleted=False)
+    if entry["worker"] or (entry["parked"] and not tree):  # given up before: only GitHub hears something new
+        _release(main, state, number, entry, tree, keep, result)
+        return
     try:
         notes = dispatchfolders.put_files_back(folder, tree)
         if keep:
@@ -67,7 +72,28 @@ def _put_folder_aside(main, state, number, entry, keep, result):
                                               folder=folder, reason=exc.code))
         return
     result.update(folder_removed=True, branch_deleted=dispatchfolders.delete_empty_branches(main, number, entry["branch"]))
-    del state.entries[number]
+    if not entry["parked"]:
+        del state.entries[number]
+    state.save()
+
+
+def _release(main, state, number, entry, tree, keep, result):
+    """The folder of a worker is needed for the next issue, so unfinished work is parked and the notes about the issue stay."""
+    folder = result["folder"]
+    if keep:
+        result["warnings"].append(warning("keep_not_possible", "Thư mục của worker còn dùng cho việc sau nên không giữ nguyên được. Phần "
+                                          "làm dở đã được cất và sẽ được đặt lại khi giao lại việc."))
+    entry["keep"] = False
+    try:
+        result["warnings"] += dispatchfolders.put_files_back(folder, tree)
+        result["parked_ref"] = dispatchrelease.leave_folder(main, state, number, folder, tree) or next(iter(entry["parked"]), None)
+    except OrcError as exc:
+        result["kept_because"] = exc.code
+        result["warnings"].append(warning("folder_kept", exc.message, folder=folder, reason=exc.code))
+        return
+    result.update(folder_released=True, branch_deleted=dispatchfolders.delete_empty_branches(main, number, entry["branch"]))
+    if not entry["parked"]:
+        del state.entries[number]
     state.save()
 
 

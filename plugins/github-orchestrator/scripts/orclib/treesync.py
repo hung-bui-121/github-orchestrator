@@ -89,3 +89,36 @@ def carry_to_branch(root, branch, target, create):
                 git(["update-ref", "-d", "refs/heads/" + branch, target], root, check=False)
             raise
     return {"conflicts": [], "now_ignored": updated.now_ignored}
+
+
+# --- work that waits outside of any folder ----------------------------------------------------------------------------
+
+
+def put_aside(root):
+    """Take everything uncommitted out of the folder. Returns the commit that holds it, or None when there was nothing. A file
+    that somebody saves in the same moment stays; so does what git does not see, such as a repository inside the folder."""
+    folderupdate.finish_interrupted(root)
+    head = head_commit(root)
+    with TemporaryIndex(root) as index:
+        before, after = index.write_tree(), replay.tree_of(root, head)
+        if before == after:
+            return None
+        return folderupdate.update(root, index, before, after, head, folderupdate.move_branch(root, head, head)).rescue_commit
+
+
+def bring_back(root, commit):
+    """Put the work of `put_aside` into a folder that may be on newer source. Returns the files in conflict; then, and after any
+    error, nothing was changed."""
+    folderupdate.finish_interrupted(root)
+    head = head_commit(root)
+    with TemporaryIndex(root) as index:
+        before = index.write_tree()
+        # The work is relative to the commit it was made on, so that is the merge base.
+        ours = replay.throwaway_commit(root, before, commit_id(root, commit + "^1"))
+        merged = replay.merge_in_memory(root, ours, commit)
+        way = obstacles.in_the_way(root, index, before, merged.tree)
+        conflicts = sorted(set(merged.conflicts + way.ignored))
+        if not conflicts and merged.tree != before:
+            obstacles.ensure_free(way)
+            folderupdate.update(root, index, before, merged.tree, head, folderupdate.move_branch(root, head, head))
+    return conflicts

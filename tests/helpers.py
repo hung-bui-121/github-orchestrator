@@ -21,6 +21,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -56,10 +57,17 @@ REMOTE_FOLDER = "remote.git"
 
 
 def remove_tree(path):
-    """shutil.rmtree that also deletes git's read-only object files on Windows."""
+    """shutil.rmtree that also deletes git's read-only object files on Windows, and waits for programs that are just ending."""
     def retry_writable(function, target, _error):
-        os.chmod(target, stat.S_IWRITE)
-        function(target)
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.chmod(target, stat.S_IWRITE)
+                return function(target)
+            except PermissionError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.02)
     shutil.rmtree(path, onerror=retry_writable)
 
 

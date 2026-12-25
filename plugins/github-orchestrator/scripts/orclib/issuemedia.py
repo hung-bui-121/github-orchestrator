@@ -72,9 +72,9 @@ def download(args):
     return fetch(root, issues.fetch_issue(root, args.number))
 
 
-def fetch(root, issue):
-    """Download the images of the body and the given comments into `tmp_dir` of this folder."""
-    folder = os.path.join(gitrepo.tmp_dir(root), FOLDER, str(issue["number"]))
+def fetch(root, issue, folder=None):
+    """Download the images of the body and the given comments into `folder`, or `tmp_dir` of this folder. It is emptied first."""
+    folder = folder or os.path.join(gitrepo.tmp_dir(root), FOLDER, str(issue["number"]))
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder, exist_ok=True)
     entries, warnings, tried, skipped, offline = _files_of(root, issue), [], 0, 0, False

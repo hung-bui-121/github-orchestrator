@@ -29,6 +29,7 @@ OPEN_SECONDS = 10           # less than a command waits for its reply
 REOPEN_SECONDS = 5          # less than a `wait` looks for the server that takes over
 RELEASE_SECONDS = 3
 READ_SECONDS = 2            # reading a project for the history
+TEAM_SECONDS = 1            # between two looks at the workers of the open projects
 SLOW_SECONDS = 5 * 60       # how long a project that was too slow is left out
 
 
@@ -70,6 +71,7 @@ class Dashboard:
         self.leaving = {}       # hubs that are closed but still hold their files
         self.releasing = set()  # those of them that somebody is taking care of
         self.checking = set()   # projects whose files are being looked after
+        self.watching = set()   # projects whose workers are being looked at
         self.check_at = clock()
         self.slow = {}          # project -> until when its files are not read for the history
         self.first_until = clock() + FIRST_PROJECT_SECONDS  # None once there was a project
@@ -451,8 +453,30 @@ class Dashboard:
                 self._settle()
         self._hand_back()
 
+    def look_at_teams(self):
+        """Each project on its own, and not again while the drive of one does not answer."""
+        with self.changed:
+            due = {project: hub for project, hub in self.hubs.items() if project not in self.watching}
+            self.watching.update(due)
+
+        def look(project, hub):
+            try:
+                hub.look_at_team()
+            finally:
+                with self.changed:
+                    self.watching.discard(project)
+        for project, hub in due.items():
+            self.background(look, project, hub)
+
+    def _keep_looking_at_teams(self):
+        while not self.stopping:
+            self.look_at_teams()
+            with self.changed:
+                self.changed.wait_for(lambda: self.stopping, TEAM_SECONDS)
+
     def run_until_stopped(self, reachable):
         """`reachable`: no new project can find a server whose server.json was deleted."""
+        _in_background(self._keep_looking_at_teams)
         while not self.stopping:
             seen = self.version
             seconds = self.tick()

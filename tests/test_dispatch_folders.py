@@ -6,18 +6,18 @@ import unittest
 from unittest import mock
 
 import helpers
-from dispatch_case import DispatchTestCase, remove_long_tree
+from dispatch_case import LegacyTestCase, remove_long_tree
 from orclib import dispatchfolders, gitrepo, setaside, worktrees
 
 
-class CleanTest(DispatchTestCase):
+class CleanTest(LegacyTestCase):
     def prepare(self):
         self.configure(checks=["git --version"], delivery={"mode": "direct", "auto_merge": True})
         self.add_ready()
         self.branch = self.take()["branch"]
 
     def setUp(self):
-        DispatchTestCase.setUp(self)
+        LegacyTestCase.setUp(self)
         self.addCleanup(remove_long_tree, os.path.join(self.repo, ".claude"))
 
     def close(self):
@@ -208,7 +208,7 @@ class CleanTest(DispatchTestCase):
             with self.assertRaises(SystemExit):
                 worktrees.take_away(self.repo, self.place(), die)
         self.assertFalse(os.path.exists(self.place()))
-        self.assertTrue(self.take()["resumed"])
+        self.assertEqual(self.ok("dispatch", "clean")["kept"][0]["reason"], "work_not_finished")
         self.assertTrue(os.path.isfile(os.path.join(self.place(), "README.md")))
 
     def test_edits_that_git_was_told_not_to_look_at(self):
@@ -223,7 +223,7 @@ class CleanTest(DispatchTestCase):
         self.is_gone()
 
 
-class GiveUpTest(DispatchTestCase):
+class GiveUpTest(LegacyTestCase):
     def prepare(self):
         self.add_ready()
         self.branch = self.take()["branch"]
@@ -249,10 +249,12 @@ class GiveUpTest(DispatchTestCase):
         self.assertEqual(len(self.github.issue(12)["comments"]), 1)
         # Somebody marks it as ready again: a new worker finds what is there.
         self.ok("issue", "status", 12, "--to", "ready")
-        again = self.take()
-        self.assertEqual((again["resumed"], again["branch"]), (False, self.branch))
+        old = self.place()
+        again = self.take_by_worker()
+        self.assertEqual((again["resumed"], again["branch"], again["worker"]), (False, self.branch, "worker-1"))
         self.assertEqual([item["files"] for item in again["warnings"] if item["code"] == "folder_has_changes"], [["app.txt"]])
         self.assertEqual(helpers.read_file(self.place(), "app.txt"), "new\n")
+        self.assertEqual((os.path.exists(old), self.place()), (False, self.worker()["folder"]))
         self.assertEqual((self.entries()[12]["rounds"], self.entries()[12]["given_up"]), (0, False))
 
     def test_keep(self):
@@ -299,7 +301,7 @@ class GiveUpTest(DispatchTestCase):
         self.assertEqual((self.github.issue(12)["comments"], self.entries()[12]["phase"]), ([], "working"))
 
 
-class LinkedPlaceTest(DispatchTestCase):
+class LinkedPlaceTest(LegacyTestCase):
     def test_claude_folder_is_a_link(self):
         target, link = os.path.join(self.folder, "nơi khác"), os.path.join(self.repo, ".claude")
         os.makedirs(target)
@@ -310,8 +312,7 @@ class LinkedPlaceTest(DispatchTestCase):
             os.symlink(target, link)
             self.addCleanup(os.unlink, link)
         self.add_ready()
-        self.assertFalse(self.take()["resumed"])
-        self.assertTrue(self.take()["resumed"])
+        self.take()
         self.write_there()
         self.assertEqual(self.report()["changed_files"], ["app.txt"])
         shown = self.issue_in_status()
@@ -322,7 +323,7 @@ class LinkedPlaceTest(DispatchTestCase):
         self.assertEqual(self.git("worktree", "list").count("\n"), 0)
 
 
-class StatusTest(DispatchTestCase):
+class StatusTest(LegacyTestCase):
     def prepare(self):
         self.add_ready()
         self.branch = self.take()["branch"]
@@ -371,7 +372,7 @@ class StatusTest(DispatchTestCase):
         self.assertEqual(self.report()["round"], 1)
         self.assertEqual(self.issue_in_status()["phase"], "reported")
         helpers.write_file(os.path.dirname(path), "dispatch.json", "{")
-        self.assertTrue(self.take()["resumed"])
+        self.assertFalse(self.take_by_worker()["resumed"])
         self.report()  # saves: the damaged file is set aside, not lost
         self.assertEqual([name.split("-")[0] for name in os.listdir(os.path.dirname(path)) if "broken" in name],
                          ["dispatch.json.broken"])

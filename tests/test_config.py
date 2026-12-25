@@ -2,7 +2,7 @@ import json
 import unittest
 
 import helpers
-from orclib import account, config
+from orclib import account, config, permissionrules
 from orclib.core import OrcError
 
 
@@ -26,10 +26,32 @@ class ValidateTest(unittest.TestCase):
                           ({"checks": [1]}, "checks"), ({"checks_timeout_seconds": True}, "checks_timeout_seconds"),
                           ({"workers": {"by_label": {"a": 1}}}, "workers.by_label"), ({"workers": {"setup": "x"}}, "workers.setup"),
                           ({"workers": {"max_parallel": 0}}, "workers.max_parallel"),
+                          ({"workers": {"count": 6}}, "workers.count"), ({"workers": {"allow": "Bash(npm *)"}}, "workers.allow"),
+                          ({"workers": {"allow": ["--dangerously-skip-permissions"]}}, "workers.allow"),
                           ({"workers": {"max_parallel": 6}}, "workers.max_parallel")):
             with self.assertRaises(OrcError) as caught:
                 config.validate(data)
             self.assertEqual((caught.exception.code, caught.exception.details["key"]), ("config_invalid", key))
+
+    def test_rules_that_open_one_thing_only(self):
+        good = ["Bash(npm *)", "Bash(npm run test:*)", "Bash(npm:*)", "Bash(./gradlew test)", "Bash(git)", "PowerShell(Get-ChildItem *)", "WebSearch",
+                "WebFetch(domain:docs.example.com)", "mcp__github", "mcp__github__get_issue"]
+        self.assertEqual(config.validate({"workers": {"allow": good}}), [])
+        for rule in ("Bash", "Bash(*)", "Bash(* --version)", "Bash(npm*)", "Bash(*:*)", "Bash(:*)", "Bash(npm:* x)", "Bash( npm)", "Bash(-c x)", "Bash()", "PowerShell(*)",
+                     "Edit(//**)", "Read(~/.ssh/**)", "Read", "Write", "Read(a) Bash(*) (b)", "Bash(npm test), Bash(*)", "Bash(npm test,x)",
+                     "Bash(a (b) c)", "Bash(npm \\) x)", "Bash(npm\ntest)", "Bash(npm test)\n", "WebFetch", "WebFetch(domain:*)", "WebFetch(*)",
+                     "mcp__*", "mcp__github__*", "mcp__a,Bash", "--dangerously-skip-permissions", "Bash(npm *) --model x", "Task", "*"):
+            with self.subTest(rule), self.assertRaises(OrcError) as caught:
+                config.validate({"workers": {"allow": ["Bash(npm *)", rule]}})
+            self.assertIn(json.dumps(rule), caught.exception.message)
+        for rule, reason in (("Edit(//**)", "cả một công cụ"), ("Bash(npm test,x)", "dấu phẩy"), ("Bash(npm*)", "tên của một chương trình")):
+            with self.assertRaisesRegex(OrcError, reason):
+                config.validate({"workers": {"allow": ["Bash(npm:*)", rule]}})
+
+    def test_a_check_becomes_a_rule_only_when_it_stays_one(self):
+        self.assertEqual(permissionrules.of_command("npm test"), "Bash(npm test)")
+        for command in ('pytest -k "not (slow) and Bash or x"', "npm run *", "a, Bash", "a \\) b", "a\nb", "a\rb"):
+            self.assertIsNone(permissionrules.of_command(command), command)
 
 
 class LoadTest(helpers.RepoTestCase):
@@ -42,7 +64,13 @@ class LoadTest(helpers.RepoTestCase):
         self.assertEqual([item["code"] for item in warnings], ["not_configured"])
         self.assertEqual((settings["base_branch"], settings["delivery"]["mode"], settings["checks"],
                           settings["issue"]), ("main", "pr", [], {"optional_for": ["chore", "docs"], "verify": []}))
-        self.assertEqual(settings["workers"], {"max_parallel": 2, "default_agent": "worker", "by_label": {}, "setup": []})
+        self.assertEqual(settings["workers"], {"count": 1, "default_agent": "worker", "by_label": {}, "setup": [], "allow": []})
+
+    def test_the_old_name_of_the_number_of_workers(self):
+        for workers, count in (({"max_parallel": 3}, 3), ({"max_parallel": 3, "count": 2}, 2), ({"allow": ["Bash(npm *)"]}, 1)):
+            self.push_upstream({config.CONFIG_PATH: json.dumps({"workers": workers})})
+            settings, warnings = config.load(self.repo)
+            self.assertEqual((settings["workers"]["count"], "max_parallel" in settings["workers"], warnings), (count, False, []))
 
     def test_newest_file_on_github_counts_not_the_working_folder(self):
         self.push_upstream({config.CONFIG_PATH: json.dumps({"delivery": {"mode": "direct"}, "checks": ["make"]})})

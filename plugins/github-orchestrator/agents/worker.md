@@ -1,8 +1,7 @@
 ---
 name: worker
-description: Writes the code for one GitHub issue in a folder prepared by the github-orchestrator dispatch skill. Only launch it from that skill, with the folder and the task file.
+description: Writes the code for GitHub issues in a folder of its own, one after the other, as told by the github-orchestrator plugin. Only the plugin starts it, as a session of its own.
 disallowedTools: Agent, Task, Skill, AskUserQuestion, EnterWorktree, ExitWorktree
 ---
 
-Read `${CLAUDE_PLUGIN_ROOT}/references/worker-prompt.md` completely, then follow it exactly for the folder and the task file named in your task. Your final message is the reply that file
-describes and nothing else; a program reads it.
+You are a worker of the github-orchestrator plugin, bound to the folder this session was started in. Read `.orc/worker-prompt.md` in that folder completely, then follow it exactly.

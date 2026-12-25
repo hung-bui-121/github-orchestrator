@@ -10,6 +10,7 @@ from unittest import mock
 
 import helpers
 from auto_case import MAJOR, MINOR, PASSING_CHECK, AutoTestCase
+from dispatch_case import DispatchTestCase
 from orclib import checks, config, landing, setaside
 from orclib.core import OrcError, warning
 
@@ -413,20 +414,21 @@ class FolderTest(AutoTestCase):
         self.assertTrue(os.path.exists(self.linked))
 
 
-class DispatchedTest(AutoTestCase):
-    """From the real `dispatch take` to a removed folder."""
+class DispatchedTest(AutoTestCase, DispatchTestCase):
+    """From the real `dispatch take` to a worker that is free again."""
     by_dispatch = True
 
     def take(self, *checks, **settings):
         self.push_upstream({".gitignore": "lib/\n*.log\n__pycache__/\ndeps/\n"})
         self.configure_auto(checks=checks or (PASSING_CHECK,), **settings)
         self.github.add_issue(12, title="Thêm nút", labels=["enhancement", "status:ready"])
-        self.place = self.ok("dispatch", "take", 12)["folder"]
+        self.place = self.ok("dispatch", "take", 12, "--worker", "worker-1")["folder"]
 
     def there(self, *args):
         return self.ok("-C", self.place, *args)
 
     def commit_there(self, files):
+        self.has_replied()
         for path, content in files.items():
             helpers.write_file(self.place, path, content)
         bundle = self.there("review", "bundle")
@@ -442,8 +444,9 @@ class DispatchedTest(AutoTestCase):
         self.take()
         self.commit_there({"app.txt": "x\n"})
         result = self.there("submit", "deliver", "--auto")
-        self.assertEqual((result["folder_removed"], result["warnings"], result["ignored_files"], os.path.exists(self.place)),
-                         (True, [], [], False))
+        self.assertEqual((result["folder_released"], result["folder_removed"], result["warnings"], result["ignored_files"]),
+                         (True, False, [], []))
+        self.assertEqual((self.worker()["issue"], self.git("status", "--porcelain", "--branch", cwd=self.place)), (None, "## HEAD (no branch)"))
         self.assertEqual(self.remote_log()[0], "feat: #12 Thêm nút")
         self.assertEqual((self.git("branch", "--list", "feature/*"), self.git("status", "--porcelain")), ("", ""))
 
@@ -461,7 +464,7 @@ class DispatchedTest(AutoTestCase):
         self.take()
         self.commit_there({"app.txt": "x\n", "lib/core.py": "x\n", "__pycache__/a.pyc": "x"})
         result = self.there("submit", "deliver", "--auto")
-        self.assertEqual(([path.rstrip("/") for path in result["ignored_files"]], result["folder_removed"]), (["lib"], True))
+        self.assertEqual(([path.rstrip("/") for path in result["ignored_files"]], result["folder_released"]), (["lib"], True))
 
     def test_what_the_setup_made_stays(self):
         setup = self.script("setup.py", "import os\nos.mkdir('deps')\nopen('deps/a.txt', 'w').close()\n")
@@ -481,7 +484,7 @@ class DispatchedTest(AutoTestCase):
         self.fails("review_stale", "-C", self.place, "submit", "commit", "--include-out-of-scope", "app.txt")
         self.assertEqual(self.files_there(), made)
         result = self.there("submit", "deliver", "--auto")
-        self.assertEqual(([path.rstrip("/") for path in result["ignored_files"]], result["folder_removed"]), (["lib"], True))
+        self.assertEqual(([path.rstrip("/") for path in result["ignored_files"]], result["folder_released"]), (["lib"], True))
 
     @unittest.skipUnless(os.name == "nt", "only Windows keeps open files where they are")
     def test_file_that_is_open_in_another_program(self):

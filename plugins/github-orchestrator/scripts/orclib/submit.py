@@ -1,6 +1,6 @@
 """Command group `submit`: commit what was reviewed, then deliver it (see `delivery`)."""
 
-from . import (autoland, changes, delivery, exactcommit, findings, gitrepo, options, reviewstate, scope, secretgate, setaside,
+from . import (autoland, changes, delivery, dispatchrelease, exactcommit, findings, gitrepo, options, reviewstate, scope, secretgate, setaside,
                work)
 from .core import OrcError, warning
 from .secretscan import is_env_file
@@ -47,6 +47,7 @@ def commit(args):
     gitrepo.ensure_ready(root)
     recovered = setaside.recover(root)
     branch, meta = work.current_work(root)
+    dispatchrelease.ensure_replied(root, meta["issue"], args.auto)
     snapshot = reviewstate.take_snapshot(root, branch, meta["base"])
     record, scope_result, code_result = reviewstate.require_review(root, branch, snapshot)
     state = reviewstate.load_branch(root, branch)

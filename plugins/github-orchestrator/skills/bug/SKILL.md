@@ -43,7 +43,7 @@ The user is often a tester who does not read code. Ask about what they saw, neve
    because uploads may take minutes:
    `issue create --kind=bug --severity=... [--assignee LOGIN] --title-file=... --body-file=... --attachments=... --ready`.
    Leave out `--ready` when nobody could start on it yet.
-7. Report the link, who it is assigned to (GitHub notifies them), and anything that is missing.
+7. Report the link, who it is assigned to (GitHub notifies them), and anything that is missing. Created with `--ready`, for nobody else, and this session holds the team: assign it now, step 2 of the dispatch skill.
 
 | error / warning | What to do |
 |---|---|

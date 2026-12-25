@@ -2,8 +2,8 @@
 
     python tests/sandbox/run.py OWNER/REPO [scenario ...]
 
-Only for a private throwaway repository set up with `--mode=direct --verify bug --auto-merge --workers 2`. Scenarios run side by side, each in clones of its own.
-Reviewer replies are written by the script; the reviewers themselves are not tested here.
+Only for a private throwaway repository set up with `--mode=direct --verify bug --auto-merge`. Scenarios run side by side, each in clones of its own.
+Replies of reviewers and workers are written by the script; the sessions of the workers are those of tests/fake_claude.py.
 """
 import concurrent.futures
 import copy
@@ -23,6 +23,7 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ORC = os.path.join(ROOT, "plugins", "github-orchestrator", "scripts", "orc.py")
 RUN = time.strftime("%m%d%H%M%S")
+FAKE_CLAUDE = os.path.join(ROOT, "tests", "fake_claude.py")
 PRIVATE = "ghi chú riêng.txt"
 LIST_LAG_SECONDS = 25  # GitHub lists a changed label a few seconds late
 
@@ -59,6 +60,7 @@ class Clone:
         self.git("config", "user.name", "Sandbox " + name)
         self.git("config", "user.email", name + "@example.com")
         self.scratch = os.path.join(self.path, ".git", "orc")
+        self.env = {}
 
     def worktree(self, folder):
         """The same clone, seen from the folder of a worker."""
@@ -81,8 +83,7 @@ class Clone:
 
     def orc(self, *args, error=None):
         done = subprocess.run([sys.executable, "-B", ORC] + [str(arg) for arg in args], cwd=self.path, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, encoding="utf-8", env=dict(os.environ, ORC_INBOX_OPEN="0", PYTHONIOENCODING="utf-8",
-                                                         ORC_HOME=os.path.join(os.path.dirname(self.path), "home")))
+                              stderr=subprocess.PIPE, encoding="utf-8", env=self.environment())
         try:
             result = json.loads(done.stdout)
         except ValueError:
@@ -90,6 +91,43 @@ class Clone:
         if result.get("error") != error:
             raise AssertionError("%s: expected %s, got %s" % (" ".join(map(str, args[:3])), error or "success", json.dumps(result, ensure_ascii=False)[:700]))
         return result
+
+    def environment(self, **values):
+        return dict(os.environ, ORC_INBOX_OPEN="0", PYTHONIOENCODING="utf-8", ORC_HOME=os.path.join(os.path.dirname(self.path), "home"),
+                    **dict(self.env, **values))
+
+    def as_worker(self, command, **values):
+        """What the session in this folder of a worker runs, through the script that is there for all of them."""
+        done = subprocess.run(["sh", self.shared() + "/worker", command], cwd=self.path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              encoding="utf-8", env=self.session_environment(), timeout=60)
+        result = json.loads(done.stdout)
+        expect({key: result.get(key) for key in values}, values, "worker " + command)
+        return result
+
+    def shared(self):
+        return subprocess.check_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=self.path,
+                                       encoding="utf-8").strip() + "/orc"
+
+    def session_environment(self):
+        return self.environment(CLAUDE_PID=str(os.getpid()), CLAUDE_CODE_SESSION_ID=self.session)
+
+    def goes_on_waiting(self, name):
+        """As every worker does after its reply. Otherwise its session would be stopped before its folder is emptied, and nothing can
+        stop this process. Returns the process, which ends when the team is stopped."""
+        shared = self.shared()
+
+        def waiter():
+            with open(shared + "/team.json", encoding="utf-8") as handle:
+                return json.load(handle)["workers"][name]["waiter"]
+        before = waiter()
+        process = subprocess.Popen(["sh", shared + "/worker", "wait"], cwd=self.path, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.session_environment())
+        assert until(lambda: waiter() != before, 30), name + " does not wait"
+        return process
+
+    def replies(self, reply):
+        self.write(".orc/reply.md", reply)
+        self.as_worker("reply", ok=True)
 
     def file(self, content, suffix=".txt"):
         """A file outside the working folder."""
@@ -379,37 +417,64 @@ def shared_branch(make):
 
 
 def workers(make):
-    """Two workers side by side: one lands on its own, one breaks rules, fails, and comes back through a pull request."""
+    """A team of two: one lands two issues in a row on its own, the other asks, breaks rules, and gets through by a pull request."""
     main, scratch = make("workers"), "workers-%s-%%s.txt" % RUN
     main.write(PRIVATE, "của người dùng\n")
+    main.env = {"ORC_CLAUDE": FAKE_CLAUDE, "ORC_FAKE_CLAUDE_STATE": tempfile.mkdtemp(prefix="claude-", dir=os.path.dirname(main.path))}
+    started = main.orc("team", "start", "--count=2")
+    expect(([item["name"] for item in started["workers"]], started["failed"]), (["worker-1", "worker-2"], []), "team")
+    one, two = (main.worktree(item["folder"]) for item in started["workers"])
+    for clone, item in zip((one, two), started["workers"]):
+        clone.session = item["session"] + "-0000"
     first, second, third = (main.issue("feature", "Worker " + name, "--ready") for name in ("một", "hai", "ba"))
-    planned = until(lambda: {first, second} <= {item["number"] for item in main.orc("dispatch", "plan")["ready"]})
-    assert planned, "new issues are not in the plan"
+    assert until(lambda: {first, second, third} <= {item["number"] for item in main.orc("dispatch", "plan")["ready"]}), "not in the plan"
+
+    def take(number, worker, error=None):
+        return main.orc("dispatch", "take", number, "--worker=" + worker, error=error)
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
-        one, two = pool.map(lambda number: main.orc("dispatch", "take", number), (first, second))
-    main.orc("dispatch", "take", third, error="no_free_slot")
-    one, two = main.worktree(one["folder"]), main.worktree(two["folder"])
+        taken = list(pool.map(take, (first, second), ("worker-1", "worker-2")))
+    expect([item["folder"] for item in taken], [one.path, two.path], "folders")
+    take(third, "worker-1", error="worker_busy")
+    main.orc("dispatch", "queue", third, "--worker=worker-1", "--why=cùng chỗ với #%d" % first)
+    expect(main.orc("dispatch", "plan", "--issue", third)["skipped"][0]["reason"], "queued", "plan of a queued issue")
 
-    def report(clone, number, reply, error=None):
-        return main.orc("dispatch", "report", number, "--result-file=" + main.file(reply), error=error)
     done = "STATUS: DONE\nSUMMARY:\nXong.\nCHECKS:\nĐạt.\n"
-    report(one, first, done, error="nothing_changed")
+    one.as_worker("wait", status="task", number=first)
+    main.orc("dispatch", "report", first, error="no_reply")
+    one.replies(done)
+    main.orc("dispatch", "report", first, error="nothing_changed")
+    main.orc("dispatch", "send", first, "--file=" + main.file("Bạn chưa đổi file nào."))
+    one.as_worker("wait", status="message", number=first)
     one.write(scratch % 1, "x\n")
-    expect(report(one, first, done)["changed_files"], [scratch % 1], "files of the first worker")
-    one.review(scratch % 1)
-    one.orc("submit", "commit", "--auto", "--files-from=" + one.file(scratch % 1))
-    os.chdir(ROOT)
-    landed = one.deliver("--auto")
-    expect((landed["issue_closed"], landed["folder_removed"], os.path.exists(one.path)), (True, True, False), "automatic landing")
-    assert main.on_main(scratch % 1)
+    one.replies(done)
+    expect(main.orc("dispatch", "report", first)["changed_files"], [scratch % 1], "files of the first worker")
 
-    asked = report(two, second, "STATUS: NEEDS_INFO\nSUMMARY:\nx\nQUESTION: Màu nào?\nCONTEXT: Nút Lưu.\nOPTION*: Xanh | như cũ\nOPTION: Đỏ | nổi bật\n")
-    expect([len(item["options"]) for item in asked["questions"]], [2], "questions of the worker")
+    def lands(name):
+        one.review(name)
+        one.orc("submit", "commit", "--auto", "--files-from=" + one.file(name))
+        landed = one.deliver("--auto")
+        expect((landed["issue_closed"], landed["folder_released"], one.git("status", "--porcelain")), (True, True, ""), "automatic landing")
+        assert main.on_main(name)
+    lands(scratch % 1)
+    expect(take(third, "worker-1")["folder"], one.path, "folder of the next issue")
+    one.as_worker("wait", status="task", number=third)
+    assert os.path.exists(os.path.join(one.path, scratch % 1)), "the folder is not on the newest source"
+    one.write(scratch % 3, "x\n")
+    one.replies(done)
+    expect(main.orc("dispatch", "report", third)["changed_files"], [scratch % 3], "files of the next issue")
+    lands(scratch % 3)
+
+    two.as_worker("wait", status="task", number=second)
+    two.replies("STATUS: NEEDS_INFO\nSUMMARY:\nx\nQUESTION: Màu nào?\nCONTEXT: Nút Lưu.\nOPTION*: Xanh | như cũ\nOPTION: Đỏ | nổi bật\n")
+    expect([len(item["options"]) for item in main.orc("dispatch", "report", second)["questions"]], [2], "questions of the worker")
+    main.orc("dispatch", "send", second, "--file=" + main.file("Màu nào? Xanh."))
+    two.as_worker("wait", status="message", number=second)
     os.makedirs(os.path.join(two.path, ".claude"), exist_ok=True)
-    two.write(".claude/settings-%s.json" % RUN, "{}\n")
-    two.write(scratch % 2, "x\n")
-    report(two, second, done)
     both = (".claude/settings-%s.json" % RUN, scratch % 2)
+    two.write(both[0], "{}\n")
+    two.write(both[1], "x\n")
+    two.replies(done)
+    main.orc("dispatch", "report", second)
     two.review(*both)
     refused = two.orc("submit", "commit", "--auto", "--files-from=" + two.file("\n".join(both)), error="auto_not_allowed")
     expect([item["code"] for item in refused["reasons"]], ["protected_files"], "reasons")
@@ -418,19 +483,36 @@ def workers(make):
     two.review(scratch % 2)
     two.orc("submit", "commit", "--auto", "--files-from=" + two.file(scratch % 2))
     delivered = two.deliver("--auto", "--mode=pr")
-    expect((delivered["mode"], delivered["action"], main.state(second)["status"]), ("pr", "created", "in-review"), "pull request")
-    assert [item["number"] for item in main.orc("dispatch", "clean")["kept"]] == [second]
+    expect((delivered["mode"], delivered["action"], delivered["folder_released"], main.state(second)["status"]),
+           ("pr", "created", True, "in-review"), "pull request")
+    expect([item["number"] for item in main.orc("dispatch", "clean")["kept"]], [second], "waits for the merge")
     two.merge(delivered["number"])
     expect(until(lambda: [item["number"] for item in main.orc("dispatch", "clean")["removed"]]), [second], "cleaned after the merge")
 
-    folder = main.orc("dispatch", "take", third)["folder"]
-    report(main, third, "STATUS: FAILED\nREASON:\nThiếu quyền.\n")
-    gone = main.orc("dispatch", "give-up", third, "--reason-file=" + main.file("Thiếu quyền"))
-    issue = main.state(third)
-    expect((gone["folder_removed"], os.path.exists(folder), issue["status"], issue["assignees"]), (True, False, "blocked", []), "given up")
-    main.orc("issue", "close", third, "--reason=not-planned")
+    fourth = main.issue("feature", "Worker bốn", "--ready")
+    take(fourth, "worker-2")
+    two.as_worker("wait", status="task", number=fourth)
+    two.write(scratch % 4, "dở dang\n")
+    two.replies("STATUS: FAILED\nREASON:\nThiếu quyền.\n")
+    waiting = [two.goes_on_waiting("worker-2")]
+    expect(main.orc("dispatch", "report", fourth)["status"], "FAILED", "failure")
+    gone = main.orc("dispatch", "give-up", fourth, "--reason-file=" + main.file("Thiếu quyền"))
+    issue = main.state(fourth)
+    expect((gone["folder_released"], bool(gone["parked_ref"]), two.git("status", "--porcelain"), issue["status"], issue["assignees"]),
+           (True, True, "", "blocked", []), "given up")
+    main.orc("issue", "status", fourth, "--to=ready")
+    take(fourth, "worker-1")
+    expect(one.read(scratch % 4), "dở dang\n", "unfinished work with the other worker")
+    one.as_worker("wait", status="task", number=fourth)
+    one.replies("STATUS: FAILED\nREASON:\nThiếu quyền.\n")
+    waiting.append(one.goes_on_waiting("worker-1"))
+    main.orc("dispatch", "give-up", fourth, "--reason-file=" + main.file("Thiếu quyền"))
+    main.orc("issue", "close", fourth, "--reason=not-planned")
+    expect(sorted(main.orc("team", "stop")["stopped"]), ["worker-1", "worker-2"], "stopped workers")
+    for process in waiting:
+        process.wait(60)
     expect((main.read(PRIVATE), main.git("status", "--porcelain", "--untracked-files=all").count("\n")), ("của người dùng\n", 0), "main folder")
-    main.git("push", "-q", "origin", "--delete", delivered.get("branch") or two.name) if delivered.get("branch") else None
+    main.git("push", "-q", "origin", "--delete", delivered["branch"])
 
 
 SCENARIOS = [workers, direct, pull_request, conflict, race, issues, safety, shared_branch]

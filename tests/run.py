@@ -12,6 +12,7 @@ import time
 import helpers
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+LONG_MODULE, LIKE_SO_MANY_TESTS = "test_dispatch_interrupted", 20  # one test there tries a command again and again
 
 
 def run_group(name, env):
@@ -31,7 +32,7 @@ def groups(module):
                if "    def test_" in body]
     if "RepoTestCase" not in source and "_case import" not in source:
         return [(0, module)]
-    return [(count, "%s.%s" % (module, name)) for count, name in classes]
+    return [(LIKE_SO_MANY_TESTS if module == LONG_MODULE else count, "%s.%s" % (module, name)) for count, name in classes]
 
 
 def main(names):

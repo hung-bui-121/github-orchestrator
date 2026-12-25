@@ -5,7 +5,7 @@ import time
 
 from . import account, dispatchfacts, dispatchsession, dispatchstate, gitrepo, issues, worktrees
 from .core import OrcError, read_json, warning
-from .dispatchstate import PREPARING
+from .dispatchstate import DELIVERED, PREPARING
 
 QUESTIONS_FILE = ("inbox", "questions.json")
 QUESTION_OUTDATED = "outdated"
@@ -55,14 +55,16 @@ class _Reader(object):
 def _shown(main, number, entry, tree, questions, from_github, warnings):
     issue = from_github.issue(number)
     facts = dispatchfacts.look(main, number, entry, tree, issue, from_github.login)
-    if not facts.folder_exists and facts.phase != PREPARING:
+    # Without a folder and nothing wrong: the pull request is open, or the unfinished work is parked.
+    if not facts.folder_exists and facts.phase not in (PREPARING, DELIVERED) and not entry["parked"]:
         warnings.append(warning("folder_missing", "Thư mục làm việc của issue #%d không còn trên máy." % number, number=number,
                                 folder=facts.folder))
     reply = entry["reply"] or {}
     return {"number": number, "title": issue["title"] if issue else entry["title"], "folder": facts.folder,
             "folder_exists": facts.folder_exists, "branch": (tree and tree.branch) or entry["branch"], "base": entry["base"],
             "phase": facts.phase, "interrupted": entry["phase"] == PREPARING and not dispatchstate.is_being_prepared(entry),
-            "given_up": entry["given_up"], "rounds": entry["rounds"], "changed_files": facts.changed_files,
+            "worker": entry["worker"], "parked": bool(entry["parked"]), "given_up": entry["given_up"],
+            "rounds": entry["rounds"], "changed_files": facts.changed_files,
             "question_ids": [item["id"] for item in questions if _is_about(item, number, entry)],
             "last_reply": {key: reply[key] for key in ("status", "sections", "questions")} if reply else None,
             "issue_state": issue["state"] if issue else None, "issue_status": issue["status"] if issue else None,

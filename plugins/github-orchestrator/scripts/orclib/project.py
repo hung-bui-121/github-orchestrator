@@ -47,12 +47,17 @@ def _register_project(commands):
                         help="kinds of issues that a tester checks after they are finished, replaces the list")
     verify.add_argument("--no-verify", action="store_true", help="finished issues wait for nobody")
     setup.add_argument("--workers", type=int, choices=range(1, config.MAX_WORKERS + 1), metavar="N",
-                       help="how many issues workers may do side by side, 1 to %d" % config.MAX_WORKERS)
+                       help="how many workers the team of this project has, 1 to %d" % config.MAX_WORKERS)
     prepare = setup.add_mutually_exclusive_group()
     prepare.add_argument("--worker-setup", nargs="+", action="extend", metavar="CMD",
                          help="commands that prepare a fresh copy of the project, replaces the list")
     prepare.add_argument("--worker-setup-file", metavar="FILE", help="the same, one command per line")
     prepare.add_argument("--no-worker-setup", action="store_true", help="a fresh copy needs no commands")
+    allow = setup.add_mutually_exclusive_group()
+    allow.add_argument("--worker-allow", nargs="+", action="extend", metavar="RULE",
+                       help='permissions that workers get in advance, such as "Bash(npm *)", replaces the list')
+    allow.add_argument("--worker-allow-file", metavar="FILE", help="the same, one permission per line")
+    allow.add_argument("--no-worker-allow", action="store_true", help="workers get no permissions in advance")
     auto_merge = setup.add_mutually_exclusive_group()
     auto_merge.add_argument("--auto-merge", action="store_true", default=None, dest="auto_merge",
                             help="with --mode=direct: work of a worker may land without a person looking at it")
@@ -178,7 +183,8 @@ def project_setup(args):
     account.require_write(root)
     checks = _wanted_commands(args.check, args.check_file, args.no_checks, "no_checks_in_file", "kiểm tra")
     prepare = _wanted_commands(args.worker_setup, args.worker_setup_file, args.no_worker_setup, "no_commands_in_file", "chuẩn bị")
-    data, rendered = _new_config(root, args, checks, prepare)
+    allow = _wanted_commands(args.worker_allow, args.worker_allow_file, args.no_worker_allow, "no_rules_in_file", "cấp quyền")
+    data, rendered = _new_config(root, args, checks, prepare, allow)
     warnings = config.validate(data)
     takes_effect_on = config.branches_needing(root, data.get("base_branch", config.default_branch(root)))
     base = fetch_branch(root, takes_effect_on[0])
@@ -240,7 +246,7 @@ def _has_landed(root, branch, origin):
     return not merged.conflicts and merged.tree == replay.tree_of(root, origin)
 
 
-def _new_config(root, args, checks, prepare):
+def _new_config(root, args, checks, prepare, allow):
     """(data, file text): the project's config with the given options applied, other keys and formatting kept."""
     path = os.path.join(root, *config.CONFIG_PATH.split("/"))
     current = ""
@@ -263,9 +269,12 @@ def _new_config(root, args, checks, prepare):
     if args.auto_merge is not None:
         data.setdefault("delivery", {})["auto_merge"] = args.auto_merge
     if args.workers:
-        data.setdefault("workers", {})["max_parallel"] = args.workers
+        data.setdefault("workers", {})["count"] = args.workers
+        data["workers"].pop("max_parallel", None)
     if prepare is not None:
         data.setdefault("workers", {})["setup"] = prepare
+    if allow is not None:
+        data.setdefault("workers", {})["allow"] = allow
     return data, current if current and json.dumps(data) == before else _render_json(data, current)
 
 

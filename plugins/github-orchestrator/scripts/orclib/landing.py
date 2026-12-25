@@ -254,16 +254,22 @@ def _local_base_usable(job, commit, warnings):
 # --- the folder of a worker -------------------------------------------------------------------------------------------
 
 
-def remove_folder(root, issue, result):
-    """Take the worktree away once its branch has been left. The code has landed: whatever goes wrong is a warning."""
-    result.update(folder=root, folder_removed=False)
-    if result["folder_branch"] == result["branch"]:  # something is left to do in it
+def leave_folder(root, issue, result, of_worker):
+    """The folder was only for this issue: that of a worker is freed for the next one, one from before 0.6 is taken away. The code
+    is delivered: whatever goes wrong is a warning."""
+    done = "folder_released" if of_worker else "folder_removed"
+    result.update(folder=root, folder_removed=False, folder_released=False)
+    direct = result["mode"] == "direct"
+    if direct and result["folder_branch"] == result["branch"]:  # something is left to do in it
         return
     try:
-        from .dispatchfolders import remove_landed
-        result["folder_removed"], warnings = remove_landed(root, issue)
-    except Exception as exc:  # also a bug in there must not hide that the code is on the base branch
-        warnings = [warning("folder_not_removed", "Code đã được đưa lên nhưng chưa xóa được thư mục làm việc %s." % root,
+        if direct:
+            from .dispatchfolders import remove_landed as leave
+        else:
+            from .dispatchfolders import release_delivered as leave
+        result[done], warnings = leave(root, issue)
+    except Exception as exc:  # also a bug in there must not hide that the code is on GitHub
+        warnings = [warning("folder_not_removed", "Code đã được đưa lên nhưng chưa dọn được thư mục làm việc %s." % root,
                             folder=root, details="%s: %s" % (type(exc).__name__, exc))]
     if result["folder_removed"]:  # and with it what was kept in there
         result["warnings"] = [item for item in result["warnings"] if item["code"] != setaside.KEPT]

@@ -27,7 +27,7 @@ class TaskFileTest(DispatchTestCase):
         with mock.patch.object(issuemedia, "fetch", wraps=issuemedia.fetch) as fetch:
             result = self.take()
         self.assertEqual([item["author"] for item in fetch.call_args[0][1]["comments"]], ["alice", "carol"])  # no other pictures
-        self.assertFalse(result["task_file"].startswith(result["folder"]))  # not part of the work
+        self.assertEqual(self.git("status", "--porcelain", "--ignored", cwd=result["folder"]), "!! .orc/")  # not part of the work
         content = helpers.read_file(os.path.dirname(result["task_file"]), "task.md")
         code, = set(re.findall(r"^<<<<<<<< DATA (\w+)$", content, re.M))
         before, _, rest = content.partition("<<<<<<<< DATA %s\n" % code)
@@ -40,11 +40,11 @@ class TaskFileTest(DispatchTestCase):
             self.assertIn(part, data)
         for login in ("bob", "dave", "stranger"):
             self.assertNotIn("Lời của " + login, content)
-        for part in (result["folder"], result["branch"], "    npm test\n    npm run lint\n", "severity: major", "worker-prompt.md",
-                     os.path.join("rules", "base.md"), os.path.join(result["folder"], ".github", "review-rules.md")):
+        for part in (result["folder"], result["branch"], "    1. npm test\n    2. npm run lint\n", "severity: major", "`.orc/worker-prompt.md`",
+                     "`.orc/rules/base.md`", "`.github/review-rules.md`"):
             self.assertIn(part, before)
         for path in re.findall(r"`([^`]+\.md)`", before):
-            self.assertTrue(os.path.isfile(path), path)
+            self.assertTrue(os.path.isfile(os.path.join(result["folder"], path)), path)
         self.assertFalse(os.path.exists(os.path.join(result["folder"], "hacked")) or os.path.exists("hacked"))
 
     def test_who_may_write_cannot_be_found_out(self):
@@ -54,7 +54,7 @@ class TaskFileTest(DispatchTestCase):
                                                  "createdAt": "2026-01-01T00:00:00Z", "url": "https://x/1"}]
         before = self.everything()
         self.github.fail("api repos/acme/demo/collaborators", "error connecting to github.com")
-        self.fails("network_unreachable", "dispatch", "take", 12)
+        self.fails("network_unreachable", *self.take_args(12))
         self.assertEqual(self.everything(), before)
 
 

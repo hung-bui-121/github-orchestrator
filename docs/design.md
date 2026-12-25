@@ -192,7 +192,7 @@ trong nhánh của mình không có tác dụng.
   "issue": { "optional_for": ["chore", "docs"] },
   "checks": ["npm test"],
   "workers": {
-    "max_parallel": 2,
+    "count": 1,
     "default_agent": "worker",
     "by_label": { "area:frontend": "frontend-web-dev" },
     "setup": ["npm ci"]
@@ -275,6 +275,7 @@ tests/
 | 0.3 | `dispatch`: giao một hoặc nhiều issue cho worker, worker hỏi qua trang, tự merge, `by_label`, làm tiếp khi bị ngắt | Điều phối đầy đủ |
 | 0.4 | Một trang câu hỏi chung cho mọi dự án, giao diện mới (mục 14) | Theo dõi nhiều điều phối ở một chỗ, trang dễ dùng và đẹp hơn |
 | 0.5 | Mỗi dự án một mục Điều phối và một phiếu Báo lỗi có sẵn (mục 15) | QC tự báo lỗi lúc nào cũng được |
+| 0.6 | Đội worker cố định, chọn được thư mục làm việc, giao việc theo mạch công việc (mục 16) | Kiểm soát được ổ đĩa, tải máy và token |
 
 ## 12. Cài đặt khi repo private
 
@@ -370,3 +371,20 @@ Dự án đã đóng phiên chỉ còn trên trang khi còn câu hỏi chưa tr�
 nguyên chữ để sao chép.
 
 Giới hạn: trang chỉ chạy khi có ít nhất một phiên Claude Code đang mở trên máy đó.
+
+## 16. Đội worker cố định (bản 0.6)
+
+Thay cho cách của 0.3, mỗi issue một worker và một thư mục mới. Mục 2 và 4.1 đọc cùng mục này.
+
+1. **Số worker do cấu hình quyết định**, mặc định 1, tối đa 5. Mỗi worker có tên (`worker-1`), một working tree riêng dùng lại từ issue này sang issue khác, và một phiên Claude Code riêng chạy nền. Reviewer chỉ đọc nên không tính là worker.
+2. **Chọn được chỗ đặt thư mục**, kể cả ổ đĩa khác. Mặc định là `<tên project>-workers` nằm cạnh project. Đường dẫn chỉ lưu trên máy đang dùng, không đưa vào repo. Thiếu dung lượng thì báo trước khi tạo.
+3. **Worker được bật khi người dùng khởi động điều phối**, không phải mỗi lần mở Claude Code. Đóng điều phối: worker rảnh tắt luôn, worker đang bận làm xong issue rồi mới tắt, lần sau điều phối nhận lại kết quả.
+4. **Điều phối không tự viết code** và chỉ giao cho worker đang sống. Worker chết giữa chừng được mở lại tối đa 2 lần, sau đó báo người dùng. Số worker không bao giờ vượt cấu hình.
+5. **Worker người dùng tự mở** phải khai báo: gõ "đăng ký làm worker" ngay trong cửa sổ đó. Cửa sổ phải ở một working tree riêng của cùng repo. Điều phối không bao giờ xóa thư mục hay tắt phiên của worker loại này.
+6. **Điều phối tự giao issue, không hỏi trước**, và chỉ nhận issue đã gắn `status:ready`:
+   - Liên quan việc một worker đang hoặc vừa làm: giao cho đúng worker đó để giữ mạch, đang bận thì xếp hàng, dù worker khác đang rảnh.
+   - Không liên quan ai: giao cho worker rảnh, bắt đầu với trí nhớ mới.
+   - Gấp (bug nghiêm trọng, hoặc người dùng yêu cầu): giao cho worker rảnh bất kỳ, kèm tóm tắt bối cảnh. Không chen ngang issue đang làm.
+7. **Trang câu hỏi có dải "Worker"** nằm dưới phần câu hỏi: mỗi worker một dòng, nhìn là biết đang làm gì, bao lâu, việc tiếp theo và vì sao. Câu hỏi vẫn đứng trước. Chỉ worker đang chờ người dùng mới có chấm đỏ.
+8. **Quyền của worker:** được sửa file trong thư mục của mình và chạy các lệnh kiểm tra của dự án. Lệnh khác thì phải xin; trang câu hỏi báo worker nào đang chờ và cách mở nó ra để bấm. File cấu hình của repo có thể cho phép thêm từng lệnh một, không mở được tất cả cùng lúc; khi có quyền mới từ đó, điều phối báo cho người dùng. Worker chạy bài kiểm tra mà chính nó sửa được, nên chỉ dùng cho repo có người viết issue đáng tin.
+9. **Cần từ máy:** Claude Code 2.1.234 trở lên, và project đã được mở bằng Claude Code rồi bấm tin cậy một lần.

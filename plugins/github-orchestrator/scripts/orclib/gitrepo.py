@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import time
+import unicodedata
 
 from .core import OrcError, find_executables, redact
 
@@ -128,6 +129,22 @@ def tmp_dir(root):
 def shared_dir(root):
     """Folder shared by all worktrees of the repository."""
     return _orc_folder(common_dir(root))
+
+
+def is_same_folder(folder, other):
+    """Whether two names lead to the same folder. A Mac takes another case or another way to write an accent for the same name;
+    only the system knows that, and for a folder that is gone the names have to do."""
+    try:
+        first, second = os.stat(folder), os.stat(other)
+        if first.st_ino and second.st_ino:  # some network drives give no number
+            return os.path.samestat(first, second)
+    except (OSError, ValueError):
+        pass
+    return _plain(folder) == _plain(other)
+
+
+def _plain(path):
+    return unicodedata.normalize("NFC", os.path.normcase(os.path.realpath(path)))
 
 
 # --- reading state ----------------------------------------------------------------------------------------------------

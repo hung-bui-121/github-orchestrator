@@ -225,6 +225,35 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 .over-title { display: flex; flex-wrap: wrap; gap: 0 0.75rem; align-items: baseline; padding-top: 0.1875rem; }
 .over-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.9375rem; }
 .asks-end { padding: 1.25rem 1rem; border-top: 0.0625rem solid var(--rule); }
+
+/* who does the work: one line per worker, in the columns of the questions above */
+.team { --edge: 1rem; --stop: 2rem; padding: 0.875rem var(--edge) 1rem; border-top: 0.0625rem solid var(--rule); }
+.team h3 { font: 600 1.0625rem/1.4 var(--display); }
+.team-note { max-width: 44rem; }
+.team-list { display: grid; margin-top: 0.25rem; }
+.worker { display: grid; grid-template-columns: var(--stop) minmax(0, 1fr); gap: 0 0.875rem; padding: 0.375rem 0; }
+.worker > * { grid-column: 2; }
+.worker-mark {
+  grid-area: 1 / 1; justify-self: center; display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border: 0.125rem solid var(--control);
+  border-radius: 50%; color: var(--muted);
+}
+.worker-mark .icon { width: 0.875rem; height: 0.875rem; stroke-width: 3; }
+.worker-mark .need { width: 0.75rem; height: 0.75rem; }
+[data-state="working"] > .worker-mark { border-color: var(--go); background: var(--go); color: var(--on-go); }
+[data-state="review"] > .worker-mark { border-color: var(--go); color: var(--go); }
+[data-state="starting"] > .worker-mark { border-style: dashed; }
+[data-state="needs_user"] > .worker-mark { border-color: currentColor; color: var(--ink); }
+.worker-name { font-weight: 600; }
+.worker-time { white-space: nowrap; color: var(--muted); }
+:is([data-state="idle"], [data-state="starting"], [data-state="gone"]) > .worker-now { color: var(--muted); }
+.go-to {
+  padding: 0; border: 0; background: none; color: var(--link); font-weight: 600; text-align: left; text-decoration: underline; text-underline-offset: 0.1875rem;
+}
+.command { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.75rem; }
+.command code {
+  padding: 0.4375rem 0.75rem; border: 0.0625rem solid var(--control); border-radius: var(--radius); background: var(--well);
+  font: 0.9375rem/1.55 Consolas, ui-monospace, Menlo, monospace; user-select: all;
+}
 .elsewhere { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 1rem; padding: 0.75rem 1rem; background: var(--sheet); border-radius: var(--radius); }
 .elsewhere p { flex: 1 1 14rem; }
 
@@ -416,6 +445,10 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
   .ask-body { margin-left: calc(var(--edge) + var(--stop)); padding: 0 1.75rem 0.5rem 0.875rem; }
   .closed-note { margin-inline: 1.25rem; }
   .asks-end { padding-inline: 1.25rem; }
+  .team { --edge: 1.25rem; }
+  .team-list { grid-template-columns: var(--stop) fit-content(14rem) minmax(0, 1fr); column-gap: 0.875rem; }
+  .worker { grid-column: 1 / -1; grid-template-columns: subgrid; }
+  .worker > :is(.worker-now, .worker-next) { grid-column: 3; }
   .elsewhere { padding-inline: 1.25rem; }
   .band { padding-inline: 1.25rem; }
   .question { font-size: 1.625rem; }
@@ -480,6 +513,7 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
   <symbol id="i-report" viewBox="0 0 24 24"><path d="M7 11a5 5 0 0 1 10 0v4a5 5 0 0 1-10 0zM12 10v10M9 6.500 7 3.500M15 6.500l2-3M7 13H3M21 13h-4M7.500 17 4 20M16.500 17 20 20M7.500 9.500 4 7M16.500 9.500 20 7"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.500 4.500 4.500L19 7.500"/></symbol>
   <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-forward" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9.500 6 6 6-6"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.500" cy="10.500" r="6.500"/><path d="m15.500 15.500 5 5"/></symbol>
   <symbol id="i-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.500v2.500M12 19v2.500M2.500 12H5M19 12h2.500M5.300 5.300 7 7M17 17l1.700 1.700M18.700 5.300 17 7M7 17l-1.700 1.700"/></symbol>
@@ -544,6 +578,11 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
             <div class="buttons"><button id="empty-report" class="button" type="button">Mở phiếu báo lỗi</button></div>
           </div>
         </section>
+        <section id="team" class="team" aria-labelledby="team-title" hidden>
+          <h3 id="team-title">Worker</h3>
+          <p id="team-note" class="team-note hint"></p>
+          <ul id="team-list" class="team-list" aria-labelledby="team-title"></ul>
+        </section>
       </article>
       <article id="report" class="card" data-kind="report" aria-labelledby="report-title" hidden>
         <header class="band"><span class="pictogram"><svg class="icon" aria-hidden="true"><use href="#i-report"/></svg></span>
@@ -594,7 +633,7 @@ const MAX_FILE_BYTES = 100 * MEGABYTE; // the server decides by content; this on
 const FREE_VIDEO_BYTES = 10 * MEGABYTE;
 const MAX_ATTEMPTS = 3;
 const ACCEPTED = ".png,.jpg,.jpeg,.gif,.webp,.svg,.mp4,.mov,.webm";
-const PASTE_KEYS = navigator.platform.startsWith("Mac") ? "⌘V" : "Ctrl+V";
+const [COPY_KEYS, PASTE_KEYS] = navigator.platform.startsWith("Mac") ? ["⌘C", "⌘V"] : ["Ctrl+C", "Ctrl+V"];
 const SHEET_SIZE = 1600; // longest side; larger images are only scaled down again before Claude sees them
 const SHEET_COLUMNS = 3;
 const SHEET_GAP = 4;
@@ -608,6 +647,8 @@ const FAVICON_SIZE = 64;
 const MANY_CHOICES = 6;  // up to this many, a list that has to be answered is shown as a whole
 const NUMBER_KEYS = 9;
 const MAX_OVER = 5;      // so many answered questions stay in the list of those that wait
+const MAX_NEXT = 3;      // so many issues that wait for a worker are named
+const MAX_ISSUE_TITLE = 90;
 const NARROW = matchMedia("(max-width: 63.99rem)");
 const OTHER = "other";
 const DESK = "desk";     // the two parts of a project: what its orchestrator asks, and its bug form
@@ -650,6 +691,13 @@ const OUTCOMES = {
 };
 const REPORT_OUTCOMES = { sent: "Đã gửi cho điều phối", elsewhere: "Phiếu này đã được gửi ở nơi khác",
   closed: "Phiếu này chưa được gửi, vì dự án đã đóng" };
+
+/** What the mark of a worker holds besides its shape; the words beside it say the same. */
+const WORKER_ICONS = { working: "forward", review: "search", gone: "minus" };
+const TEAM_NOTES = {
+  busy: "Điều phối đang không chạy nên chưa giao việc mới. Worker đang bận vẫn làm cho xong, kết quả được giữ lại cho lần điều phối chạy sau.",
+  quiet: "Điều phối đang không chạy nên worker chưa nhận việc mới.",
+};
 
 /* ---------- state ---------- */
 
@@ -745,29 +793,32 @@ function lengthText(seconds) {
   return whole < 60 ? whole + " giây" : `${Math.floor(whole / 60)} phút ${whole % 60} giây`;
 }
 
-function waitText(since) {
+function waitText(since, fresh = "vừa tới") {
   const minutes = Math.floor((Date.now() / 1000 - since) / 60);
-  if (minutes < 1) return "vừa tới";
+  if (minutes < 1) return fresh;
   if (minutes < 60) return minutes + " phút";
   const hours = Math.floor(minutes / 60);
   return hours < 24 ? `${hours} giờ ${minutes % 60} phút` : Math.floor(hours / 24) + " ngày";
 }
 
-/** How long something has been waiting. The clock below keeps it right. */
-function waitTime(item) {
+/** How long something has been waiting, or going on. The clock below keeps it right. `fresh`: the words for the first minute. */
+function waitTime(item, fresh) {
   const since = item.created_at || item.since;
   const when = new Date(since * 1000);
-  const node = el("time", { className: "wait", dateTime: when.toISOString(), textContent: waitText(since),
+  const node = el("time", { className: "wait", dateTime: when.toISOString(), textContent: waitText(since, fresh),
     title: "Từ " + when.toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" }) });
   node.dataset.since = since;
+  if (fresh) node.dataset.fresh = fresh;
   return node;
 }
 
-/** Only turns the shown waiting times on; the page never asks the server for news, those come by the stream. */
+/** Only turns the shown times on; the page never asks the server for news, those come by the stream. */
 (async () => {
   for (;;) {
     await pause(CLOCK_MS);
-    for (const node of document.querySelectorAll("[data-since]")) node.textContent = waitText(Number(node.dataset.since));
+    for (const node of document.querySelectorAll("[data-since]")) {
+      node.textContent = waitText(Number(node.dataset.since), node.dataset.fresh);
+    }
   }
 })();
 
@@ -1514,9 +1565,31 @@ function createSheet(item) {
   return Object.assign(createBase(item, item.text, body, heading, body), { isReport: true, refreshHead() {} });
 }
 
+/** The command that opens a worker without a window. The user pastes it into a terminal, so nothing but a plain id gets into it. */
+const attachCommand = ({ worker_name, worker_id }) => worker_name && /^\w[\w-]*$/.test(worker_id || "") ? "claude attach " + worker_id : "";
+
+function createCommand(command) {
+  const code = el("code", { textContent: command });
+  const copy = el("button", { type: "button", className: "button", textContent: "Sao chép lệnh" });
+  const status = el("p", { className: "hint" });
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      status.textContent = "Đã sao chép";
+    } catch {
+      getSelection().selectAllChildren(code);
+      status.textContent = `Trình duyệt không cho sao chép. Lệnh đã được bôi đen, hãy bấm ${COPY_KEYS}.`;
+    }
+    announce(status.textContent);
+  });
+  return el("div", { className: "command" }, code, copy, status);
+}
+
 function createReminder(item) {
-  const name = projectLabel(projectOf(item.project));
-  const card = createRow(item, `Mở cửa sổ Claude Code của dự án ${name} và bấm cho phép`);
+  const worker = item.worker_name;
+  const command = attachCommand(item);
+  const card = createRow(item, command ? `${worker} đang chờ bạn cho phép một lệnh`
+    : `Mở cửa sổ ${worker ? `của ${worker}` : `Claude Code của dự án ${projectLabel(projectOf(item.project))}`} và bấm cho phép`);
   const dismiss = el("button", { type: "button", className: "button primary", textContent: "Đã xem" });
   const error = el("p", { className: "error", role: "alert" });
   dismiss.addEventListener("click", async () => {
@@ -1535,9 +1608,10 @@ function createReminder(item) {
   });
   card.isReminder = true;
   card.refresh = card.refreshHead;
-  card.body.append(el("p", { className: "context", textContent: "Claude muốn làm một việc cần bạn đồng ý. Trang này không bấm thay " +
-    "được: hãy đọc yêu cầu trong Claude Code rồi chọn cho phép hoặc từ chối ở đó." }),
-  item.folder && item.folder !== projectOf(item.project).folder.split("/").pop() ? el("p", { className: "context", textContent: "Thư mục đang mở: " + item.folder }) : "",
+  card.body.append(el("p", { className: "context", textContent: command
+    ? `${worker} chạy nền nên không có cửa sổ riêng, và trang này không bấm thay được. Hãy mở một cửa sổ dòng lệnh (terminal), dán lệnh dưới đây, đọc yêu cầu rồi chọn cho phép hoặc từ chối.`
+    : `${worker || "Claude"} muốn làm một việc cần bạn đồng ý. Trang này không bấm thay được: hãy đọc yêu cầu trong Claude Code rồi chọn cho phép hoặc từ chối ở đó.` }),
+  command ? createCommand(command) : item.folder && item.folder !== projectOf(item.project).folder.split("/").pop() ? el("p", { className: "context", textContent: "Thư mục đang mở: " + item.folder }) : "",
   el("div", { className: "actions" }, el("div", { className: "actions-line" }, dismiss, el("div", { className: "messages" }, error))));
   return card;
 }
@@ -1862,7 +1936,8 @@ function showOutcome(card, entry) {
   const answered = how === "sent" ? answerText({ answer: card.sent }).replaceAll("\n", " · ") : how === "chat" && entry ? answerText(entry) : "";
   const isDone = how === "sent" || how === "seen";
   const status = el("span", { className: "hint", role: "status" });
-  const explained = { seen: "Nhớ bấm cho phép hoặc từ chối trong cửa sổ Claude Code, việc mới chạy tiếp được.",
+  const command = attachCommand(card.item);
+  const explained = { seen: `Nhớ bấm cho phép hoặc từ chối ${command ? `bằng lệnh ${command}` : `trong cửa sổ ${card.item.worker_name ? `của ${card.item.worker_name}` : "Claude Code"}`}, việc mới chạy tiếp được.`,
     closed: "Câu hỏi này hiện lại khi dự án được mở lại trong Claude Code." }[how];
   card.heading = el("p", { className: "over-title", tabIndex: -1 }, el("strong", { textContent: OUTCOMES[how] }), status);
   root.dataset.kind = isDone ? "done" : "over";
@@ -1996,8 +2071,9 @@ function createDeskStop(project) {
   const open = rows.filter(isOpen).length;
   const waiting = rows.filter(isWaiting);
   const count = waiting.length && !isOffline() ? el("span", { className: "badge", textContent: waiting.length }) : null;
+  const working = teamOf(project).filter((worker) => worker.state === "working").length;
   const hint = waiting.length ? "Đang chờ bạn" : open ? `Còn ${open} câu chưa trả lời`
-    : rows.some((card) => card.unsent) ? "Còn phần chưa gửi" : "Không có câu hỏi nào";
+    : rows.some((card) => card.unsent) ? "Còn phần chưa gửi" : working ? `${working} worker đang làm` : "Không có câu hỏi nào";
   return createStop(project, DESK, "Điều phối", hint, count, waiting.length ? waitTime(waiting[0].item) : null);
 }
 
@@ -2138,6 +2214,7 @@ function showDesk(project) {
   $("asks").hidden = !rows.length;
   $("asks-end").hidden = Boolean(open) || !rows.length;
   $("empty").hidden = Boolean(rows.length) || isOffline();
+  showTeam(project);
 
   const next = open ? null : waitingCards()[0]; // of another project
   $("elsewhere").hidden = !next;
@@ -2146,6 +2223,87 @@ function showDesk(project) {
   $("elsewhere-text").textContent = `Dự án ${projectLabel(next.project)} còn ${count} việc chờ bạn.`;
   $("elsewhere-go").textContent = "Sang dự án " + projectLabel(next.project);
   $("elsewhere-go").dataset.project = next.project.id;
+}
+
+/* ---------- the workers of a project ---------- */
+
+/** Without a connection nobody knows what they do. */
+const teamOf = (project) => !isOffline() && isOnPage(project) && project.team?.workers || [];
+
+/** The title is null when the notes about the workers were damaged. */
+const issueParts = ({ repository }, { number, title }) => [issueNumber(repository, number), ...(title ? [" ",
+  el("span", { textContent: shorten(title, MAX_ISSUE_TITLE), title: title.length > MAX_ISSUE_TITLE ? title : "" })] : [])];
+
+/** The question or the reminder in the list above that this worker waits for. */
+function awaitedCard(project, { name, issue, state, waiting_for }) {
+  if (state !== "needs_user") return null;
+  const rows = openRows(project.id);
+  if (waiting_for === "permission") return rows.find((card) => card.isReminder && card.item.worker_name === name);
+  return issue && (rows.find((card) => card.item.worker === issue.number) || rows.find((card) => card.item.issue === issue.number));
+}
+
+/** "Đang làm #12 Lưu tiến trình · 14 phút" */
+function describeWorker(project, worker, awaited) {
+  const { state, issue, waiting_for, since } = worker;
+  if (state === "starting") return ["Đang khởi động"];
+  if (state === "idle") return ["Rảnh"];
+  if (state === "needs_user") {
+    const text = waiting_for === "permission" ? "Chờ bạn cho phép một lệnh" : "Chờ bạn trả lời câu hỏi" + (issue ? " về #" + issue.number : "");
+    if (!awaited) return [text];
+    const button = el("button", { type: "button", className: "go-to", textContent: text });
+    button.addEventListener("click", () => {
+      const card = cards.get(awaited);
+      if (!card || !isOpen(card)) return;
+      expand(card, true);
+      render();
+      focusCard(card);
+    });
+    return [button];
+  }
+  if (state === "working" || state === "review") {
+    const about = issue ? issueParts(project, issue) : [];
+    return [state === "working" ? "Đang làm " : "Đang được kiểm tra" + (issue ? ", " : ""), ...about,
+      ...(since ? [" ", el("span", { className: "worker-time" }, "· ", waitTime({ since }, "vừa bắt đầu"))] : [])];
+  }
+  return ["Đã mất kết nối", ...(issue ? [" khi đang làm ", ...issueParts(project, issue)] : [])];
+}
+
+/** "Tiếp theo: #15 Tên, vì liên quan #12" */
+function createNext(project, queue) {
+  const more = queue.length - MAX_NEXT;
+  return el("ol", { className: "worker-next hint", ariaLabel: "Việc tiếp theo" }, ...queue.slice(0, MAX_NEXT).map((issue, index) =>
+    el("li", {}, index ? "Sau đó: " : "Tiếp theo: ", ...issueParts(project, issue),
+      issue.why ? (/^vì\s/i.test(issue.why) ? ", " : ", vì ") + issue.why : "")), more > 0 ? el("li", { textContent: `và ${more} việc nữa` }) : null);
+}
+
+/** Changes only the lines that say something else now, so nothing flickers and the focus stays where it is. */
+function showTeam(project) {
+  const workers = teamOf(project);
+  const isBusy = workers.some((worker) => ["working", "needs_user", "review"].includes(worker.state));
+  $("team").hidden = !workers.length;
+  $("team-note").textContent = !workers.length || project.team.held ? "" : isBusy ? TEAM_NOTES.busy : TEAM_NOTES.quiet;
+
+  const list = $("team-list");
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  const spot = focused && { row: focused.closest(".worker"), target: focused.href || focused.className };
+  const known = new Map([...list.children].map((row) => [row.dataset.key, row]));
+  const rows = workers.map((worker) => {
+    const key = project.id + "/" + worker.name;
+    const awaited = awaitedCard(project, worker)?.key;
+    const content = JSON.stringify([worker, awaited, project.repository]);
+    const row = known.get(key) || el("li", { className: "worker", tabIndex: -1 });
+    if (row.dataset.content === content) return row;
+    Object.assign(row.dataset, { key, content, state: worker.state });
+    const mark = el("span", { className: "worker-mark", ariaHidden: "true" }, worker.state === "needs_user" ? needDot()
+      : WORKER_ICONS[worker.state] && icon(WORKER_ICONS[worker.state]));
+    row.replaceChildren(mark, el("span", { className: "worker-name", textContent: worker.name }), " ",
+      el("p", { className: "worker-now" }, ...describeWorker(project, worker, awaited)), ...(worker.queue.length ? [createNext(project, worker.queue)] : []));
+    return row;
+  });
+  if (rows.length !== list.children.length || rows.some((row, index) => row !== list.children[index])) list.replaceChildren(...rows);
+  if (!focused || document.activeElement === focused || !spot.row.isConnected) return;
+  const same = [...spot.row.querySelectorAll("a, button")].find((node) => (node.href || node.className) === spot.target);
+  (same || spot.row).focus({ preventScroll: true });
 }
 
 function showReport(project) {

@@ -34,6 +34,18 @@ def run(root, commands, timeout):
     return results
 
 
+def try_all(root, commands, timeout):
+    """For whoever wants to know what is wrong with all of them. Returns [{"command", "ok", "seconds"}], after a failure also with
+    "exit_code" (None: it took too long) and "output"."""
+    results = []
+    for command in commands:
+        started = time.monotonic()
+        code, output = _run_one(root, command, timeout)
+        result = {"command": command, "ok": code == 0, "seconds": round(time.monotonic() - started, 1)}
+        results.append(result if code == 0 else dict(result, exit_code=code, output=output))
+    return results
+
+
 def _run_one(root, command, timeout):
     """(exit code or None after a timeout, end of the output)"""
     # A file and not a pipe: a server left running by the command would keep a pipe open and block us forever.

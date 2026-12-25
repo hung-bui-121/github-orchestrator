@@ -1,12 +1,14 @@
 """The state of one project on the question page. No HTTP here, and no other project: see dashboard and server."""
 import contextlib
 import itertools
+import os
 import threading
 
 from ..core import OrcError
 from .reportform import clean_names
 from .sessions import WAIT_LEASE_SECONDS, ownership
 from .store import is_open_form, owner
+from .teamview import ASK_SECONDS, TeamView
 from .uploads import received
 from .validation import REPORT, validate_questions
 
@@ -22,6 +24,7 @@ OPEN_FIELDS = ("id", "text", "context", "issue", "kind", "worker", "holds", "opt
                "created_at", "fields", "files", "submit")
 ANSWER_FIELDS = ("id", "text", "context", "issue", "kind", "worker", "options", "multi", "answer", "fields", "show")
 REPORT_FIELDS = ("id", "text", "context", "fields", "files", "submit")
+ATTENTION_FIELDS = ("id", "folder", "since", "worker_name", "worker_id")
 INTERNAL_FIELDS = ("session", "taken_by", "read_by", "delivered_at")
 
 
@@ -66,6 +69,7 @@ class Hub:
         self.windows = {}       # session -> a small number, to tell several of them apart on the page
         self.attention = []
         self.next_attention = 1
+        self.team = TeamView(os.path.dirname(store.path), clock, sessions.probe)
         self.clean_at = clock() + CLEAN_SECONDS  # the dashboard has cleaned up before it opened the project
         self._writing = threading.Lock()
         self._number_windows()
@@ -261,12 +265,16 @@ class Hub:
             return {"questions": describe(self.store.questions, session, self.sessions, self.started_at, self._owner)}
 
     def notify(self, session, folder):
+        """A worker is alone, so its reminder stays for as long as it waits. The window of a user is in front of him anyway."""
+        self.team.look()
         with self.changed:
             self._contact()
             self._drop_attention(lambda item: item["session"] == session)
-            self.attention.append({"id": self.next_attention, "session": session, "folder": folder,
-                                   "since": self.store.now(), "owned": self.sessions.alive(session),
-                                   "expires": self.clock() + ATTENTION_SECONDS})
+            of_worker = self.team.reminder(session)
+            self.attention.append(dict({"id": self.next_attention, "session": session, "folder": folder,
+                                        "since": self.store.now(), "owned": self.sessions.alive(session),
+                                        "activity": self.team.activity(of_worker.get("worker_name")),
+                                        "expires": None if of_worker else self.clock() + ATTENTION_SECONDS}, **of_worker))
             self.next_attention += 1
             self.publish()
 
@@ -279,6 +287,8 @@ class Hub:
     def session_end(self, session, pid=None):
         with self.files():
             with self.changed:
+                if self._drop_attention(lambda item: item["session"] == session):
+                    self.publish()
                 if self.sessions.leave(session, pid):
                     self._sessions_changed()
                     self.over = self.over or not self.sessions.table
@@ -332,13 +342,38 @@ class Hub:
                 self.publish()
 
     def summary(self):
-        return {"ended": self.over, "sessions": len(self.sessions.table), "waiting": len(self.store.open()) + len(self.attention),
-                "report": _pick(self.store.form(), REPORT_FIELDS)}
+        result = {"ended": self.over, "sessions": len(self.sessions.table), "waiting": len(self.store.open()) + len(self.attention),
+                  "report": _pick(self.store.form(), REPORT_FIELDS)}
+        team = self.team.shown({item["worker_name"]: item["since"] for item in self.attention if "worker_name" in item},
+                               self.store.open())
+        return dict(result, team=team) if team else result
 
     def shown(self):
         """(questions, reminders) as the page sees them."""
         return ([dict(_open_for_page(q), **self._window(q["session"])) for q in self.store.open()],
-                [dict(_pick(item, ("id", "folder", "since")), **self._window(item["session"])) for item in self.attention])
+                [dict(_pick(item, ATTENTION_FIELDS), **self._window(item["session"])) for item in self.attention])
+
+    # --- the workers ---
+
+    def look_at_team(self):
+        """About once a second, in the background and without a lock: the drive may not answer."""
+        changed = self.team.look()
+        with self.changed:
+            waiting = [item["worker_name"] for item in self.attention
+                       if "worker_name" in item and self.store.now() - item["since"] >= ASK_SECONDS]
+        went_on = self.team.went_on(waiting)
+        with self.changed:
+            changed |= self._drop_attention(lambda item: "worker_name" in item and (
+                item["worker_name"] in went_on or self.team.activity(item["worker_name"]) != item["activity"]))
+            # The window of a user that has joined the team is no session of the project any more.
+            joined = [session for session in self.sessions.table if self.team.worker_with(session)]
+            for session in joined:
+                self.sessions.leave(session)
+            if joined:
+                self._sessions_changed()
+                self.over = self.over or not self.sessions.table
+            if (changed or joined) and not self.stopping:
+                self.publish()
 
     # --- housekeeping ---
 
@@ -347,7 +382,7 @@ class Hub:
         is touched here, see `look_after_files`."""
         with self.changed:
             now = self.clock()
-            changed = self._drop_attention(lambda item: item["expires"] <= now) | self._reap()
+            changed = self._drop_attention(lambda item: item["expires"] is not None and item["expires"] <= now) | self._reap()
             # A Claude that is still running may be waiting for the user for days.
             idle_left = TICK_SECONDS if self.sessions.has_process() else self.last_contact + IDLE_SECONDS - now
             if not self.over and (idle_left <= 0 or (self.abandoned and not self.sessions.table)):
@@ -355,7 +390,7 @@ class Hub:
             if changed:
                 self.publish()
             return max(0.01, min([TICK_SECONDS, idle_left if idle_left > 0 else TICK_SECONDS]
-                                 + [item["expires"] - now for item in self.attention]))
+                                 + [item["expires"] - now for item in self.attention if item["expires"] is not None]))
 
     def close(self, replacing=False):
         """Refuse everything from now on."""
@@ -374,6 +409,8 @@ class Hub:
         `quiet`: the caller tells the pages."""
         with self.changed:
             self._contact()
+            if session and self.team.worker_with(session):
+                return
             changed, self.over = self.over, False
             if session:
                 changed |= self.sessions.arrive(session, pid)

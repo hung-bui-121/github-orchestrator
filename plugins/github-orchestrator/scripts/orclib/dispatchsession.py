@@ -1,4 +1,4 @@
-"""Which Claude session gave an issue away. The workers live in its process, so they end with it."""
+"""Which Claude session gave an issue away."""
 
 from .inboxlib import sessions
 from .inboxlib.sessions import GONE

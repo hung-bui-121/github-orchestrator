@@ -39,13 +39,14 @@ class ProcessTest(DispatchTestCase):
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.05)
 
-    def test_never_more_than_allowed(self):
-        self.configure(workers={"max_parallel": 2})
+    def test_never_two_issues_for_one_worker(self):
         numbers = (1, 2, 3, 4)
         for number in numbers:
             self.add_ready(number)
-        results = self.results(*[self.start("dispatch", "take", number) for number in numbers])
-        self.assertEqual(sorted(item.get("error", "") for item in results), ["", "", "no_free_slot", "no_free_slot"], results)
+        self.add_worker("worker-2")
+        results = self.results(*[self.start("dispatch", "take", number, "--worker", "worker-%d" % (1 + number % 2)) for number in numbers])
+        self.assertEqual(sorted(item.get("error", "") for item in results), ["", "", "worker_busy", "worker_busy"], results)
+        self.assertEqual(sorted(item["worker"] for item in results if item["ok"]), ["worker-1", "worker-2"])
         taken = sorted(item["number"] for item in results if item["ok"])
         self.assertEqual((sorted(self.entries()), sorted(worktrees.find(self.repo))), (taken, taken))
         self.assertEqual([number for number in numbers if self.github.assignees_of(number)], taken)
@@ -53,7 +54,7 @@ class ProcessTest(DispatchTestCase):
 
     def test_never_the_same_issue_twice(self):
         self.add_ready()
-        results = self.results(*[self.start("dispatch", "take", 12) for _ in range(3)])
+        results = self.results(*[self.start(*self.take_args(12)) for _ in range(3)])
         fresh = [item for item in results if item["ok"] and not item["resumed"]]
         others = [item for item in results if item not in fresh]
         self.assertEqual(len(fresh), 1, results)
@@ -70,10 +71,10 @@ class ProcessTest(DispatchTestCase):
         self.configure(workers={"setup": [setup]})
         self.add_ready()
         before = self.everything()
-        process = self.start("dispatch", "take", 12)
-        started = os.path.join(self.place(), "started.log")
+        process = self.start(*self.take_args(12))
+        started = os.path.join(self.worker()["folder"], "started.log")
         self.wait_until(lambda: os.path.exists(started))
-        self.fails("take_in_progress", "dispatch", "take", 12)
+        self.fails("take_in_progress", *self.take_args(12))
         self.fails("not_prepared", *self.report_args())
         self.assertEqual(self.ok("dispatch", "clean")["kept"][0]["reason"], "take_in_progress")
         shown = self.issue_in_status()
@@ -81,15 +82,9 @@ class ProcessTest(DispatchTestCase):
         process.kill()
         process.wait()
         self.assertTrue(self.issue_in_status()["interrupted"])
-        if os.name == "nt":
-            result = self.ok("dispatch", "clean")
-            self.assertEqual((result["kept"][0]["reason"], self.warning_codes(result)), ("folder_in_use", ["folder_in_use"]))
-            self.assertTrue(os.path.exists(started))
+        self.assertEqual(self.ok("dispatch", "clean")["kept"], [])
+        self.assertTrue(os.path.exists(started))  # git ignores it, so it stays with the folder
         helpers.write_file(self.folder, "go-on", "")
-
-        def is_clean():
-            return not self.ok("dispatch", "clean")["kept"] and not self.entries()
-        self.wait_until(is_clean)
         after = self.everything()
         after["main folder"], before["main folder"] = after["main folder"]["status"], before["main folder"]["status"]
         self.assertEqual(after, before)

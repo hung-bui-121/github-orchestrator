@@ -126,8 +126,14 @@ class SetupTest(helpers.RepoTestCase):
         self.assertNotIn("workers", self.ok("project", "setup")["config"])
         result = self.ok("project", "setup", "--mode", "direct", "--workers", 3, "--auto-merge", "--worker-setup", "npm ci", "make x")
         self.assertEqual((result["config"]["workers"], result["config"]["delivery"]),
-                         ({"max_parallel": 3, "setup": ["npm ci", "make x"]}, {"mode": "direct", "auto_merge": True}))
+                         ({"count": 3, "setup": ["npm ci", "make x"]}, {"mode": "direct", "auto_merge": True}))
         self.assertFalse(self.ok("project", "setup")["config_changed"])
+        rules = ["Bash(npm *)", "WebFetch(domain:docs.python.org)"]
+        self.assertEqual(self.ok("project", "setup", "--worker-allow", *rules)["config"]["workers"]["allow"], rules)
+        helpers.write_file(self.folder, "rules.txt", "Bash(make *)\r\n\r\n")
+        self.assertEqual(self.ok("project", "setup", "--worker-allow-file", self.folder + "/rules.txt")["config"]["workers"]["allow"],
+                         ["Bash(make *)"])
+        self.assertEqual(self.ok("project", "setup", "--no-worker-allow")["config"]["workers"]["allow"], [])
         helpers.write_file(self.folder, "setup.txt", 'npm ci --cache "a b"\r\n\r\n')
         result = self.ok("project", "setup", "--no-auto-merge", "--worker-setup-file", self.folder + "/setup.txt")
         self.assertEqual((result["config"]["workers"]["setup"], result["config"]["delivery"]["auto_merge"]),
@@ -137,6 +143,11 @@ class SetupTest(helpers.RepoTestCase):
         self.fails("no_commands_in_file", "project", "setup", "--worker-setup-file", self.folder + "/setup.txt")
         for options in (("--workers", 0), ("--workers", 6), ("--auto-merge", "--no-auto-merge")):
             self.fails("usage_error", "project", "setup", *options)
+
+    def test_the_old_name_goes_away_with_a_new_number(self):
+        self.write(".github/orchestrator.json", json.dumps({"version": 1, "workers": {"max_parallel": 4}}))
+        self.assertEqual(self.ok("project", "setup")["config"]["workers"], {"max_parallel": 4})
+        self.assertEqual(self.ok("project", "setup", "--workers", 2)["config"]["workers"], {"count": 2})
 
     def test_kinds_that_a_tester_checks(self):
         self.assertNotIn("verify", self.ok("project", "setup")["config"]["issue"])

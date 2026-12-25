@@ -9,17 +9,16 @@ import os
 import re
 import time
 
-from . import filelock, gitrepo, worktrees
-from .core import OrcError, read_json, warning, write_json
+from . import filelock, gitrepo, teamstate, workerfiles, worktrees
+from .core import OrcError, read_json_patiently, replace_damaged, warning, write_json
 from .inboxlib.sessions import GONE, process_stamp
 
 FILE_NAME = "dispatch.json"
 LOCK_NAME = "dispatch.lock"
 LOCK_SECONDS = 180  # its holder may be talking to GitHub
 VERSION = 1
-READ_ATTEMPTS = 5
-READ_RETRY_SECONDS = 0.05
-TASK_FILE = "task.md"
+TASK_FILE = workerfiles.TASK_NAME
+PARKED_REF = "refs/orc/parked/%d-%s"  # uncommitted work of an issue, see `dispatchrelease`
 
 PREPARING, WORKING, NEEDS_INFO, REPORTED, REVIEWED, COMMITTED, DELIVERED, FAILED, GONE_ISSUE = (
     "preparing", "working", "needs_info", "reported", "reviewed", "committed", "delivered", "failed", "gone")
@@ -51,6 +50,13 @@ FIELDS = {
     "branches": ((dict, type(None)), None),  # {name: branch meta, "open"} of the issue's branches before
     "making_branch": (bool, False),  # other branches of the issue may be ours from here on
     "previous": ((dict, type(None)), None),  # the entry that `take` goes on from
+    "worker": ((str, type(None)), None),  # who has it, or is about to get it
+    "parent": ((int, type(None)), None),
+    "labels": (list, []),
+    "files": (list, []),  # what the last report had changed
+    "parked": (list, []),  # refs of uncommitted work, see `dispatchrelease`
+    "not_restored": (list, []),  # those of them that did not fit into the folder that the issue has now
+    "review": ((dict, type(None)), None),  # `reviewstate.load_branch` while the branch is open in no folder
 }
 INNER_KEYS = {"claim": ("status", "assigned"), "reply": ("digest", "status", "sections", "questions"), "owner": ("pid", "stamp"),
               "session": ("pid", "stamp")}
@@ -80,21 +86,30 @@ class State(object):
     def __init__(self, main):
         self.main = main
         self.path = os.path.join(gitrepo.shared_dir(main), FILE_NAME)
-        self.warnings = []
+        self.warnings = teamstate.repair(gitrepo.shared_dir(main))
         self.entries, self._damaged = self._load()
         if self._damaged:
             self.warnings.append(warning("dispatch_state_damaged", "File ghi tiến độ worker bị hỏng. Các việc đang dở được tìm lại "
                                          "từ thư mục của chúng; số vòng và câu trả lời trước của worker có thể bị mất.",
                                          path=self.path))
+        team = teamstate.read(gitrepo.shared_dir(main))
         for number, tree in worktrees.find(main).items():
-            if number not in self.entries and _is_ours(main, number, tree):
-                self.entries[number] = _found_again(main, number, tree)
+            if number not in self.entries:
+                worker = teamstate.name_with(team, number)
+                if worker or _is_ours(main, number, tree):
+                    self.entries[number] = _found_again(main, number, tree, worker)
+        for number, entry in self.entries.items():
+            if entry["worker"] and entry["phase"] != PREPARING and not teamstate.name_with(team, number):
+                entry["worker"] = None  # a release was killed after its last step but one
 
     def _load(self):
         try:
-            data = self._read()
+            data = read_json_patiently(self.path)
         except OrcError:
             return {}, True
+        except OSError as exc:  # it may be perfectly fine
+            raise OrcError("dispatch_busy", "Một chương trình khác đang giữ file ghi tiến độ worker. Hãy thử lại sau ít phút.",
+                           path=self.path, details=str(exc))
         if data is None:
             return {}, False
         issues = data.get("issues") if isinstance(data, dict) else None
@@ -104,22 +119,11 @@ class State(object):
         good = {number: entry for number, entry in entries.items() if entry}
         return good, len(good) < len(issues)
 
-    def _read(self):
-        for attempt in range(READ_ATTEMPTS):
-            try:
-                return read_json(self.path)
-            except OSError as exc:  # Windows, while another process replaces the file
-                if attempt == READ_ATTEMPTS - 1:
-                    raise OrcError("json_invalid", "Không đọc được file %s." % self.path, details=str(exc))
-                time.sleep(READ_RETRY_SECONDS)
-
     def save(self):
         """Only while holding the lock, see `locked`."""
-        if self._damaged:  # somebody may still want to look at it
-            os.replace(self.path, "%s.broken-%d" % (self.path, time.time()))
-            self._damaged = False
-        write_json(self.path, {"version": VERSION, "issues": {str(number): self.entries[number]
-                                                             for number in sorted(self.entries)}})
+        write = replace_damaged if self._damaged else write_json
+        write(self.path, {"version": VERSION, "issues": {str(number): self.entries[number] for number in sorted(self.entries)}})
+        self._damaged = False
 
 
 @contextlib.contextmanager
@@ -139,7 +143,15 @@ def locked(main):
 
 
 def task_file(folder):
-    return os.path.join(gitrepo.tmp_dir(folder), TASK_FILE)
+    """Folders from before 0.6 have it in `tmp_dir`."""
+    path, before = workerfiles.path_in(folder, TASK_FILE), os.path.join(gitrepo.tmp_dir(folder), TASK_FILE)
+    return before if os.path.isfile(before) and not os.path.isfile(path) else path
+
+
+def parked_refs(main, number):
+    """What git has of it, whatever the notes say."""
+    refs = gitrepo.git(["for-each-ref", "--format=%(refname)", "refs/orc/parked"], main).out.split()
+    return [ref for ref in refs if ref.startswith(PARKED_REF % (number, ""))]
 
 
 def _is_ours(main, number, tree):
@@ -149,14 +161,14 @@ def _is_ours(main, number, tree):
     return tree.usable and not tree.unfinished and os.path.isfile(task_file(tree.folder))
 
 
-def _found_again(main, number, tree):
+def _found_again(main, number, tree, worker):
     known = gitrepo.branches_of_issue(main, number)
     branch = tree.branch or next(iter(known), None)
     meta = gitrepo.branch_meta(main, branch) if branch else {}
     # The task file is the last thing `take` writes.
     prepared = not tree.usable or os.path.isfile(task_file(tree.folder))
     return new_entry(phase=WORKING if prepared else PREPARING, branch=branch, base=meta.get("base"), kind=meta.get("kind"),
-                     folder_ready=True)
+                     folder_ready=True, worker=worker, made_folder=bool(worker) and not prepared, parked=parked_refs(main, number))
 
 
 def now():

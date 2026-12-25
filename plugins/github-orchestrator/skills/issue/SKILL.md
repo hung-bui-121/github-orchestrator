@@ -31,6 +31,7 @@ list and the confirmation from `ROOT/skills/bug/SKILL.md`.
    [--blocked-by N ...] [--milestone="..."] [--ready]`. Use `--ready` only when somebody could start without asking anything.
    `relations_failed`: the issue exists; set the relation with `issue edit`, never create it again. `creation_unclear` or any other failure:
    look for the same title with `issue list` before retrying. `secret_found`, `possible_secrets`: see the table in the bug skill.
+   With `--ready`, and this session holds the team (`team status`: `own_team`): tell the user before step 4 that a worker starts on it right away, and assign it after creating, step 2 of the dispatch skill.
 
 ## Split
 
@@ -49,4 +50,4 @@ between them. After confirmation create them with `--parent=<N>` and `--blocked-
 `issue close N --reason=completed|not-planned`. Confirm before closing an issue, changing someone else's assignment or replacing a
 body. Work that was submitted closes its issue by itself.
 
-To start working on an issue, use the start skill.
+To have an issue done, use the dispatch skill; to work on it in this folder, the start skill.

@@ -156,6 +156,7 @@ class ReportTest(DispatchTestCase):
     def test_our_commit_after_the_review_took_its_word_back(self):
         for path in ("a.txt", "b.txt"):
             self.write_there(path)
+        self.has_replied()
         os.chdir(self.place())
         self.review_and_commit()
         self.write_there("b.txt", "better\n")
@@ -186,28 +187,35 @@ class ReportTest(DispatchTestCase):
         self.report(QUESTIONS)
         self.assertEqual(self.issue_in_status()["phase"], "needs_info")
 
-    def test_failed_worker_that_goes_on_needs_a_slot(self):
-        self.configure(workers={"max_parallel": 1})
+    def test_a_failed_worker_is_busy_until_somebody_decides(self):
         self.write_there()
         self.report(FAILED)
-        self.assertEqual(self.ok("dispatch", "plan")["free_slots"], 1)
-        self.write_there("more.txt")
-        self.assertEqual((self.issue_in_status()["phase"], self.ok("dispatch", "plan")["free_slots"]), ("working", 0))
+        self.assertEqual(self.ok("dispatch", "plan")["free_slots"], 0)
         self.give_up()
-        self.write_there("app.txt", "by hand\n")
         self.assertEqual((self.issue_in_status()["phase"], self.ok("dispatch", "plan")["free_slots"]), ("failed", 1))
 
     def test_rework_of_a_pull_request(self):
         self.configure("pr")
         self.write_there()
-        self.land()
-        self.assertEqual(self.issue_in_status()["phase"], "delivered")
+        result = self.land()
+        self.assertEqual((result["folder_released"], result["folder_removed"], self.worker()["issue"]), (True, False, None))
+        self.assertEqual((self.issue_in_status()["phase"], self.issue_in_status()["folder_exists"]), ("delivered", False))
+        self.assertEqual(self.warning_codes(self.ok("dispatch", "status")), [])
+        self.add_worker("worker-2")
+        self.assertEqual(self.ok("dispatch", "take", 12, "--worker", "worker-2")["branch"], self.branch)
+        self.assertEqual((helpers.read_file(self.place(), "app.txt"), self.issue_in_status()["phase"]), ("new\n", "working"))
         self.write_there("app.txt", "rework\n")
-        self.report()
+        self.assertEqual(self.report()["changed_files"], ["app.txt"])
         os.chdir(self.place())
         self.review_and_commit()
         os.chdir(self.repo)
-        self.assertEqual((self.issue_in_status()["phase"], self.issue_in_status()["issue_status"]), ("committed", "in-review"))
+        self.assertEqual((self.issue_in_status()["phase"], self.issue_in_status()["issue_status"]), ("committed", "in-progress"))
+        self.assertTrue(self.land_again()["folder_released"])
+        self.assertEqual([pull["state"] for pull in self.pulls()], ["OPEN"])
+        self.assertEqual(self.remote_git("show", self.branch + ":app.txt"), "rework")
+
+    def land_again(self):
+        return self.there("submit", "deliver")
 
     def test_without_a_network(self):
         self.write_there()

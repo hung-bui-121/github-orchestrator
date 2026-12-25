@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
@@ -33,6 +34,15 @@ FORM = "document.querySelector('#forms > :not([hidden])')"
 ROWS = "[...document.querySelectorAll('.past-row')].map((node) => node.innerText.replace(/\\s+/g, ' '))"
 SEND = VIEW + ".querySelector('form').requestSubmit()"
 SENT = "Đã gửi câu trả lời"
+WORKERS = "[...document.querySelectorAll('.worker')].map((row) => row.innerText.trim().replace(/\\s+/g, ' '))"
+# The page gets teams (by project name) and what a worker's permission reminder carries, in this state and all later ones.
+WITH_TEAMS = """(() => {
+  const real = applyState;
+  window.teams = {};
+  window.reminder = {};
+  applyState = (state) => real({ ...state, projects: state.projects.map((project) => ({ ...project, team: teams[project.name] })),
+    attention: state.attention.map((item) => ({ ...item, ...reminder })) });
+})()"""
 MEDIA = """(async () => {
   const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 240 });
   const context = canvas.getContext("2d");
@@ -48,6 +58,13 @@ MEDIA = """(async () => {
   await new Promise((resolve) => { recorder.onstop = resolve; recorder.stop(); });
   return [png, await text(new Blob(parts))];
 })()"""
+
+
+def worker(name, state, issue=None, minutes=0, **more):
+    """A worker as the server tells it. `issue`: (number, title); `queue`: [(number, title, why)]."""
+    queue = [dict(zip(("number", "title", "why"), entry)) for entry in more.pop("queue", ())]
+    return dict({"name": name, "state": state, "asleep": False, "issue": issue and dict(zip(("number", "title"), issue)),
+                 "since": time.time() - minutes * 60 - 5, "waiting_for": None, "queue": queue}, **more)
 
 
 class PageCase(CommandCase):
@@ -77,6 +94,13 @@ class PageCase(CommandCase):
         root = self.project(name)
         self.name_repository(root, "acme/" + name)
         return {"cwd": root, "env": {"CLAUDE_CODE_SESSION_ID": session}}
+
+    def set_team(self, page, *workers, held=True, project="shop"):
+        """What the server would send; without workers the project has no team."""
+        if not page.run("Boolean(window.teams)"):
+            page.run(WITH_TEAMS)
+        team = {"held": held, "workers": workers} if workers else None
+        page.run("teams[%s] = %s || undefined; applyState(snapshot)" % (json.dumps(project), json.dumps(team)))
 
     def media(self):
         paths = [os.path.join(self.folder, name) for name in ("màn hình.png", "quay lỗi.mp4")]
@@ -692,6 +716,157 @@ class PageCase(CommandCase):
         page.wait(VIEW + ".innerText.includes('Cửa sổ 1')")
         self.assertIn("cửa sổ 2", page.run("document.querySelectorAll('.ask')[1].innerText"))
         self.assertEqual(len(page.run(STOPS)), 2)  # still one project with one orchestrator
+
+    # --- the workers ---
+
+    def test_a_line_for_every_worker(self):
+        page = self.open_page()
+        self.assertFalse(page.run("$('team').checkVisibility()"))  # no team
+        long_title = "Lưu tiến trình " * 12
+        self.set_team(page, worker("worker-1", "working", (12, "Lưu tiến trình"), 14, queue=[
+                          (15, SCRIPT, "liên quan #12"), (16, "Bảng điểm", "vì cùng khu vực"), (17, "Âm thanh", ""), (18, "Rung", ""), (19, "Đèn", "")]),
+                      worker("worker-2", "idle", asleep=True), worker("worker-3", "starting"), worker("worker-4", "review", (13, "Màn hình thua")),
+                      worker("worker-5", "gone", (14, long_title)))
+        lines = page.run(WORKERS)
+        self.assertEqual(lines[:4], [
+            "worker-1 Đang làm #12 Lưu tiến trình · 14 phút Tiếp theo: #15 %s, vì liên quan #12 Sau đó: #16 Bảng điểm, vì cùng khu vực "
+            "Sau đó: #17 Âm thanh và 2 việc nữa" % SCRIPT,
+            "worker-2 Rảnh", "worker-3 Đang khởi động", "worker-4 Đang được kiểm tra, #13 Màn hình thua · vừa bắt đầu"])
+        self.assertRegex(lines[4], r"^worker-5 Đã mất kết nối khi đang làm #14 Lưu.{70,90}…$")
+        self.assertEqual(page.run("document.querySelector('.worker a').href"), "https://github.com/acme/shop/issues/12")
+        self.assertFalse(page.run("Boolean(document.querySelector('.worker :is(img, b)'))"))
+        self.assertEqual(page.run("[document.querySelectorAll('.team .need').length, $('badge').hidden, $('team-note').checkVisibility()]"), [0, True, False])
+        self.assertIn("Điều phối 1 worker đang làm", page.run(STOPS)[0])
+        self.assertGreater(page.run("$('team').getBoundingClientRect().top - $('empty').getBoundingClientRect().bottom"), -1)
+        height = page.run("document.querySelector('.stop').offsetHeight")
+
+        # the clock turns the time on; another line changes: the first one is still the same, with the focus in it
+        page.run("window.row = document.querySelector('.worker'); row.querySelector('time').dataset.since -= 60; row.querySelectorAll('a')[1].focus()")
+        first = page.run("teams.shop.workers[0]")
+        self.set_team(page, first, worker("worker-2", "working", (20, "Đèn")))
+        self.assertEqual(page.run("[row === document.querySelector('.worker'), document.activeElement.textContent, document.querySelectorAll('.worker').length]"),
+                         [True, "#15", 2])
+        self.assertIn("Điều phối 2 worker đang làm", page.run(STOPS)[0])
+        self.assertEqual(page.run("document.querySelector('.stop').offsetHeight"), height)
+        self.set_team(page, dict(first, issue={"number": 15, "title": "Tên"}, queue=[]), worker("worker-2", "idle"))
+        self.assertEqual(page.run("document.activeElement.textContent"), "#15")  # its line was written anew
+        self.set_team(page, worker("worker-1", "idle"), worker("worker-2", "idle"))
+        self.assertTrue(page.run("document.activeElement === row"))  # what had the focus is gone, but the place is not lost
+        self.assertIn("Không có câu hỏi nào", page.run(STOPS)[0])
+
+        # After damaged notes nobody knows the title for a moment. Every other line still has to be there.
+        self.set_team(page, worker("worker-1", "working", (12, None), queue=[(15, None, "x")]), worker("worker-2", "idle"))
+        lines = page.run(WORKERS)
+        self.assertEqual((len(lines), lines[1]), (2, "worker-2 Rảnh"))
+        self.assertRegex(lines[0], r"^worker-1 Đang làm #12 · .*#15, vì x$")
+
+        self.set_team(page, worker("worker-1", "idle"), held=False)
+        self.assertEqual(page.run("$('team-note').innerText"), "Điều phối đang không chạy nên worker chưa nhận việc mới.")
+        self.set_team(page, worker("worker-1", "working", (12, "Lưu")), held=False)
+        self.assertIn("vẫn làm cho xong", page.run("$('team-note').innerText"))
+        self.kill_server()
+        page.wait("connection === 'lost'")
+        self.assertFalse(page.run("$('team').checkVisibility()"))  # nobody knows it now
+        self.assertNotIn("đang làm", page.run(STOPS)[0])
+
+    def test_from_a_worker_to_its_question(self):
+        page = self.open_page()
+        self.ask({"text": "Khác?"}, dict(WORKER, context="Dài. " * 900))
+        page.wait("$('badge').textContent === '2'")
+        waiting = worker("worker-1", "needs_user", (12, "Lưu tiến trình"), waiting_for="answer")
+        self.set_team(page, waiting, worker("worker-2", "needs_user", (30, "Khác"), waiting_for="answer"), worker("worker-3", "working", (13, "Tên")))
+        self.assertEqual(page.run(WORKERS)[:2], ["worker-1 Chờ bạn trả lời câu hỏi về #12", "worker-2 Chờ bạn trả lời câu hỏi về #30"])
+        self.assertEqual(page.run("[...document.querySelectorAll('.worker')].map((row) => [row.querySelectorAll('.need').length, row.querySelectorAll('button').length])"),
+                         [[1, 1], [1, 0], [0, 0]])  # a question that is not on the page cannot be opened
+        self.assertEqual(page.run("[$('badge').textContent, $('desk-count').textContent, $('queue-title').textContent]"),
+                         ["2", "2 việc chờ bạn", "2 việc đang chờ bạn"])
+        self.assertIn("Đang chờ bạn", page.run(STOPS)[0])
+        page.run("document.querySelector('.worker button').focus()")
+        page.key("Enter")
+        self.assertEqual(page.run("[document.activeElement.innerText.includes('Rớt mạng'), document.activeElement.getAttribute('aria-expanded')]"), [True, "true"])
+        self.assertTrue(page.run("(({ top, bottom }) => top >= 0 && bottom <= innerHeight)(document.activeElement.getBoundingClientRect())"))
+        page.key("1")  # its keys work at once
+        page.run("document.querySelectorAll('.ask form')[1].requestSubmit()")
+        page.wait("document.querySelector('.ask-over')")
+        self.assertEqual(page.run("document.querySelectorAll('.worker button').length"), 0)
+
+    def test_the_team_never_moves_the_user(self):
+        page = self.open_page()
+        self.ask({"text": "Một?"}, {"text": "Hai?"})
+        page.wait("$('badge').textContent === '2'")
+        page.run("document.querySelectorAll('.ask-head')[1].click()")
+        page.run("document.querySelectorAll('.ask textarea')[1].focus()")
+        page.type("đang")
+        place = "[document.activeElement.id, document.activeElement.getBoundingClientRect().top, document.activeElement.value, $('platform').scrollTop]"
+        before = page.run(place)
+        page.run("window.said = []; new MutationObserver(() => said.push($('announcer').textContent)).observe($('announcer'), { childList: true })")
+        busy = [worker("worker-%d" % number, "working", (number, "Tên việc"), queue=[(number + 10, "Sau", "")]) for number in range(1, 6)]
+        for team in (busy, [worker("worker-1", "needs_user", (1, "Tên"), waiting_for="permission")], busy[:2], []):
+            self.set_team(page, *team)
+            self.assertEqual(page.run(place), before)
+        self.assertEqual(page.run("said"), [])
+        page.type(" gõ")
+        self.assertEqual(page.run("document.activeElement.value"), "đang gõ")
+
+    def test_a_worker_that_waits_for_a_permission(self):
+        page = self.open_page()
+        waiting = worker("worker-1", "needs_user", (12, "Lưu"), waiting_for="permission")
+        self.set_team(page, waiting)
+        self.assertEqual(page.run(WORKERS), ["worker-1 Chờ bạn cho phép một lệnh"])
+        page.run("reminder = { worker_name: 'worker-1', worker_id: '1a2b3c4d' }; Object.defineProperty(navigator, 'clipboard', "
+                 "{ value: { writeText: async (text) => { if (window.refuse) throw new Error(); window.copied = text; } } })")
+        self.hook("notify", "Notification")
+        page.wait(TITLE + " === 'worker-1 đang chờ bạn cho phép một lệnh'")
+        self.assertEqual(page.run("[$('badge').textContent, document.querySelectorAll('.worker button').length]"), ["1", 1])
+        self.assertEqual(page.run(VIEW + ".querySelector('code').textContent"), "claude attach 1a2b3c4d")
+        page.run(VIEW + ".querySelector('.command button').click()")
+        page.wait(VIEW + ".querySelector('.command .hint').textContent === 'Đã sao chép'")
+        self.assertEqual(page.run("[copied, $('announcer').textContent]"), ["claude attach 1a2b3c4d", "Đã sao chép"])
+        page.run("window.refuse = true; %s.querySelector('.command button').click()" % VIEW)
+        page.wait("getSelection().toString() === 'claude attach 1a2b3c4d'")
+        page.run(VIEW + ".querySelector('.button.primary').click()")
+        page.wait(LIST + "[0] === 'Đã cất lời nhắc'")
+        self.assertIn("bằng lệnh claude attach 1a2b3c4d", page.run("$('asks').innerText"))
+
+        for name, short_id in (("worker-2", None), ("worker-3", "1a; rm -rf ~")):  # in a window of the user; never a command that is none
+            page.run("reminder = " + json.dumps({"worker_name": name, "worker_id": short_id}))
+            self.hook("notify", "Notification")
+            page.wait(TITLE + " === 'Mở cửa sổ của %s và bấm cho phép'" % name)
+            self.assertFalse(page.run("Boolean(%s.querySelector('code'))" % VIEW))
+
+    def test_every_project_has_its_own_team(self):
+        game = self.second()
+        page = self.open_page()
+        self.orc("start", **game)
+        page.wait("document.querySelectorAll('.stop').length === 4")
+        self.set_team(page, worker("worker-1", "working", (12, "Của shop")))
+        self.set_team(page, worker("worker-1", "working", (12, "Của game")), worker("worker-2", "idle"), project="game")
+        self.assertEqual(page.run(WORKERS), ["worker-1 Đang làm #12 Của shop · vừa bắt đầu"])
+        self.show(page, 2)
+        self.assertEqual(page.run(WORKERS), ["worker-1 Đang làm #12 Của game · vừa bắt đầu", "worker-2 Rảnh"])
+        self.assertEqual(page.run("document.querySelector('.worker a').href"), "https://github.com/acme/game/issues/12")
+        self.ask({"text": "Của shop?"})  # a state of the server that comes later
+        page.wait("$('badge').textContent === '1'")
+        self.show(page, 3)
+        self.assertFalse(page.run("$('team').checkVisibility()"))  # not in the bug form
+        self.show(page, 0)
+        self.assertEqual(page.run("[document.querySelectorAll('.worker').length, "
+                                  "$('team').getBoundingClientRect().top >= $('asks').getBoundingClientRect().bottom]"), [1, True])
+
+    def test_the_team_fits_on_a_narrow_dark_page(self):
+        page = self.open_page()
+        self.set_team(page, worker("worker-1", "working", (12, "Lưutiếntrình" * 7), 14, queue=[(15, "Tên dài của một việc khác", "liên quan #12")]),
+                      worker("frontend-ten-rat-dai-cua-toi", "needs_user", (13, "Tên"), waiting_for="permission"))
+        page.run("reminder = { worker_name: 'frontend-ten-rat-dai-cua-toi', worker_id: '1a2b3c4d' }")
+        self.hook("notify", "Notification")
+        page.wait("$('badge').textContent === '1'")
+        for width in (320, 767, 768, 1023, 1280, 1920):
+            page.size(width, 800, dark=True)
+            self.assertEqual(page.run("[...document.querySelectorAll('.team, .team *, .command, .command *')].filter((node) => { "
+                                      "const box = node.getBoundingClientRect(); return box.right > $('desk').getBoundingClientRect().right + 0.5 || box.width > innerWidth; })"
+                                      ".map((node) => node.className)"), [], width)
+            self.assertTrue(page.run("document.documentElement.scrollWidth <= innerWidth"), width)
+        self.assertNotEqual(page.run("getComputedStyle(document.querySelector('.worker-now')).color"), "rgb(20, 33, 43)")
 
     # --- connection ---
 

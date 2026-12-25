@@ -22,6 +22,8 @@ GROUP_MODULES = {
     "review": "reviewcmd",
     "submit": "submit",
     "dispatch": "dispatchcmd",
+    "team": "teamcmd",
+    "worker": "workercmd",
     "inbox": "inboxlib.commands",
 }
 

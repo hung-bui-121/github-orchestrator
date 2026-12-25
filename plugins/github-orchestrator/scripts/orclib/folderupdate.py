@@ -232,6 +232,11 @@ def _keep_rescue(root, before, head, own_index):
     if staged.code == 0 and staged.out.strip() not in (before, replay.tree_of(root, head)):
         parents.append(replay.throwaway_commit(root, staged.out.strip(), head))
     commit = replay.throwaway_commit(root, before, *parents)
+    return keep_commit(root, commit), commit
+
+
+def keep_commit(root, commit):
+    """A ref of its own for `commit`, for as long as rescued work is kept."""
     now = time.time()
     oldest = RESCUE_PREFIX + time.strftime(RESCUE_TIME, time.gmtime(now - RESCUE_DAYS * SECONDS_PER_DAY))
     for ref in git(["for-each-ref", "--format=%(refname)", RESCUE_PREFIX], root).out.split():
@@ -239,4 +244,4 @@ def _keep_rescue(root, before, head, own_index):
             git(["update-ref", "-d", ref], root, check=False)
     ref = "%s%s-%s" % (RESCUE_PREFIX, time.strftime(RESCUE_TIME, time.gmtime(now)), commit[:10])
     git(["update-ref", ref, commit], root)
-    return ref, commit
+    return ref

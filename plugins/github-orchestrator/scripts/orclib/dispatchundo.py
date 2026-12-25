@@ -2,9 +2,9 @@
 
 import os
 
-from . import account, branching, gitrepo, issues, text, worktrees
+from . import account, branching, dispatchrelease, gitrepo, issues, teamstate, text, treesync, worktrees
 from .core import OrcError
-from .dispatchstate import PREPARING
+from .dispatchstate import PREPARING, WORKING
 from .tempindex import TemporaryIndex
 
 IN_PROGRESS = "in-progress"
@@ -20,7 +20,7 @@ def undo(main, state, number, only_ours_inside=False):
     entry, left = state.entries.get(number), []
     if not entry or entry["phase"] != PREPARING:
         return left
-    for step in (undo_folder, undo_branches, _undo_claim):
+    for step in (_undo_in_state(state), undo_branches, _undo_claim):
         try:
             step(main, number, entry, only_ours_inside)
         except (OrcError, OSError) as exc:
@@ -35,6 +35,36 @@ def undo(main, state, number, only_ours_inside=False):
     return left
 
 
+def _undo_in_state(state):
+    def undo_place(main, number, entry, only_ours_inside):
+        if entry["worker"]:
+            _free_worker(main, state, number, entry, only_ours_inside)
+        else:
+            undo_folder(main, number, entry, only_ours_inside)
+    return undo_place
+
+
+def _free_worker(main, state, number, entry, only_ours_inside):
+    """The worker never heard of the issue. What `take` left half done in his folder is kept for some weeks like all rescued
+    work; in the folder of a user it may also be the user who wrote."""
+    previous = entry["previous"]
+    if previous and previous["worker"] == entry["worker"]:  # he had it before, and keeps it as it is
+        with teamstate.changing(gitrepo.shared_dir(main)) as team:
+            name = teamstate.name_with(team, number)
+            if name:
+                teamstate.set_state(team["workers"][name], teamstate.WORKING if previous["phase"] == WORKING else teamstate.REPORTED)
+        return
+    folder, tree = worktrees.folder_of(main, number), worktrees.find(main).get(number)
+    if entry["made_folder"] and tree and tree.usable:
+        if not only_ours_inside and dispatchrelease.is_users_folder(main, number):
+            files = worktrees.uncommitted(folder)
+            if files:
+                raise OrcError("uncommitted_changes", "Trong thư mục %s có thay đổi chưa được đưa vào đâu cả." % folder, files=files)
+        treesync.put_aside(folder)
+    dispatchrelease.release(main, state, number, finished=False)
+    entry.update(made_folder=False, folder_ready=False)
+
+
 def undo_folder(main, number, entry, only_ours_inside):
     folder, tree = worktrees.folder_of(main, number), worktrees.find(main).get(number)
     if not entry["made_folder"]:
@@ -42,7 +72,7 @@ def undo_folder(main, number, entry, only_ours_inside):
 
     def check(place):
         if not (entry["folder_ready"] and tree and tree.usable):
-            return _ensure_untouched(place, tree)
+            return ensure_untouched(place, tree)
         files = worktrees.uncommitted(place)
         if files:
             raise OrcError("uncommitted_changes", "Thư mục %s được giữ lại vì có thay đổi chưa được đưa vào đâu cả." % folder,
@@ -53,7 +83,7 @@ def undo_folder(main, number, entry, only_ours_inside):
     entry.update(made_folder=False, folder_ready=False)
 
 
-def _ensure_untouched(folder, tree):
+def ensure_untouched(folder, tree):
     """Git broke off filling the folder, so files may be missing or cut off. A file that git does not know is somebody's."""
     if not os.path.lexists(folder):
         return

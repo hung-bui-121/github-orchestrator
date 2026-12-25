@@ -3,14 +3,15 @@
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
 
 MIN_SECRET_LENGTH = 4
 REDACTED = "****"
-# Another process may hold the target open for an instant (Windows refuses the rename then).
-REPLACE_ATTEMPTS = 10
+# Another process may hold the target open for an instant (Windows refuses the rename then), and many look at team.json all the time.
+REPLACE_SECONDS = READ_SECONDS = 5
 REPLACE_RETRY_SECONDS = 0.02
 
 # GitHub tokens nobody registered, for example one inside a remote URL that git repeats in an error message.
@@ -109,12 +110,12 @@ def write_bytes(path, data):
 
 
 def _replace(source, target):
-    for attempt in range(REPLACE_ATTEMPTS):
+    deadline = time.monotonic() + REPLACE_SECONDS
+    while True:
         try:
-            os.replace(source, target)
-            return
+            return os.replace(source, target)
         except PermissionError:
-            if attempt == REPLACE_ATTEMPTS - 1:
+            if time.monotonic() >= deadline:
                 raise
             time.sleep(REPLACE_RETRY_SECONDS)
 
@@ -128,6 +129,26 @@ def read_json(path, default=None):
         return default
     except ValueError as exc:
         raise OrcError("json_invalid", "File dữ liệu %s bị hỏng." % path, path=path, details=str(exc))
+
+
+def read_json_patiently(path, seconds=READ_SECONDS):
+    """The same, although Windows lets nobody open a file that another program has open for itself. Raises OSError after `seconds`:
+    then nothing is known about what is in the file, which is something else than a damaged one."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return read_json(path)
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(REPLACE_RETRY_SECONDS)
+
+
+def replace_damaged(path, data):
+    """Write the file anew and keep a copy of what was in it: somebody may still want to look at it. There is no moment without a file,
+    which others would take for "nothing there"."""
+    shutil.copyfile(path, "%s.broken-%d" % (path, time.time()))
+    write_json(path, data)
 
 
 def write_json(path, data):
