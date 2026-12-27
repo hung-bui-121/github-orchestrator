@@ -5,6 +5,9 @@ Plugin Claude Code giúp team nhỏ quản lý issue và source code trên GitHu
 - **Issue:** tạo (có tìm trùng), phân loại, chia nhỏ, xem việc cần làm.
 - **Báo lỗi cho QC:** mỗi dự án có sẵn phiếu "Báo lỗi" trên trang, QC tự gửi lúc nào cũng được, kéo thả hoặc dán ảnh, video; chọn mức độ và giao cho
   một người. Sửa xong thì QC kiểm tra lại.
+- **Bắt đầu từ thư mục trống:** mở Claude Code ở một thư mục trống, nêu repo, chọn tải bản đầy đủ hay bản lite. Plugin tải dự án về chính thư mục đó.
+- **Bản lite cho người báo lỗi:** không tải source về máy nên repo lớn hay nhỏ đều như nhau. Báo lỗi và quản lý issue như thường; khi cần làm code thì chuyển
+  thành bản đầy đủ ngay tại chỗ.
 - **Nhánh:** tạo từ issue, luôn dựa trên source mới nhất, mang theo thay đổi đang có.
 - **Review trước khi commit:** một lượt xét đúng phạm vi issue, một lượt xét theo quy tắc code. Chỉ commit file đã duyệt.
 - **Đưa code lên:** mở pull request, hoặc đưa thẳng vào nhánh chính thành một commit cho mỗi issue.
@@ -18,42 +21,100 @@ Xem [thiết kế](docs/design.md).
 
 ## Cài đặt
 
-Repo này là private, nên trước hết máy cần có Git và đăng nhập GitHub bằng account có quyền đọc repo:
-
-```
-winget install --id GitHub.cli          # Windows; macOS: brew install gh
-gh auth login --hostname github.com --git-protocol https --web
-gh auth setup-git
-```
-
-Máy có nhiều account thì đăng nhập từng account một lần. Sau đó, trong Claude Code, gõ:
+Trong Claude Code, gõ:
 
 ```
 /plugin marketplace add hung-bui-121/github-orchestrator
 /plugin install github-orchestrator@github-orchestrator
 ```
 
-Cần Git 2.38, Python 3.8 và GitHub CLI 2.99 trở lên; đội worker cần thêm Claude Code 2.1.234 trở lên. Python thiếu hoặc bản quá cũ thì plugin tự cài hoặc hướng dẫn. Trên Windows cần
-Git for Windows.
+Để làm việc với repo **của dự án bạn**, máy cần có Git, GitHub CLI và đã đăng nhập GitHub:
+
+```
+winget install --id GitHub.cli          # Windows; macOS: brew install gh
+gh auth login --hostname github.com --git-protocol https --web
+```
+
+Máy có nhiều account thì đăng nhập từng account một lần.
+
+Khi plugin tải hoặc đẩy source qua địa chỉ HTTPS, nó tự lấy đăng nhập từ `gh`, nên không cần chạy `gh auth setup-git`. Chỉ khi bạn tự gõ lệnh git
+(`git clone`, `git push`) với một repo private thì git của bạn mới cần đăng nhập riêng, ví dụ bằng `gh auth setup-git`.
+
+Cần Git 2.38, Python 3.8 và GitHub CLI 2.99 trở lên; đội worker cần thêm Claude Code 2.1.234 trở lên. Git, Python hoặc GitHub CLI thiếu hoặc bản quá cũ thì plugin
+tự cài hoặc hướng dẫn; việc đăng nhập thì bạn tự làm. Trên Windows cần Git for Windows.
 
 ## Cách dùng
 
-Mở project trong Claude Code rồi nói bình thường:
+Mở project trong Claude Code, hoặc mở một thư mục trống, rồi nói bình thường:
 
 | Bạn nói | Plugin làm |
 |---|---|
+| Ở một thư mục trống: "báo bug cho repo `owner/repo`", hoặc "khởi động orchestrator" | Hỏi repo nào, hỏi tải bản lite hay bản đầy đủ, rồi tải về chính thư mục đó |
+| "chuyển sang bản đầy đủ" | Tải source vào chính thư mục bản lite; câu hỏi và phiếu báo lỗi còn nguyên |
 | "cài đặt plugin cho dự án" | Chọn account, cách đưa code lên, lệnh test, label (làm một lần cho mỗi repo) |
 | "tạo issue: nút đăng nhập không bấm được" | Tìm trùng, soạn issue, hỏi lại rồi tạo |
 | "báo bug", hoặc gửi phiếu "Báo lỗi" trên trang | Soạn issue kèm ảnh, video, hỏi lại rồi tạo và giao người |
 | "có bug nào cần kiểm tra lại?" | Liệt kê bug đã sửa; chưa đạt thì mở lại kèm bằng chứng mới |
 | "còn việc gì làm được?" | Liệt kê issue sẵn sàng |
-| "khởi động orchestrator" | Mở trang câu hỏi, bật đội worker, làm tiếp việc dở, giao các issue sẵn sàng |
+| "khởi động orchestrator" | Mở trang câu hỏi, bật đội worker, làm tiếp việc dở, giao các issue sẵn sàng. Ở bản lite: chỉ mở trang và chờ phiếu báo lỗi, không bật worker |
 | "giao worker làm issue 12 và 15" | Chọn worker cho từng issue, review rồi đưa lên lần lượt |
 | "đăng ký làm worker" | Cửa sổ Claude này vào đội và nhận issue |
 | "dừng worker" | Worker rảnh dừng ngay, worker đang bận dừng sau khi xong issue |
 | "bắt đầu làm issue 12, làm cùng tôi ở đây" | Tạo nhánh, nhận issue để làm ngay trong thư mục này |
 | "làm tiếp việc đang dở" | Tiếp tục các issue bị ngắt giữa chừng |
 | "xong rồi, đẩy code lên" | Review, hỏi bạn xác nhận, commit, test, rồi mở PR hoặc đưa vào nhánh chính |
+
+## Bản lite và bản đầy đủ
+
+Dành cho người chỉ báo lỗi và theo dõi issue, không cần source trên máy. Mở Claude Code ở một **thư mục trống** rồi nói việc bạn cần, ví dụ "báo bug".
+Plugin hỏi ngay trong chat, nhiều nhất hai lượt:
+
+1. **Repo nào.** Dán `owner/repo`, hoặc bất kỳ địa chỉ github.com nào của repo: trang repo, trang một issue, địa chỉ dùng để clone. Không có danh sách để
+   chọn. Địa chỉ có kèm mật khẩu hoặc token thì plugin bỏ phần đó, không lưu, và báo cho bạn.
+2. **Tải bản nào.** Trước khi bạn chọn, plugin cho biết repo là private hay public, đang dùng account nào, account đó có quyền gì, và repo nặng khoảng bao nhiêu
+   trên GitHub.
+
+Bạn nói rõ cả repo lẫn bản muốn tải ngay từ đầu ("báo bug cho repo `owner/repo`, bản lite") thì plugin không hỏi lại, chỉ nhắc một dòng về repo và account
+đang dùng rồi làm. Trước khi bạn đồng ý, plugin không tạo gì trong thư mục.
+
+| | Bản lite | Bản đầy đủ |
+|---|---|---|
+| Trong thư mục có gì | Chỉ `.git` và `.claude`. Không có source, không có lịch sử | Toàn bộ source và lịch sử, như một lần `git clone` |
+| Dung lượng | Vài chục KB lúc mới tạo, repo lớn hay nhỏ đều vậy | Bằng cả repo. Plugin kiểm tra chỗ trống trước khi tải |
+| Dùng cho | Báo lỗi và quản lý issue | Mọi việc |
+
+**Bản lite là gì.** Một thư mục git rỗng, chỉ ghi nhớ địa chỉ repo và account dùng cho repo đó. Git không tải gì về. Cấu hình của dự án và mẫu issue được đọc
+thẳng từ GitHub mỗi lần cần, nên luôn là bản mới nhất.
+
+**Bản lite làm được** mọi việc về issue và trang câu hỏi:
+
+- Phiếu "Báo lỗi" có sẵn trên trang, kèm ảnh, video và mức độ.
+- Danh sách người để giao bug.
+- Tìm bug trùng trước khi tạo.
+- Kiểm tra lại bug đã sửa.
+- Tạo, xem, bình luận, phân loại, đóng issue.
+
+**Bản lite không làm việc về code.** Tạo nhánh, review, đưa code lên, giao việc cho worker, bật đội worker, đăng ký làm worker và cài đặt dự án đều bị từ chối
+bằng cùng một câu: đây là bản lite, trên máy không có source. Có hai lối ra: nói "chuyển sang bản đầy đủ", hoặc mở Claude Code ở một bản đầy đủ của dự án. Dự
+án chưa được cài đặt cho plugin thì nhờ lead chạy cài đặt từ một bản đầy đủ.
+
+**Chuyển sang bản đầy đủ.** Nói "chuyển sang bản đầy đủ". Plugin tải source vào chính thư mục đó; với repo lớn có thể mất nhiều phút. Câu hỏi, phiếu báo lỗi,
+file đã tải lên trang và account đã chọn còn nguyên. Plugin không ghi đè và không xóa file nào: trong thư mục có file trùng tên với file của dự án thì nó dừng
+và nêu tên, bạn đổi tên hoặc chuyển file đi rồi nói lại. Bị ngắt giữa chừng thì thư mục vẫn là một bản lite dùng được; nói lại câu đó để tải tiếp. Dự án có
+file mà máy không chứa được (đường dẫn quá dài, hoặc tên file máy không cho đặt) thì plugin dừng, nêu tên các file đó và nói cách xử lý; bản lite vẫn dùng
+được. Không có chiều ngược lại: bản đầy đủ không trở lại thành bản lite.
+
+**Thư mục đã có file mà chưa có git:** plugin không tải dự án vào đó. Hãy tạo một thư mục trống rồi mở Claude Code ở đó. Thư mục chỉ có `.claude` vẫn tính là
+trống.
+
+**Đừng xóa thư mục bản lite khi còn việc dở.** Câu hỏi, phiếu đã gửi mà chưa thành issue, và ảnh, video đã tải lên trang đều nằm trong `.git` của thư mục này.
+
+Repo đã clone đầy đủ từ trước thì dùng y như cũ.
+
+**Đã chạy thử đến đâu.** Trên Windows, với một repo sandbox private trên GitHub thật và một account GitHub có quyền admin, hai kịch bản đã chạy đạt (trước lượt
+sửa lỗi cuối của bản 0.7): bản lite từ thư mục trống (báo một bug kèm ảnh và người nhận, việc về code bị từ chối, cấu hình mới được đọc từ GitHub, chuyển sang bản
+đầy đủ tại chỗ, rồi làm việc với issue trong chính thư mục đó), và bản đầy đủ từ thư mục trống (rồi đưa code thẳng vào nhánh chính trong thư mục đó). Chưa được
+chạy thử: macOS, repo rất lớn, máy chủ Git LFS thật, account thứ hai, và một phiên Claude Code thật đi qua hai lượt hỏi trong chat.
 
 ## Đội worker
 
@@ -103,6 +164,7 @@ chuyện với bạn. Mỗi máy chỉ một cửa sổ điều phối một d�
 - Quy tắc review riêng của dự án: `.github/review-rules.md`. Chỉ quy tắc mức `blocker` mới chặn commit.
 
 **Nhiều account GitHub:** mỗi repo ghi nhớ một account, plugin tự dùng đúng account đó và không tự đổi account đang chọn của máy.
+Khi tải dự án về một thư mục trống, plugin hỏi dùng account nào nếu máy có nhiều account, rồi ghi nhớ account đó cho repo.
 Muốn dùng PAT thì đặt biến môi trường `GH_TOKEN`; nếu token này thuộc account khác với account đã chọn, plugin dừng và báo.
 
 ## Quy ước
@@ -117,6 +179,7 @@ python tests/run.py test_account   # một module
 python tests/browser/run.py        # trang câu hỏi trên Chrome hoặc Edge
 claude --plugin-dir plugins/github-orchestrator
 python tests/sandbox/run.py OWNER/REPO   # thử trên GitHub thật, chỉ dùng repo nháp
+python tests/sandbox/run.py OWNER/REPO lite full_from_empty   # chỉ các kịch bản nêu tên; hai kịch bản này thử bản lite và việc tải từ thư mục trống
 ```
 
 Hợp đồng kỹ thuật: [docs/architecture.md](docs/architecture.md).

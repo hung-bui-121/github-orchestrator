@@ -1,5 +1,5 @@
-"""Command line: [-C FOLDER] <group> <command> [args]. Maps a group name to its module, loads only that module, prints one
-JSON object."""
+"""Command line: [-C FOLDER] <group> <command> [args]. Maps a group name to its module, loads only that module, refuses work on
+code in a lite clone, prints one JSON object."""
 
 import argparse
 import contextlib
@@ -7,6 +7,7 @@ import importlib
 import os
 import sys
 
+from . import clonestate
 from .core import OrcError, emit
 
 EXIT_FAILURE = 1
@@ -25,6 +26,7 @@ GROUP_MODULES = {
     "team": "teamcmd",
     "worker": "workercmd",
     "inbox": "inboxlib.commands",
+    "clone": "clonecmd",
 }
 
 
@@ -73,6 +75,7 @@ def _run(argv):
     try:
         with _started_in(argv) as rest:
             args = _parse(rest)
+            clonestate.refuse_in_lite(rest[0], getattr(args, "command", None))
             result = {"ok": True}
             result.update(args.func(args) or {})
         return 0, result

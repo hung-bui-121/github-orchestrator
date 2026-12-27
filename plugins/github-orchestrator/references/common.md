@@ -1,6 +1,6 @@
 # Common steps for every github-orchestrator skill
 
-`ROOT` = the plugin folder named by the skill that sent you here. Do steps 1-3 once per session, then keep the results.
+`ROOT` = the plugin folder named by the skill that sent you here. Do steps 1-3 (1b is one of them) once per session, then keep the results.
 
 ## 1. Tools
 
@@ -29,6 +29,77 @@ show raw JSON.
 shell could run parts of it or change it. Write it to a UTF-8 file in `tmp_dir` with the Write tool and use the file option:
 `--title-file`, `--text-file`, `--body-file`, `--answer-file`, and for lists of files `--files-from`, `--include-from`,
 `--resolved-from` (one path per line).
+
+## 1b. Folder
+
+Run `clone state`. It asks nobody and creates nothing.
+
+| `state` | What to do |
+|---|---|
+| `full` | Step 2. `root` is not `folder`: say in one line that this folder lies inside the project `repository` and that you work with that project. Ask nothing. `root` is `null`: git refuses the repository around this folder (damaged, or it belongs to another user of this computer); go on, the next command says what is wrong. |
+| `empty` | No project here yet: "An empty folder" below, then step 2. |
+| `not_empty` | Say that the folder holds other files (name `entries`), that the plugin puts no project into it, and that they should make an empty folder, open Claude Code there and ask again. Stop: run no other command. |
+| `lite` | Remember that **this is a lite clone** ("A lite clone" below), then step 2. `lite.resume` is `create`: first "An empty folder" below, from its question on. `convert`: say once that the last download of the full copy did not finish and that "chuyển sang bản đầy đủ" goes on with it; meanwhile everything a lite clone can do works. |
+
+### An empty folder
+
+Ask **in the chat**, with your question tool: without a project there is no question page yet. Nothing is created before the user agreed. At most two short rounds, and
+`clone check` always runs between them:
+
+1. Which repository. Ask only when the user named none: "Thư mục này đang trống, chưa có dự án nào. Bạn muốn làm việc với repo GitHub nào? Dán `owner/repo`, hoặc địa chỉ
+   trang repo, hoặc địa chỉ một trang issue của nó."
+   **Always, also when the user named the repository without being asked**: write what they gave to a file in your session's scratch folder (it may hold a token) and run
+   `clone check --repo-file=<file>`. It changes nothing, and everything you say in round 2 comes from its result.
+2. Which copy. Ask only when the user did not say which. Say which repository, private or public, which account is in use and what it may do there; `can_write` false:
+   "account này tải về được nhưng chưa tạo được issue; cần nhờ chủ repo cấp quyền Write". Then the two copies:
+   - **Bản lite**: only for reporting bugs and managing issues. No source is downloaded, ready in seconds. No work on code, no review, no workers. Saying "chuyển sang bản đầy đủ"
+     later downloads the rest in place.
+   - **Bản đầy đủ**: all source and history, everything works. About `size_kb` on GitHub (Git LFS files not counted), so it may take long; `null`: leave the number out.
+     `enough_space` false: say now that the drive has too little room.
+   Recommend lite when the user spoke about reporting bugs, full when about code, setup or workers, otherwise neither.
+
+The user named the repository and the copy already ("báo bug cho repo X, bản lite"): ask nothing, run `clone check` all the same, repeat in one line what it found (repository,
+account, and `can_write` false as above) and go on.
+Then `clone run --repo-file=<file> --mode=lite|full [--account=<login>]`; `--mode=full` as a BACKGROUND command, and say before that it may take many minutes. Go on with
+step 2 in the copy that `clone` names.
+
+| error / warning | What to do |
+|---|---|
+| `repository_not_recognised`, `not_github_address` | Explain `message` and ask for the repository again. |
+| `repo_not_accessible` | The name is wrong or the account `login` has no access. Name that account and ask again. |
+| `account_choice_required` | Ask in the same round which account to use: `accounts` has what each may do in this repository (`null`: GitHub did not say, because the account has no access there, or the single sign-on of an organization or a limit stops it); recommend one that can write. Then the same command with `--account=<login>`. Never `gh auth switch`. |
+| `gh_not_logged_in`, `account_not_logged_in`, `account_conflict` | As in step 3. |
+| `no_write_permission` (warning, from `clone check` and from `clone run`) | The copy is made all the same. Say once that this account can read and download but cannot create or change issues, and that the owner of the repository has to give it Write. |
+| `account_kept` (warning, from `clone check` and from `clone run`) | An earlier run in this folder chose the account `login` for this repository, and it is used again without asking. Say so in one line. Another one: the same command with `--account=<login>`. |
+| `repo_empty` | The repository has no commit yet. Somebody pushes a first version, then again. |
+| `not_enough_space` | Nothing was created. Say what is needed and what is free. The user makes room, opens Claude Code in a folder on another drive, takes the lite copy, or says to go on anyway (`--ignore-space`). |
+| `folder_not_empty`, `folder_already_project`, `folder_not_writable` | Explain `message`. Stop. |
+| any error with `left_as: "lite"`, except `clone_invalid_path` and `clone_path_too_long` | "Chưa tải xong bản đầy đủ. Bản lite đã sẵn sàng, báo lỗi được ngay. Nói 'chuyển sang bản đầy đủ' để tải tiếp." Go on as in a lite clone. |
+| `clone_invalid_path`, `clone_path_too_long` | As in the table of "A lite clone" below: trying again alone does not help. The lite copy is ready all the same; go on as in a lite clone. |
+| `address_had_secret` (warning) | Say that the address held a password or token, that the plugin dropped it and stored nothing, and that a token somebody else may have seen should be revoked. |
+
+### A lite clone
+
+A git folder without any source, made for testers: everything about issues and the question page works, work on code does not. `env check` says `clone: "lite"`.
+- No file of the project is in the folder: do not look for any. Issue templates: `issue templates` gives `files`, those of the project (copied from GitHub) or else those of
+  the plugin. Read each `path`; `name` is what the project calls that template. With the warning `templates_not_read` just use what it gives; with `templates_left_out` too, and
+  say once which templates (`names`) were too large or too many to be read.
+- Each skill says what it does in a lite clone. Error `lite_clone` from any command: retell `message` and try no other way.
+- The user says "chuyển sang bản đầy đủ": `clone convert` as a BACKGROUND command; say before that it may take many minutes. Afterwards `env check` again: `clone` is `full` and every skill works as usual.
+  Nothing in the folder is overwritten or deleted, and after an interruption the same words go on.
+
+| error / warning | What to do |
+|---|---|
+| `clone_file_collision` | Files in the folder have the names of files of the project (`files`, `count`). Nothing was written. The user renames or moves them, then again. |
+| `clone_files_missing` | Some files could not be written. Run `clone convert` again; the same once more: show `details`. |
+| `clone_path_too_long` | A path of the project (`files`) is longer than this computer allows. Running again alone never helps: retell `message`, which says what to do first. Still a lite clone that works. |
+| `clone_invalid_path` | The project has files (`files`) with names this computer gives to no file. The full copy cannot be made here until the project renames them: retell `message`. Still a lite clone that works; try again only after the project renamed them, then "chuyển sang bản đầy đủ" works. |
+| `index_locked` (warning) | The full copy is complete. Retell `message`: a file `path` that a broken-off git left has to be deleted once no git program runs any more. Do not delete it yourself without asking. |
+| `not_enough_space` | As above. |
+| `lite_not_convertible` | Somebody made this light clone with git itself. Retell `message`. |
+| `clone_history_unrelated` | The folder holds a commit of the user's own (`branch`, `commit`) that has nothing to do with the project, so the source cannot be put here. Nothing was changed. Retell `message`: the full copy goes into an empty folder. Still a lite clone that works; do not try again. |
+| a network or login error | Still a lite clone that works. Say so, and that "chuyển sang bản đầy đủ" goes on later. |
+| `files_differ_after_resume` (warning) | Name `files` (`count` of them): they differ from GitHub. Half written when the last download broke off (`message` says so only when there was one), put there while this one ran, or files whose line ends the project's own settings would change, which `git clone` shows as changed too. The plugin did not touch them; the user or a developer looks at them. |
 
 ## 2. Question page
 
@@ -88,6 +159,15 @@ Other problems about the remote address or `.netrc`: git would use a different a
 developer fixes it. Warning `token_from_environment`: say which account is in use because of `GH_TOKEN`.
 
 Warnings `not_configured` and `labels_missing`: offer the setup skill once. Labels are required before issues can be used.
+
+In a lite clone (`clone` is `lite`, step 1b):
+
+| code | What to do |
+|---|---|
+| `git_identity_missing` | Never appears: nothing is committed there. Do not ask for name and email. |
+| `not_configured`, `labels_missing` (warnings) | Do not offer the setup skill. Say: "Dự án chưa được cài đặt cho plugin. Nhờ lead chạy cài đặt từ một bản đầy đủ." |
+| `no_write_permission` | Name the account and say that the owner of the repository has to grant Write. Do not try another account yourself. |
+| `conversion_unfinished` (warning) | As `lite.resume` = `convert` in step 1b; say it only once. |
 
 ## Talking to the user
 

@@ -15,6 +15,10 @@ list and the confirmation from `ROOT/skills/bug/SKILL.md`.
 
 `ROOT` = `${CLAUDE_PLUGIN_ROOT}`. Read `ROOT/references/common.md` and do its steps 1-3 first.
 
+**In a lite clone** (common.md, step 1b) everything here works except looking into the code in step 1 of "Create": say plainly that a lite clone has no source, and work
+from what the user tells you. The template of step 3 comes from `issue templates`. Nothing is given to a worker and nothing is started in this folder: for that the user
+says "chuyển sang bản đầy đủ".
+
 ## Create
 
 1. Understand the request. Look into the code when that makes the issue clearer (where the bug is, what is affected). Ask only

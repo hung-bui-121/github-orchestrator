@@ -2,6 +2,7 @@
 report reaches exactly one session."""
 import os
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -10,6 +11,7 @@ from unittest import mock
 import fake_gh
 import helpers
 from inbox_case import QUESTION, BoardCase, CommandCase, wait_until
+from inbox_case import ORC
 from orclib import issuecmd, media
 from orclib.inboxlib import client, commands, reportform
 from orclib.inboxlib import store as store_module
@@ -430,6 +432,55 @@ class NamesFromGitHubTest(CommandCase):
             commands._send_people(commands.Project("s1"), inbox)
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(self.assignees(), [])
+
+
+class LiteCloneNamesTest(CommandCase):
+    """The form for bug reports in a lite clone: the project is an empty folder that `clone run --mode lite` prepared."""
+
+    def setUp(self):
+        super().setUp()
+        self.env = {key: value for key, value in self.env.items() if key not in helpers.TOKEN_VARIABLES}
+        self.github = helpers.FakeGitHub(self.env["ORC_FAKE_GH_STATE"])
+        self.github.reset()
+        with self.github.edit_repo() as repo:
+            repo["people"] = [{"login": "bob", "name": "Bob"}, {"login": "alice", "name": "Alice"}]
+        self.lite = os.path.join(self.folder, "bản lite")
+        os.makedirs(os.path.join(self.lite, ".claude"))
+
+    def make_lite(self):
+        made = subprocess.run([sys.executable, ORC, "clone", "run", "--repo", helpers.REPOSITORY, "--mode", "lite"], cwd=self.lite,
+                              env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual((made.returncode, made.stderr), (0, b""), made.stdout.decode("utf-8", "replace"))
+        self.assertEqual(sorted(os.listdir(self.lite)), [".claude", ".git"])
+
+    def form(self):
+        project, = self.page_state()["projects"]
+        self.assertEqual((project["name"], project["repository"]), ("demo", helpers.REPOSITORY))
+        return project["report"]
+
+    def assignees(self):
+        return [option["label"] for field in self.form()["fields"] if field["name"] == "assignee" for option in field["options"]]
+
+    def test_the_form_has_the_people_of_the_repository(self):
+        self.make_lite()
+        self.assertEqual([w["code"] for w in self.orc("start", cwd=self.lite)["warnings"]], ["browser_not_opened"])
+        self.assertEqual(self.assignees(), ["Alice (alice)", "Bob (bob)"])
+        self.assertEqual([field["name"] for field in self.form()["fields"]],
+                         ["what", "expected", "steps", "environment", "severity", "assignee"])
+        self.assertEqual(sorted(os.listdir(self.lite)), [".claude", ".git"])
+
+    def test_without_the_people_the_form_only_lacks_that_field(self):
+        self.make_lite()
+        self.github.fail("api graphql", "HTTP 502: Bad Gateway (https://api.github.com/graphql)")
+        self.assertEqual([w["code"] for w in self.orc("start", cwd=self.lite)["warnings"]], ["browser_not_opened"])
+        self.assertEqual([field["name"] for field in self.form()["fields"]], ["what", "expected", "steps", "environment", "severity"])
+        waiting = self.waiting(cwd=self.lite)
+        report = self.form()["id"]
+        client.connect(self.inbox_of(self.lite)).call("answer", {"id": report, "choices": [], "text": "", "files": [], "fields": WRITTEN})
+        answer, = self.finish(waiting)["answers"]
+        self.assertEqual((answer["id"], answer["answer"]["fields"]["what"]), (report, WRITTEN["what"]))
+        self.assertTrue(self.orc("resolve", str(report), "--done", cwd=self.lite)["ok"])
+        self.assertEqual(self.form()["id"], report + 1)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Thiết kế github-orchestrator
 
-Trạng thái: **đã duyệt** (2026-12-23), bản 0.1 và 0.2 đã xong, đang làm bản 0.3. Chi tiết kỹ thuật: `docs/architecture.md`.
+Trạng thái: **đã duyệt** (2026-12-23), bản 0.1 đến 0.6 đã xong, đang làm bản 0.7. Chi tiết kỹ thuật: `docs/architecture.md`.
 
 Plugin Claude Code quản lý issue và source code trên GitHub, đồng thời điều phối các worker làm issue. Lấy cảm hứng
 từ `mps-git-flow` (GitLab + Jira).
@@ -19,13 +19,17 @@ từ `mps-git-flow` (GitLab + Jira).
 | 8 | Issue do worker làm được tự merge khi review và kiểm tra đều đạt. |
 | 9 | Luôn rebase nhánh làm việc lên source mới nhất trước khi commit và trước khi vào `main`. Được force push nhánh làm việc khi cần. |
 | 10 | Câu hỏi cho người dùng hiện trên một trang HTML local có badge số, trả lời ngay tại đó. |
-| 11 | Repo plugin để private. |
+| 11 | Repo plugin là public. Đăng nhập GitHub trên máy là để làm việc với repo của dự án. |
 | 12 | Commit message có id issue: `feat: #12 {message}`, `fix: #12 {message}`...; không có chữ ký agent. |
 | 13 | Dùng `gh`, mỗi repo gắn cố định một account GitHub. PAT chỉ là đường dự phòng qua biến `GH_TOKEN`. |
 | 14 | QC báo lỗi kèm ảnh, video qua form trên trang câu hỏi. QC có quyền ghi vào repo. |
 | 15 | Bug có mức độ nghiêm trọng: `severity:critical`, `severity:major`, `severity:minor`. |
 | 16 | Bug sửa xong chờ QC kiểm tra lại: đạt thì gỡ `status:needs-verify`, chưa đạt thì mở lại kèm bằng chứng mới. |
 | 17 | QC giao được bug cho một người cụ thể trong team ngay khi báo lỗi. |
+| 18 | Mở Claude Code ở thư mục trống thì plugin hỏi repo nào và tải bản đầy đủ hay bản lite. Repo được nêu bằng cách dán `owner/repo` hoặc bất kỳ địa chỉ github.com nào của nó; không có danh sách để chọn. Thư mục có file mà chưa có git: không tải vào đó, người dùng mở Claude Code ở một thư mục trống. |
+| 19 | Bản lite không có source: làm được mọi việc về issue (báo lỗi kèm ảnh, giao người, tìm trùng, kiểm tra lại, bình luận, phân loại, đóng); việc về code bị plugin từ chối. Chuyển sang bản đầy đủ tại chỗ được; không có chiều ngược lại. |
+| 20 | Bản lite là một thư mục git rỗng, không chứa file nào của dự án. Ở đó plugin không đọc repo bằng git: cấu hình và mẫu issue lấy thẳng từ GitHub bằng account của repo. |
+| 21 | Câu hỏi "repo nào, lite hay đầy đủ" được hỏi trong chat, vì chưa có dự án thì chưa có trang. Đây là ngoại lệ của quyết định 10. |
 
 ## 2. Vai trò
 
@@ -43,14 +47,19 @@ từ `mps-git-flow` (GitLab + Jira).
 
 ## 3. Skill
 
-| Skill | Khi nào dùng |
-|---|---|
-| `setup` | Lần đầu trong một repo: kiểm tra quyền, tạo cấu hình, label, issue template, file rule |
-| `issue` | Tạo (có tìm trùng), xem, phân loại, chia thành issue con, đặt quan hệ chặn |
-| `bug` (0.2) | QC báo lỗi kèm ảnh, video (mục 13) |
-| `start` | Người dùng tự làm một issue: tạo nhánh từ issue |
-| `submit` | Đưa thay đổi lên: review, xác nhận, commit, rồi PR hoặc merge thẳng |
-| `dispatch` | Giao một hoặc nhiều issue cho worker, theo dõi, rồi đưa từng kết quả qua `submit` |
+| Skill | Khi nào dùng | Ở bản lite (mục 17) |
+|---|---|---|
+| `setup` | Lần đầu trong một repo: kiểm tra quyền, tạo cấu hình, label, issue template, file rule | Không chạy. Nói: cài đặt dự án cần bản đầy đủ; nhờ lead chạy cài đặt từ một bản đầy đủ, hoặc nói "chuyển sang bản đầy đủ" |
+| `issue` | Tạo (có tìm trùng), xem, phân loại, chia thành issue con, đặt quan hệ chặn | Như thường, trừ việc xem code để làm rõ issue: nói rõ bản lite không có source. Không giao worker |
+| `bug` (0.2) | QC báo lỗi kèm ảnh, video (mục 13) | Như thường, cả báo lỗi lẫn kiểm tra lại |
+| `start` | Người dùng tự làm một issue: tạo nhánh từ issue | Không chạy. Nói câu từ chối của bản lite (17.4) |
+| `submit` | Đưa thay đổi lên: review, xác nhận, commit, rồi PR hoặc merge thẳng | Không chạy. Nói câu từ chối của bản lite |
+| `dispatch` | Giao một hoặc nhiều issue cho worker, theo dõi, rồi đưa từng kết quả qua `submit` | Không chạy. Nói câu từ chối của bản lite |
+| `orchestrate` (0.6) | Cửa sổ này thành điều phối: mở trang câu hỏi, bật đội worker, làm tiếp việc dở, giao các issue sẵn sàng; dừng, bật lại, gỡ worker (mục 16) | Mở trang và chờ phiếu báo lỗi, không bật worker. Dự án có bật kiểm tra lại bug thì liệt kê luôn bug đang chờ |
+| `worker` (0.6) | Cửa sổ do người dùng tự mở vào đội làm worker, hoặc rời đội (mục 16) | Không chạy. Nói câu từ chối của bản lite |
+
+Từ bản 0.7, skill đầu tiên chạy trong phiên xem thư mục đang mở là gì trước khi làm việc khác (17.1). Riêng `worker` không làm bước này và không tải gì về:
+cửa sổ worker phải được mở ở một working tree riêng của dự án.
 
 Không làm lại việc theo dõi CI và comment của PR: Claude Code đã có `/steward`.
 
@@ -182,7 +191,8 @@ worker <--SendMessage-- điều phối <--orc wait kết thúc-- server local <-
 ## 7. Cấu hình
 
 File `.github/orchestrator.json`, commit vào repo. Script đọc bản trên **nhánh gốc ở GitHub**, nên worker sửa file này
-trong nhánh của mình không có tác dụng.
+trong nhánh của mình không có tác dụng. Ở bản lite (mục 17) trên máy không có file nào của dự án, nên script hỏi thẳng GitHub
+nội dung file này, theo cùng quy tắc về nhánh.
 
 ```json
 {
@@ -242,6 +252,9 @@ trong nhánh của mình không có tác dụng.
   chung token này. Không gọi `gh auth switch`, nên account đang active của máy không đổi.
 - Có `GH_TOKEN` trong môi trường thì dùng token đó (dành cho người muốn dùng PAT).
 - Trước khi ghi lên GitHub, script kiểm tra account có quyền ghi. Không có thì dừng và báo, không tự thử account khác.
+- Tải dự án về một thư mục trống (mục 17) theo cùng thứ tự: có `GH_TOKEN` thì dùng token đó; máy có đúng một account thì dùng account đó;
+  có nhiều account thì hỏi người dùng, kèm quyền của từng account trên repo. Account được ghi cho repo ngay lúc tải, trừ khi đang dùng `GH_TOKEN`.
+  Người dùng nêu một account mà `GH_TOKEN` lại thuộc account khác: dừng và báo, như với repo đã chọn account.
 
 ## 10. Cấu trúc repo
 
@@ -249,21 +262,27 @@ trong nhánh của mình không có tác dụng.
 .claude-plugin/marketplace.json
 plugins/github-orchestrator/
   .claude-plugin/plugin.json
-  skills/{setup,issue,start,submit,dispatch}/SKILL.md
+  skills/{setup,issue,bug,start,submit,dispatch,orchestrate,worker}/SKILL.md
   agents/{worker,scope-reviewer,code-reviewer}.md
   scripts/orc.py            # điểm vào, mỗi lệnh trả một JSON
   scripts/orclib/*.py       # module nhỏ, chỉ dùng thư viện chuẩn Python
+    clonestate.py, clonecmd.py, githubfiles.py   # bản 0.7: thư mục đang mở là gì, tải bản lite và bản đầy đủ, đọc file thẳng từ GitHub
+    team*.py, worker*.py, dispatch*.py           # đội worker và việc giao issue (mục 16)
+  scripts/orclib/inboxlib/  # server và kho của trang câu hỏi
   scripts/bootstrap.{ps1,sh}
   inbox/index.html          # trang câu hỏi
-  hooks/hooks.json          # nhắc xin quyền, tắt server khi phiên kết thúc
+  hooks/hooks.json, hooks/orc-hook.sh   # nhắc xin quyền, tắt server khi phiên kết thúc
   rules/{base,python,web,unity-csharp}.md
-  references/, templates/
+  references/               # common.md (các bước chung của mọi skill), lời dặn cho reviewer và worker
+  templates/                # mẫu issue và mẫu file rule mà `setup` chép vào dự án
 tests/
 ```
 
+Danh sách module đầy đủ và việc của từng module: `docs/architecture.md`, mục "Layout and ownership".
+
 - **Dùng lại từ `mps.py`:** quét secret, chọn file theo phạm vi, `Bundle-ID`, đọc rule, kiểm tra kết quả review, tạo
   slug tiếng Việt, gỡ chữ ký AI, bootstrap (thêm `gh`).
-- **Viết mới:** issue qua `gh`, cập nhật source và merge thẳng, dispatch và worktree, trang câu hỏi, cấu hình.
+- **Viết mới:** issue qua `gh`, cập nhật source và merge thẳng, dispatch và worktree, trang câu hỏi, cấu hình, đội worker, bản lite.
 - **Bỏ:** Jira, GitLab, `.env`, giai đoạn beta/hotfix, di chuyển marketplace cũ.
 
 ## 11. Lộ trình
@@ -276,11 +295,16 @@ tests/
 | 0.4 | Một trang câu hỏi chung cho mọi dự án, giao diện mới (mục 14) | Theo dõi nhiều điều phối ở một chỗ, trang dễ dùng và đẹp hơn |
 | 0.5 | Mỗi dự án một mục Điều phối và một phiếu Báo lỗi có sẵn (mục 15) | QC tự báo lỗi lúc nào cũng được |
 | 0.6 | Đội worker cố định, chọn được thư mục làm việc, giao việc theo mạch công việc (mục 16) | Kiểm soát được ổ đĩa, tải máy và token |
+| 0.7 | Tải dự án từ thư mục trống, bản lite cho người báo lỗi, chuyển bản lite thành bản đầy đủ tại chỗ (mục 17) | Báo lỗi và quản lý issue mà không cần source trên máy |
 
-## 12. Cài đặt khi repo private
+## 12. Cài đặt
 
-Mỗi thành viên cần quyền đọc repo plugin, và máy đã lưu đăng nhập GitHub (`gh auth login` rồi `gh auth setup-git`, hoặc Git
-Credential Manager). Khi đó cài đặt và tự cập nhật đều hoạt động.
+Repo plugin là public (quyết định 11). Đăng nhập GitHub trên máy là để làm việc với repo **của dự án**: `gh auth login` một lần cho mỗi
+account (mục 9.1).
+
+Mọi lệnh git qua mạng của plugin (tải, đẩy source qua HTTPS) tự lấy đăng nhập của account đã chọn từ `gh` và bỏ qua đăng nhập git lưu sẵn
+trên máy. Vì vậy plugin không cần `gh auth setup-git` hay Git Credential Manager. Người dùng chỉ cần chúng khi tự gõ lệnh git với một repo
+private.
 
 ## 13. QC báo lỗi kèm ảnh, video (bản 0.2)
 
@@ -388,3 +412,214 @@ Thay cho cách của 0.3, mỗi issue một worker và một thư mục mới. M
 7. **Trang câu hỏi có dải "Worker"** nằm dưới phần câu hỏi: mỗi worker một dòng, nhìn là biết đang làm gì, bao lâu, việc tiếp theo và vì sao. Câu hỏi vẫn đứng trước. Chỉ worker đang chờ người dùng mới có chấm đỏ.
 8. **Quyền của worker:** được sửa file trong thư mục của mình và chạy các lệnh kiểm tra của dự án. Lệnh khác thì phải xin; trang câu hỏi báo worker nào đang chờ và cách mở nó ra để bấm. File cấu hình của repo có thể cho phép thêm từng lệnh một, không mở được tất cả cùng lúc; khi có quyền mới từ đó, điều phối báo cho người dùng. Worker chạy bài kiểm tra mà chính nó sửa được, nên chỉ dùng cho repo có người viết issue đáng tin.
 9. **Cần từ máy:** Claude Code 2.1.234 trở lên, và project đã được mở bằng Claude Code rồi bấm tin cậy một lần.
+
+## 17. Bản lite và bản đầy đủ (bản 0.7)
+
+Dành cho người chỉ báo lỗi và quản lý issue: họ không cần source trên máy. Quyết định 18 đến 21.
+
+Từ dùng: **bản đầy đủ** là bản clone bình thường. **Bản lite** là một thư mục git rỗng đã nối với repo trên GitHub: không có commit, không có file nào của
+dự án, kể cả `.github/`. **Account của repo** là account plugin đã chọn cho repo (mục 9.1).
+
+Vì sao bản lite rỗng hẳn chứ không phải một bản clone nông:
+
+- Git không có gì để tải nên ở bản lite nó không bao giờ nói chuyện với GitHub. Không có cửa sổ đăng nhập của git, không có chuyện git dùng nhầm account.
+- Tạo bản lite không phụ thuộc repo lớn hay nhỏ.
+- Cấu hình và mẫu issue luôn là bản đang có trên GitHub. Trên máy không có bản sao nào để cũ đi.
+- Tải bản đầy đủ là "tạo bản lite rồi tải phần còn lại". Bị ngắt giữa chừng thì thư mục vẫn là một bản lite dùng được, và plugin không bao giờ phải xóa gì.
+- Phần còn lại của plugin giữ nguyên: dự án vẫn được nhận ra qua `remote origin`, câu hỏi và phiếu "Báo lỗi" vẫn nằm trong `.git` của thư mục.
+
+Repo đã clone đầy đủ từ trước chạy y như 0.6 (17.7).
+
+### 17.1 Thư mục đang mở là gì
+
+Mỗi phiên, skill đầu tiên xem thư mục đang mở một lần bằng lệnh `clone state`. Lệnh này không gọi mạng và không tạo gì.
+
+| Thư mục | Plugin coi là | Làm gì |
+|---|---|---|
+| Trống: git không thấy repo nào, kể cả ở thư mục cha, và không có gì ngoài `.claude`, `.DS_Store`, `Thumbs.db`, `desktop.ini` | `empty` | Hỏi (17.2), tải về (17.3), rồi làm tiếp |
+| Trống, chỉ có thêm một `.git` trắng: không file, không commit, không nhánh, không remote. Một lần tải bị ngắt ngay sau khi tạo `.git` để lại đúng như vậy | `empty` | Như dòng trên; lần tải kế tiếp làm nốt |
+| Có file khác, chưa có git | `not_empty` | Nêu tên vài file (nhiều nhất 5), nói plugin không tải dự án vào đây, nhờ người dùng tạo một thư mục trống và mở Claude Code ở đó. Dừng, không chạy lệnh nào nữa |
+| Bản đầy đủ, kể cả worktree phụ, thư mục worker, thư mục con của dự án | `full` | Như 0.6 |
+| Bản lite do plugin tạo | `lite` | Làm việc ở chế độ lite (17.4) |
+| Bản clone nhẹ người dùng tự làm bằng git, có đủ cả ba dấu: shallow, tải thiếu (partial clone), sparse | `lite`, tự làm | Chế độ lite. Plugin không tự chuyển nó thành bản đầy đủ (17.5) |
+| Bản clone chỉ có một hoặc hai trong ba dấu trên | `full` | Như 0.6 |
+| Repo git chưa nối với GitHub mà đã có gì đó của riêng nó: file, commit, nhánh hoặc remote | `full` | Như 0.6: `env check` báo thiếu remote. Plugin không đoán đó là thư mục bỏ đi |
+| Thư mục, hoặc một thư mục cha, có `.git` mà git từ chối: repo hỏng, hoặc thuộc người dùng khác của máy | `full`, không rõ gốc | Làm tiếp; lệnh kế tiếp nói rõ sai ở đâu. Plugin không bao giờ tải dự án vào đó |
+| Thư mục trống nằm trong một repo khác | `full` | Nói một dòng rằng thư mục này thuộc dự án đó, rồi làm việc với dự án đó. Không hỏi gì |
+| Việc tạo bản lite, hoặc việc tải bản đầy đủ, bị ngắt | `lite` | Tạo dở: hỏi lại từ 17.2. Tải dở: nói một lần rằng lần tải trước chưa xong và "chuyển sang bản đầy đủ" sẽ tải tiếp; mọi việc của bản lite vẫn làm được |
+
+- Dòng `git config orc.clone full` làm một thư mục luôn được coi là bản đầy đủ. Đây là lối ra cho người làm code trong chính bản clone nhẹ tự làm của mình.
+- Nơi có git mà không có thư mục làm việc (repo bare, đứng trong `.git`) được xếp vào `full`; lệnh kế tiếp báo lỗi như 0.6.
+
+Ở thư mục trống, skill nào cũng hỏi và tải rồi mới làm việc của mình, trừ `worker`. Ở bản lite, mỗi skill làm theo cột cuối của bảng ở mục 3.
+
+### 17.2 Câu hỏi khi thư mục trống
+
+Hỏi trong chat (quyết định 21), nhiều nhất hai lượt ngắn, và giữa hai lượt luôn có lệnh `clone check`. Tải xong thì mọi câu hỏi về sau lên trang như thường.
+Trước khi người dùng đồng ý, plugin không tạo gì trong thư mục.
+
+1. **Repo nào**, chỉ hỏi khi người dùng chưa nêu. Người dùng dán `owner/repo`, địa chỉ trang repo, địa chỉ một trang issue của nó, hoặc địa chỉ dùng để clone.
+   Dù người dùng được hỏi hay tự nêu, `clone check` luôn chạy: nó rút ra tên repo rồi hỏi GitHub repo là private hay public, account đang dùng có quyền gì, nhánh
+   mặc định, dung lượng trên GitHub, chỗ trống trên ổ đĩa. Nó không tạo gì, và mọi điều skill nói ở lượt 2 lấy từ kết quả của nó.
+   - Chữ người dùng gõ được đưa cho lệnh qua một file, không qua dòng lệnh, và không bao giờ được in lại.
+   - Địa chỉ có kèm mật khẩu hoặc token: plugin bỏ phần đó, không lưu, và nhắc người dùng thu hồi token nếu nó từng lộ.
+   - Địa chỉ không thuộc github.com, hoặc không nhận ra tên repo (kể cả khi chữ dán vào có dấu cách hay xuống dòng ở giữa): giải thích và hỏi lại.
+   - Account không thấy repo: nêu tên account đang dùng và hỏi lại.
+   - Người dùng nêu một account trong khi biến `GH_TOKEN` trên máy là của account khác: dừng và nêu cả hai, như mục 9.1.
+2. **Tải bản nào**, chỉ hỏi khi người dùng chưa nói. Skill nói đủ các ý sau rồi mới hỏi:
+   - Repo nào, private hay public, đang dùng account nào và account đó có quyền gì. Account chưa có quyền ghi: nói trước rằng account này tải về được nhưng chưa
+     tạo được issue.
+   - Bản lite: chỉ để báo lỗi và quản lý issue; không tải source; không làm code, không review, không chạy worker; sau này nói "chuyển sang bản đầy đủ" là tải
+     thêm tại chỗ.
+   - Bản đầy đủ: có toàn bộ source và lịch sử, làm được mọi việc; nặng khoảng bao nhiêu trên GitHub (chưa tính file Git LFS), có thể tải lâu. GitHub không cho
+     biết dung lượng thì bỏ con số. Biết là ổ đĩa không đủ chỗ thì nói luôn.
+   - Đề xuất: người dùng vừa nói về báo lỗi thì đề xuất bản lite; vừa nói về làm code, cài đặt, worker thì đề xuất bản đầy đủ; còn lại không đề xuất.
+   - Máy có nhiều account: hỏi thêm trong cùng lượt "dùng account nào", kèm quyền của từng account trên repo này, đề xuất account có quyền ghi. Account nào
+     không thấy repo, hoặc bị GitHub chặn vì lý do riêng (ví dụ đăng nhập một lần của tổ chức), vẫn nằm trong danh sách, ghi là không thấy repo. Plugin không
+     bao giờ đổi account đang chọn của máy.
+
+Người dùng đã nói cả repo lẫn bản muốn tải ngay từ đầu ("báo bug cho repo X, bản lite"): không hỏi gì, vẫn chạy `clone check`, nhắc lại một dòng điều nó tìm
+thấy (repo, account, và account chưa có quyền ghi nếu đúng vậy) rồi làm.
+
+### 17.3 Tải bản lite và bản đầy đủ
+
+**Bản lite** (`clone run --mode lite`). Sau khi kiểm xong mọi thứ không cần đến thư mục (tên repo, account, account có thấy repo không, repo đã có commit
+chưa, thư mục còn trống không), plugin làm bốn việc tại chỗ: tạo `.git` rỗng với nhánh mang tên nhánh mặc định của repo; ghi dấu "đây là bản lite"; ghi địa chỉ
+repo dạng `https://github.com/<owner>/<repo>.git`, không kèm tên hay mật khẩu; ghi account dùng cho repo. Không việc nào gọi mạng bằng git.
+
+- Thư mục có sẵn `.claude/` không sao: không file nào của dự án được ghi ra nên không thể trùng tên.
+- Account được ghi cho repo, trừ khi đang dùng `GH_TOKEN`.
+- Bị ngắt giữa bốn việc: chạy lại là xong, việc nào làm rồi thì bỏ qua. Ngắt ngay sau việc thứ nhất thì thư mục chỉ có một `.git` trắng và vẫn được coi là
+  trống (17.1). Ngắt sau đó thì lệnh làm tiếp trên thư mục của chính nó: có dấu bản lite, chưa có commit, và chưa có địa chỉ repo hoặc địa chỉ đúng là repo
+  đang nêu. Thư mục đã là dự án khác thì từ chối.
+- Lần chạy lại dùng tiếp account mà lần trước đã ghi cho thư mục, và nói một dòng cho người dùng biết; muốn account khác thì nêu tên account đó.
+- Còn một trường hợp không làm tiếp được: tiến trình bị tắt ngay trong lúc git đang tạo `.git`. Git không nhận ra `.git` làm dở đó, plugin không phân biệt
+  được nó với một repo hỏng (17.1), nên không tải vào thư mục này nữa.
+
+**Bản đầy đủ** (`clone run --mode full`) là tạo bản lite như trên rồi chạy chính việc chuyển đổi ở 17.5. Chỗ trống trên ổ đĩa và "repo chưa có commit nào" được
+kiểm **trước** khi tạo gì, nên hai lỗi đó để thư mục y như cũ. Lỗi xảy ra sau đó (mất mạng, hết chỗ giữa chừng) để lại một bản lite dùng được, và skill nói:
+"Chưa tải xong bản đầy đủ. Bản lite đã sẵn sàng, báo lỗi được ngay. Nói 'chuyển sang bản đầy đủ' để tải tiếp." Lệnh chạy nền; skill báo trước là có thể mất
+nhiều phút.
+
+Kết quả giống một lần `git clone` nhánh mặc định: đủ lịch sử, mọi nhánh của repo, nhánh trên máy theo dõi nhánh mặc định trên GitHub, có `origin/HEAD`. Submodule
+không tự khởi tạo. Dự án dùng Git LFS và máy đã cài Git LFS: các file LFS được tải một lượt bằng cùng account, trước khi chép file (chưa thử với máy chủ LFS
+thật, xem 17.8).
+
+### 17.4 Bản lite làm được gì
+
+**Làm được:** mọi việc về issue và trang câu hỏi.
+
+| Việc | Ở bản lite |
+|---|---|
+| Phiếu "Báo lỗi" có sẵn trên trang, kéo thả và dán ảnh, video, bản nháp | Như bản đầy đủ |
+| Danh sách người cho ô "Giao cho" | Như bản đầy đủ. Phiếu về mà không có ô này (lần lấy tên lúc mở trang hỏng) thì điều phối lấy danh sách mới và hỏi người nhận ở câu xác nhận |
+| Tìm bug trùng | Như bản đầy đủ |
+| Soạn nháp theo mẫu issue | Mẫu của dự án lấy từ nhánh mặc định trên GitHub (lệnh `issue templates`). Không lấy được trong 20 giây, hoặc dự án không có mẫu: dùng mẫu của plugin. Mẫu nào bị bỏ vì quá lớn hoặc quá nhiều thì được nêu tên một lần. Không bao giờ chặn việc báo lỗi |
+| Tạo issue kèm mức độ, người nhận, ảnh và video | Như bản đầy đủ |
+| "Có bug nào cần kiểm tra lại", kiểm tra lại, bình luận, phân loại, đổi trạng thái, đóng issue | Như bản đầy đủ |
+| Cấu hình của dự án | Đọc thẳng từ GitHub mỗi lần cần, cùng quy tắc nhánh như mục 7. Lead đổi cấu hình trên nhánh gốc thì lệnh kế tiếp của tester thấy ngay |
+
+Khác bản đầy đủ ở ba chỗ khi kiểm tra máy (`env check`):
+
+- Không đòi tên và email của git, và skill không hỏi hai thứ đó: ở bản lite không có gì để commit.
+- Dự án chưa được cài đặt cho plugin, hoặc còn thiếu label: skill không mời chạy cài đặt, mà nói "Dự án chưa được cài đặt cho plugin. Nhờ lead chạy cài đặt từ
+  một bản đầy đủ."
+- Account không có quyền ghi: nêu tên account và nói cần chủ repo cấp quyền ghi. Việc ghi lên issue vẫn đòi quyền ghi như 0.6 (quyết định 14).
+
+**Không làm được:** việc về code. Một điểm chặn duy nhất trong script từ chối các lệnh sau trước khi chúng chạy:
+
+| Nhóm lệnh | Ở bản lite |
+|---|---|
+| `clone`, `env check`, `account`, `inbox`, `issue` (mọi lệnh) | Chạy |
+| `work status`, `team status` | Chạy, chỉ đọc |
+| `work begin`, `work sync` | Từ chối |
+| `review`, `submit`, `dispatch`, `worker` (mọi lệnh) | Từ chối |
+| `team start`, `stop`, `restart`, `remove`, `self-check` | Từ chối |
+| `project setup` | Từ chối |
+
+Lệnh bị từ chối trả lỗi `lite_clone`, không đổi gì trên máy hay trên GitHub, không gọi `gh`, không gọi mạng. Câu báo:
+
+> Đây là bản lite: chỉ dùng để báo lỗi và quản lý issue, trên máy không có source. Muốn làm việc này, hãy nói "chuyển sang bản đầy đủ", hoặc mở Claude
+> Code ở một bản đầy đủ của dự án.
+
+Với bản clone nhẹ tự làm, câu thứ hai là: "Bản này không do plugin tạo nên plugin không tự chuyển được: hãy mở Claude Code ở một thư mục trống và chọn bản đầy
+đủ. Nếu bạn làm code trong chính bản này, chạy `git config orc.clone full`."
+
+### 17.5 Chuyển bản lite thành bản đầy đủ
+
+Người dùng nói "chuyển sang bản đầy đủ" (`clone convert`, chạy nền). Nguyên tắc như mọi chỗ khác của plugin: tính, kiểm, rồi mới đổi.
+
+1. Kiểm trước, chưa đổi gì: đây là bản lite do plugin tạo; account dùng được; repo có commit; ổ đĩa đủ chỗ. Chỗ cần là hai lần dung lượng GitHub báo, cộng 2 GB
+   để trống. GitHub không cho biết dung lượng thì không kiểm. Người dùng bảo cứ làm thì bỏ qua phép kiểm này; nó cũng được bỏ qua khi lịch sử đã ở trên máy
+   (lần chạy tiếp ở bước chép file, hoặc thư mục đã có commit).
+2. Tải toàn bộ bằng account của repo, qua đúng đường đăng nhập của plugin (mục 12). Không có hộp thoại nào.
+3. So tên file của dự án với những gì đang có trong thư mục. Bị vướng (file trùng tên, file nằm đúng chỗ cần một thư mục, thư mục nằm đúng chỗ cần một file):
+   dừng, nêu số lượng và tên (nhiều nhất 20), không ghi gì ra thư mục.
+4. Đặt nhánh trên máy vào commit mới nhất của nhánh mặc định. Dự án dùng Git LFS và máy đã cài Git LFS: tải các file LFS một lượt. Rồi chép file ra thư mục
+   bằng cách **không bao giờ ghi đè file có sẵn**.
+5. Kiểm không còn file nào của dự án bị thiếu. File nào trong thư mục khác với bản của dự án (ghi dở ở lần trước, hoặc ai đó vừa đặt vào) được nêu tên trong
+   một cảnh báo; plugin không tự sửa chúng.
+6. Đặt `origin/HEAD` và cho nhánh đang đứng theo dõi nhánh mặc định. Cuối cùng mới gỡ dấu bản lite.
+
+Giữ nguyên: câu hỏi, câu trả lời, phiếu đang chờ, file đã tải lên trang (tất cả trong `.git/orc`), `.claude/`, account của repo. Sau đó `env check` báo bản đầy
+đủ và mọi lệnh về code chạy được. Chạy lại trên một bản đã đầy đủ thì không làm gì.
+
+**Thư mục đã có commit mà không phải do plugin chép ra** (người dùng tự lấy source bằng git, và dấu bản lite còn sót): thư mục làm việc là của người dùng.
+Plugin chỉ tải, đặt `origin/HEAD` rồi gỡ dấu; không so tên, không chép file, nên file người dùng cố ý xóa không bị ghi lại.
+
+Bị ngắt giữa chừng thì thư mục vẫn là bản lite, vì dấu bản lite được gỡ sau cùng. Không gỡ được dấu thì lệnh báo lỗi và thư mục vẫn là bản lite.
+
+| Ngắt ở đâu | Thư mục lúc đó | Nói lại "chuyển sang bản đầy đủ" |
+|---|---|---|
+| Đang tải (bước 2) | Bản lite, chưa có file nào của dự án | Tải lại |
+| Vướng file (bước 3) | Bản lite, đã tải xong, chưa có file nào được ghi | Người dùng đổi tên hoặc chuyển file đi rồi nói lại |
+| Đang chép file (bước 4) | Bản lite, có một phần file của dự án | Hỏi GitHub lần nữa, rồi chép nốt các file còn thiếu, không so tên lần nữa. File đã có không bị ghi đè |
+| Chép xong mà vẫn thiếu file | Bản lite | Đường dẫn dài hơn mức máy cho phép: nêu tên, và chỉ cách làm (trên Windows: `git config core.longpaths true` trong thư mục rồi nói lại, hoặc dùng một thư mục có đường dẫn ngắn hơn). Tên file mà máy không cho đặt: nêu tên; dự án phải đổi tên các file đó, bản lite vẫn dùng được. Còn lại: báo số file thiếu và nhờ nói lại lần nữa |
+
+Việc chép file không giữ khóa của git, nên một lần chạy bị tắt giữa chừng không chặn lần sau. Nếu trong `.git` còn khóa `index.lock` do một chương trình git
+khác bỏ lại, file vẫn được chép đủ; kết quả kèm một cảnh báo nêu đường dẫn file khóa để người dùng xóa khi không còn chương trình git nào chạy.
+
+- **Bản clone nhẹ tự làm** không được plugin chuyển đổi: nó có hình dạng khác (shallow, tải thiếu, sparse). Lối ra: mở Claude Code ở một thư mục trống rồi chọn
+  bản đầy đủ; hoặc, nếu người dùng làm code trong chính bản đó, `git config orc.clone full`.
+- **Không có chiều ngược lại:** không lệnh nào bỏ source khỏi một bản đầy đủ.
+
+### 17.6 Giới hạn
+
+- Chỉ repo trên github.com. Không có danh sách repo để chọn (quyết định 18).
+- Không tải vào thư mục đã có file, và không tự tạo thư mục con để tải vào.
+- Dung lượng GitHub báo chỉ là ước lượng và chưa tính file Git LFS; phép kiểm chỗ trống dựa trên con số đó.
+- Lần tải bị ngắt phải tải lại; chỉ việc chép file là làm tiếp được từ chỗ dở.
+- Không có thanh tiến độ khi tải lâu: lệnh chạy nền, skill chỉ báo trước là có thể mất nhiều phút.
+- Mẫu issue ở bản lite: nhiều nhất 10 file, mỗi file không quá 100 KB, chờ GitHub nhiều nhất 20 giây.
+- Một bí mật ngắn (dưới 40 ký tự, chỉ gồm chữ, số, `-`, `_`) đặt ở chỗ tên người trong địa chỉ thì không được nhận ra là bí mật, vì nó trông như tên một
+  account: không có cảnh báo cho nó. Nó vẫn không được lưu và không được in lại, như mọi chữ người dùng dán vào. Mật khẩu trong địa chỉ thì luôn được nhận ra.
+- Ở bản lite, mỗi lần đọc cấu hình là một hoặc hai lần hỏi GitHub (hai khi `base_branch` khác nhánh mặc định).
+- Câu hỏi, phiếu đã gửi mà chưa thành issue và file đã tải lên trang nằm trong `.git` của thư mục. Xóa thư mục bản lite là mất chúng.
+
+### 17.7 Bản đầy đủ có sẵn không đổi gì
+
+Yêu cầu cứng: repo đã clone đầy đủ chạy y như 0.6. Những chỗ nó đi qua thêm:
+
+- Mỗi phiên thêm một lệnh `clone state`: vài lệnh git tại chỗ, không `gh`, không mạng.
+- Lệnh về code, và lệnh nào đọc cấu hình dự án, thêm một lần đọc cấu hình git tại chỗ để biết có phải bản lite không. Không phải thì chạy tiếp đúng đường cũ.
+- `env check` có thêm mục `clone` trong kết quả.
+- Lệnh về issue, trang câu hỏi và hook không thêm gì.
+- Không thêm lần gọi `gh` nào, không thêm lần gọi mạng nào. Một test ghi lại đúng chuỗi lệnh `gh` của 0.6 cho một vòng làm việc và so với bản hiện tại.
+
+### 17.8 Đã chạy thử đến đâu
+
+Trên Windows, với repo sandbox private trên GitHub thật và một account GitHub có quyền admin, hai kịch bản sandbox mới đã chạy đạt. Lần chạy này là trước
+lượt sửa lỗi cuối của bản 0.7:
+
+- `lite`: bản lite từ thư mục trống; báo một bug kèm ảnh và người nhận; việc về code bị từ chối; cấu hình vừa đổi trên GitHub được đọc ngay; chuyển sang bản
+  đầy đủ tại chỗ; rồi kịch bản về issue có sẵn chạy trong chính thư mục đó.
+- `full_from_empty`: bản đầy đủ từ thư mục trống; rồi kịch bản đưa code thẳng vào nhánh chính có sẵn chạy trong thư mục đó.
+
+Chưa thử:
+
+- macOS: toàn bộ.
+- Repo rất lớn: thời gian tải và chép file, độ đúng của dung lượng GitHub báo, hệ số 2 của phép kiểm chỗ trống.
+- Git LFS với một máy chủ LFS thật và đăng nhập của nó.
+- Account thứ hai: account chỉ có quyền ghi thường trên cả đường báo lỗi, kể cả đính kèm ảnh, video; máy có nhiều account trên GitHub thật.
+- Một phiên Claude Code thật đi qua hai lượt hỏi trong chat.
+- Tắt hẳn tiến trình giữa lúc chép file của một repo lớn rồi nói lại.

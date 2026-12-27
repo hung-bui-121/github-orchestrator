@@ -10,6 +10,9 @@ description: >-
 
 `ROOT` = `${CLAUDE_PLUGIN_ROOT}`. Do step 1 of `ROOT/references/common.md`. No question page and no `inbox wait` here: the orchestrator talks to the user.
 
+Step 1b of common.md is not done here, and nothing is downloaded for a worker. `not_git_repo`: say that the window of a worker has to be opened in a working tree of its
+own of the project. `lite_clone`: this folder is a lite clone (common.md, step 1b), which has no source; retell `message`.
+
 ## Join
 
 1. `worker join [--name NAME]` in this folder. It must be a linked git worktree of the project that is free: no uncommitted work, no commits of its own.

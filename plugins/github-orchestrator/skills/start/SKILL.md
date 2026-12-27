@@ -12,6 +12,9 @@ description: >-
 
 `ROOT` = `${CLAUDE_PLUGIN_ROOT}`. Read `ROOT/references/common.md` and do its steps 1-3 first.
 
+**In a lite clone** (common.md, step 1b) run none of the commands below. Say what the error `lite_clone` says: this is a lite clone, only for reporting bugs and managing
+issues, and the source is not on this computer; for this work the user says "chuyển sang bản đầy đủ", or opens Claude Code in a full copy of the project.
+
 ## Start
 
 1. Find the issue. Number given: `issue get N`, show title and status. Images or videos in it: `issue media N` downloads them; look at every

@@ -115,6 +115,54 @@ def _resolve(root):
     return Account(accounts[0]["login"], "only", token_of(accounts[0]["login"]))
 
 
+def resolve_for(repository, login=None):
+    """The Account for a repository that has no folder yet, in the order of `_resolve`: source "env", "chosen" (`login` was
+    named) or "only". Several accounts and none named: `account_choice_required`, with what each of them may do there. A token
+    in the environment that belongs to another account than the named one: `account_conflict`."""
+    token = os.environ.get(TOKEN_VARIABLE)
+    if token:
+        register_secret(token)
+        return Account(_login_from_environment(token, login), "env", token)
+    accounts = logged_in_accounts()
+    if login:
+        known = {entry["login"].lower(): entry["login"] for entry in accounts}
+        if login.lower() not in known:
+            raise OrcError("account_not_logged_in", "Account %s chưa đăng nhập trên máy này. Hãy chạy gh auth login." % login,
+                           login=login, logins=list(known.values()))
+        return Account(known[login.lower()], "chosen", token_of(known[login.lower()]))
+    if not accounts:
+        raise OrcError("gh_not_logged_in", "Chưa đăng nhập GitHub trên máy này. Hãy chạy gh auth login.")
+    if len(accounts) > 1:
+        raise OrcError("account_choice_required", "Máy có nhiều account GitHub. Cần chọn account dùng cho repo này.",
+                       logins=[entry["login"] for entry in accounts],
+                       accounts=[{"login": entry["login"], "permission": _permission_if_any(repository, entry)}
+                                 for entry in accounts])
+    return Account(accounts[0]["login"], "only", token_of(accounts[0]["login"]))
+
+
+def _permission_if_any(repository, entry):
+    """As `permission_of`, and None as well for an account that GitHub stops for a reason of its own, such as the single sign-on
+    of an organization: the other accounts are still offered."""
+    try:
+        return permission_of(repository, entry)
+    except OrcError as exc:
+        if exc.code == "network_unreachable":
+            raise
+        return None
+
+
+def permission_of(repository, entry):
+    """Permission of a logged-in account (an entry of `logged_in_accounts`) on a repository; None when it cannot see it."""
+    if not entry["valid"]:
+        return None
+    try:
+        return view_repository(repository, token_of(entry["login"]))["permission"]
+    except OrcError as exc:
+        if exc.code in ("repo_not_accessible", "account_not_logged_in"):
+            return None
+        raise
+
+
 def token_of(login):
     result = run_gh(["auth", "token", "--hostname", HOST, "--user", login], child_env())
     token = result.out.strip()
@@ -156,7 +204,7 @@ def repository(root):
     """{"name", "url", "default_branch" (None when empty), "permission", "private"} as seen by this repository's account."""
     if root not in _repositories:
         args = ["repo", "view", repository_name(root), "--json", _REPOSITORY_FIELDS]
-        _repositories[root] = _repository_info(gh_json(root, args))
+        _repositories[root] = repository_info(gh_json(root, args))
     return _repositories[root]
 
 
@@ -166,10 +214,10 @@ def view_repository(name, token):
     result = run_gh(args, child_env(token))
     if result.code != 0:
         raise gh_error(args, result)
-    return _repository_info(json.loads(result.out))
+    return repository_info(json.loads(result.out))
 
 
-def _repository_info(data):
+def repository_info(data):
     return {"name": data["nameWithOwner"], "url": data["url"], "permission": data.get("viewerPermission") or "NONE",
             "default_branch": (data.get("defaultBranchRef") or {}).get("name") or None, "private": data["isPrivate"]}
 

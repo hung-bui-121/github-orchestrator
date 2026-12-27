@@ -12,6 +12,10 @@ description: >-
 
 `ROOT` = `${CLAUDE_PLUGIN_ROOT}`. Read `ROOT/references/common.md` and do its steps 1-3 first.
 
+**In a lite clone** (common.md, step 1b) everything here works, reporting and verifying, with two differences. The bug template of step 4 comes from `issue templates`,
+since no file of the project is in the folder. And a report whose `answer.fields` has no `assignee` at all came from a form without that field: run `issue people` and put
+the choice of who gets the bug into the confirmation of step 5. Where this skill offers the setup skill, say instead that a lead runs the setup from a full copy.
+
 The user is often a tester who does not read code. Ask about what they saw, never about causes in the code.
 
 ## Report

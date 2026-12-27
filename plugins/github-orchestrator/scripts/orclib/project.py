@@ -5,7 +5,7 @@ import os
 import platform
 import re
 
-from . import account, changes, config, ghtool, gitrepo, remotes, replay, text
+from . import account, changes, clonestate, config, ghtool, gitrepo, remotes, replay, text
 from .core import OrcError, read_text, warning, write_bytes
 from .treesync import fetch_branch
 
@@ -74,8 +74,14 @@ def env_check(_args):
     root = gitrepo.repo_root()
     result = {"root": root, "tmp_dir": gitrepo.tmp_dir(root), "branch": gitrepo.current_branch(root),
               "python": platform.python_version(), "git": None, "gh": None, "account": None, "repository": None,
-              "config": None, "missing_labels": None, "identity": gitrepo.identity(root)}
+              "config": None, "missing_labels": None, "identity": gitrepo.identity(root), "clone": clonestate.kind(root)}
     problems, warnings = [], account.remote_warnings(root)
+    is_lite = result["clone"] == clonestate.LITE
+    if is_lite:
+        result["lite"] = clonestate.lite_details(root)
+        if result["lite"]["resume"] == clonestate.CONVERT:
+            warnings.append(warning("conversion_unfinished", "Lần tải bản đầy đủ trước chưa xong. Nói \"chuyển sang bản đầy đủ\" "
+                                    "để tải tiếp.", step=clonestate.step(root)))
 
     def add_problem(exc):
         if exc.code not in [item["code"] for item in problems]:
@@ -89,7 +95,7 @@ def env_check(_args):
         return result[key]
 
     collect("git", gitrepo.ensure_git_version)
-    if not all(result["identity"].values()):
+    if not is_lite and not all(result["identity"].values()):  # nothing is ever committed in a lite clone
         problems.append(warning("git_identity_missing", "Git chưa có tên và email người commit."))
     if collect("gh", ghtool.gh_version) and collect("account", lambda: _account_info(root)) \
             and collect("repository", lambda: account.repository(root)):
@@ -131,21 +137,10 @@ def missing_labels(root):
 def account_list(_args):
     root = gitrepo.repo_root()
     bound = account.bound_login(root)
-    entries = [dict(entry, permission=_permission_of(root, entry), selected=entry["login"] == bound)
-               for entry in account.logged_in_accounts()]
-    return {"repository": account.repository_name(root), "accounts": entries, "warnings": account.token_warnings()}
-
-
-def _permission_of(root, entry):
-    """Permission of a logged-in account on this repository; None when it cannot see the repository."""
-    if not entry["valid"]:
-        return None
-    try:
-        return account.view_repository(account.repository_name(root), account.token_of(entry["login"]))["permission"]
-    except OrcError as exc:
-        if exc.code in ("repo_not_accessible", "account_not_logged_in"):
-            return None
-        raise
+    accounts = account.logged_in_accounts()
+    name = account.repository_name(root)
+    entries = [dict(entry, permission=account.permission_of(name, entry), selected=entry["login"] == bound) for entry in accounts]
+    return {"repository": name, "accounts": entries, "warnings": account.token_warnings()}
 
 
 def account_use(args):

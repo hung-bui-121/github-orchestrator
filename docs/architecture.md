@@ -1,7 +1,8 @@
 # Architecture
 
 Technical contract for the plugin. Product decisions live in `docs/design.md` (Vietnamese); when the two disagree,
-`design.md` wins. Every command works from inside a linked git worktree.
+`design.md` wins. Every command works from inside a linked git worktree; `clone state`, `clone check` and `clone run` also work
+where there is no repository yet.
 
 ## Ground rules
 
@@ -20,7 +21,7 @@ Technical contract for the plugin. Product decisions live in `docs/design.md` (V
 ```
 .claude-plugin/marketplace.json
 plugins/github-orchestrator/
-  .claude-plugin/plugin.json            name github-orchestrator, version 0.6.0
+  .claude-plugin/plugin.json            name github-orchestrator, version 0.7.0
   hooks/hooks.json, hooks/orc-hook.sh   [inbox]
   inbox/index.html                      [inbox]
   rules/{base,python,web,unity-csharp}.md                       [review]
@@ -39,6 +40,10 @@ plugins/github-orchestrator/
     account.py    account -> token, gh and git-network runners  [core]
     gitrepo.py    git runner, status, branch metadata, sync     [core]
     config.py     .github/orchestrator.json                     [core]
+    remotes.py    the origin remote; a repository name out of what a user typed [core]
+    clonestate.py what the open folder is, lite or full, what lite refuses   [core]
+    clonecmd.py   command group `clone`, see "Lite and full clones"          [core]
+    githubfiles.py  a file or a folder listing of the repository, read from GitHub without git [core]
     issuecmd.py, issues.py, project.py, work.py   command groups             [core]
     secretscan.py, scope.py, rules.py, findings.py, bundles.py  pure review engine [review]
     inboxlib/     store.py, server.py, client.py, commands.py   [inbox]
@@ -52,9 +57,10 @@ tests/test_<module>.py, tests/helpers.py (helpers: core); tests/sandbox/run.py: 
 
 `cli.py` maps a group name to a module and imports only the one being used, so groups can be built independently:
 `env`, `account`, `project` -> `project`; `issue` -> `issuecmd`; `work` -> `work`; `review` -> `reviewcmd`; `submit` ->
-`submit`; `inbox` -> `inboxlib.commands`; `dispatch` -> `dispatchcmd`; `team` -> `teamcmd`; `worker` -> `workercmd`. Each module exposes `register(group_name, parser)`, which adds its
+`submit`; `inbox` -> `inboxlib.commands`; `dispatch` -> `dispatchcmd`; `team` -> `teamcmd`; `worker` -> `workercmd`; `clone` -> `clonecmd`. Each module exposes `register(group_name, parser)`, which adds its
 subcommands and sets `func` with `parser.set_defaults(func=...)`. `func(args)` returns the result dict (without `ok`) or
-raises `OrcError`.
+raises `OrcError`. Between parsing and `func`, `cli` calls `clonestate.refuse_in_lite(group, command)` once: the one place where work on code is refused in a
+lite clone.
 
 ## core API
 
@@ -81,6 +87,15 @@ def resolve(root) -> Account(login, source, token)     # source: "env" | "repo" 
 def gh(root, args, input=None, check=True); def gh_json(root, args)
 def git_network(root, args, check=True)                # fetch / push / ls-remote with the same account
 def require_write(root)                                # viewerPermission WRITE, MAINTAIN or ADMIN
+def resolve_for(repository, login=None) -> Account     # no folder yet; source: "env" | "chosen" | "only"
+def permission_of(repository, entry)                   # of a logged-in account; None: it cannot see the repository
+
+# remotes
+def repository_name(root) -> "owner/repo"              # of origin
+def repository_from_text(text) -> "owner/repo"         # what a user typed; raises repository_not_recognised, not_github_address
+def secrets_in(text) -> list                           # password or token in an http(s) address; registered as secrets
+
+# clonestate, githubfiles: see "Lite and full clones"
 ```
 
 ## Accounts
@@ -100,11 +115,28 @@ account: stop with a clear error. SSH remotes are left alone and get the warning
 Look for `gh` on PATH, then in
 its default install folders (it may have been installed after the terminal started).
 
+**No repository yet** (`account.resolve_for(repository, login)`, used by `clone check` and `clone run`): the same order, with the repository given by name.
+
+1. `GH_TOKEN` set -> use it (`env`); its login comes from `gh api user`. Nothing is bound later. A LOGIN that names another account: `account_conflict` (`bound_login`,
+   `environment_login`), as for a bound repository.
+2. LOGIN given -> must be logged in (`account_not_logged_in`, with `logins`); `chosen`. LOGIN is `--account`, or for `clone run` without it the account that an unfinished lite clone in the folder has bound.
+3. Exactly one account logged in -> `only`. Several -> `account_choice_required` with `logins` and
+   `accounts: [{"login", "permission"}]`: what each of them may do on the named repository, `null` for one that is not valid, cannot see it, or is stopped by GitHub for a reason of its own (the single
+   sign-on of an organization). Only `network_unreachable` fails the whole choice. None -> `gh_not_logged_in`.
+
+`_resolve(root)` shares nothing with this function. `clone run` writes `orc.account` unless the source is `env`; from then on every command resolves the account
+through `resolve(root)` as before (`repo`). No token reaches git for a lite clone, because git never contacts GitHub there. A conversion uses `git_network` as it
+is: no token on argv, in a file, in the remote URL or in `.git/config`.
+
 ## Configuration
 
 `.github/orchestrator.json`, never from the working tree: `base_branch` is read from `origin/<default branch>`, everything else from
 `origin/<base_branch>`. Missing file: defaults plus
 the warning `not_configured`. Invalid file: `config_invalid` (stop; never fall back silently).
+
+In a lite clone nothing of the repository is on the computer, so the same two branches are read from GitHub with `gh api` (`githubfiles.read`), never with git,
+and nothing is fetched: one call, two when `base_branch` is not the default branch. Parsing, validation and the codes `not_configured`, `config_invalid` and
+`base_not_found` are the same code. Issue templates there come from `issue templates`. See "Lite and full clones".
 
 ```json
 {"version": 1, "base_branch": "main", "delivery": {"mode": "pr"},
@@ -130,11 +162,16 @@ Status labels: `status:ready`, `status:in-progress`, `status:in-review`, `status
 
 | Command | Purpose |
 |---|---|
-| `env check` | tools, account, permission, repository, config, missing labels, git identity, `tmp_dir` |
+| `clone state` | what the open folder is: `empty`, `not_empty`, `full`, `lite`; no network, creates nothing, works without a repository |
+| `clone check (--repo R \| --repo-file F) [--account LOGIN]` | the repository as the account sees it, its size, free space; changes nothing |
+| `clone run (--repo R \| --repo-file F) --mode lite\|full [--account LOGIN] [--ignore-space]` | make the empty open folder a lite clone, with `full` convert it right away |
+| `clone convert [--ignore-space]` | a lite clone made by the plugin becomes a full one in place |
+| `env check` | tools, account, permission, repository, config, missing labels, git identity, `tmp_dir`, clone kind (`clone`; in a lite clone also `lite`) |
 | `account list` / `account use LOGIN` | logged-in accounts with their permission on this repo / bind one to this repo |
 | `project setup [--mode pr\|direct] [--base B] [--check CMD ...] [--review-rules]` | write config, issue templates, optional rules file; create missing labels; report `files_to_commit` |
 | `issue list [--status S] [--kind K] [--mine] [--milestone M]`, `issue get N` | read; `get` includes comments, parent, sub-issues, blocked-by |
 | `issue search --text T` | possible duplicates, open and closed |
+| `issue templates` | the issue templates to draft with: those of the project (in a lite clone copied from GitHub), else those of the plugin |
 | `issue create --kind K --title T --body-file F [--parent N] [--blocked-by N ...] [--milestone M] [--ready]` | |
 | `issue edit N [...]`, `issue status N --to ready\|in-progress\|in-review\|blocked\|none`, `issue comment N --body-file F`, `issue close N --reason completed\|not-planned` | |
 | `work begin --issue N` or `work begin --kind chore\|docs --title T` (`--carry`: take leftovers of a delivered branch along; `--continue`: fetch and go on with the issue's branch from GitHub) | branch from the newest base, carrying uncommitted changes; assigns the issue, `status:in-progress` |
@@ -574,3 +611,250 @@ not named yet. No network: no event and no noise.
 
 The orchestrator assigns without asking the user first (their decision). Rules for the skill: only `status:ready`; related to what a worker does or has in its present session -> that worker, queued when it is busy, even while others are idle; related to nobody -> an idle worker, `--fresh` unless its session is empty; urgent (critical, or the user says so) -> any idle
 worker, with a summary of the related work in `take --note-file`; no idle one -> `queue --first`. A running issue is never interrupted.
+
+## Lite and full clones (0.7)
+
+Product view: `design.md` section 17. A repository that was cloned in full before works as in 0.6; "What a full clone newly passes through" lists all it meets. State is kept in git config and
+derived again after any interruption. Nothing new runs in the background.
+
+| Module | Job |
+|---|---|
+| `clonestate` (new) | What the open folder is; whether a repository is lite; the table `LITE_BLOCKED` and the guard; the only reader and writer of `orc.clone` and `orc.clone-step`. Local git config only: no network, no `gh`; `classify` and `kind` write nothing |
+| `clonecmd` (new) | `clone state\|check\|run\|convert`: the checks, the four local steps of a lite clone, the conversion. Does not decide what lite may do, reads no config |
+| `githubfiles` (new) | A file, or the listing of a folder, of the repository on a branch as GitHub has it, with the repository's account. No git call; what it reads is returned as it is |
+| `cli` | Group `clone`; calls the guard once |
+| `config` | `_read_from` takes the GitHub route in a lite clone |
+| `project` | `env check`: `clone`, `lite`, `conversion_unfinished`; no identity problem in lite |
+| `account` | `resolve_for`, `permission_of`; `repository_info` is public. `_resolve`, `resolve`, `git_network`, `require_write` are as in 0.6 |
+| `remotes` | `repository_from_text`, `secrets_in`. `parse_github_remote` is as in 0.6 |
+| `issuecmd` | `issue templates` |
+
+`clonestate` imports nothing that imports it. No other module changed: delivery, review, dispatch, team, workers, sync, the question page and the hooks are the code of 0.6.
+
+```python
+# clonestate
+IGNORED_ENTRIES = (".claude", ".DS_Store", "Thumbs.db", "desktop.ini")
+LITE_BLOCKED = {"work": ("begin", "sync"), "review": ALL, "submit": ALL, "dispatch": ALL, "worker": ALL,
+                "team": ("start", "stop", "restart", "remove", "self-check"), "project": ("setup",)}
+def classify(folder=None) -> dict           # the result of `clone state`, without "ok"
+def kind(root) -> "full" | "lite"           # remembered per process and folder
+def is_lite(root) -> bool
+def lite_details(root) -> {"made_by": "plugin" | "hand", "resume": None | "create" | "convert"}
+def step(root) -> "fetch" | "files" | None  # how far a conversion has come
+def refuse_in_lite(group, command)          # raises OrcError("lite_clone")
+def mark_lite(root); def set_step(root, step)   # step: "fetch" | "files"
+def unmark(root)                            # removes orc.clone, then orc.clone-step; a failed removal raises git_failed
+def forget()                                # drop what kind() remembers; every write of a mark calls it
+
+# githubfiles
+def read(root, branch, path) -> "str | None"   # None: the branch has no such file. Raises base_not_found, and what account.gh raises
+def listing(root, branch, folder) -> list      # [{"name", "type": "file" | "dir", "size"}]; [] when there is no such folder
+```
+
+### Terms
+
+- **Lite clone**: `git init` + `orc.clone = lite` + `remote origin` + `orc.account`. No refs, no objects, no working files, and no command ever fetches into it. What the plugin reads from the repository there
+  comes from GitHub through `gh`, as the repository's account. *Made by the plugin*: `git config orc.clone` is `lite`. *Made by hand*: no `orc.clone`, and all of git's own marks of a light clone together:
+  `remote.origin.promisor` true, a `remote.origin.partialclonefilter`, `core.sparseCheckout` true, on a shallow repository. Both are lite for the guard and for reading; only the first can be converted.
+- **Full clone**: every other repository. `orc.clone = full` makes it one whatever git's marks say: the way out for somebody who writes code in a light clone of their own.
+- **Marks**: `orc.clone` (`lite` | `full`) and `orc.clone-step` (`fetch` | `files`, only while a conversion is under way), both `git config --local`, so shared by all worktrees. A full clone made by the plugin
+  is a lite clone that was converted and has neither.
+- **Resume** (lite clones of the plugin only): `create` when there is no `remote.origin.url` yet, `convert` when `orc.clone-step` is set.
+
+### Classifying a folder (`clonestate.classify`)
+
+In this order:
+
+1. `git rev-parse --show-toplevel --is-shallow-repository` fails: the state is `full` with `root: null` when `git rev-parse --git-dir` succeeds (a bare repository or the inside of `.git`), or when the folder or
+   one above it has a `.git`, whatever git makes of it (a repository that is damaged or belongs to another user of the computer). The next command says what is wrong, and nothing is ever put there.
+   Otherwise the folder is listed: only names of `IGNORED_ENTRIES`, compared without case, -> `empty`; anything else -> `not_empty` with `entries`, the first 5 in sorted order. A folder that cannot be
+   listed: `folder_not_found`.
+2. One `git config -z --get-regexp` for `orc.clone`, `orc.clone-step`, `remote.origin.promisor`, `remote.origin.partialclonefilter` and `core.sparsecheckout`, without a scope option, so that the worktree's own
+   config file counts (git keeps `core.sparseCheckout` there). `orc.clone` = `full` -> `full`; = `lite` -> `lite`, plugin; no `orc.clone`, all three marks of git, and shallow -> `lite`, hand; anything else -> `full`.
+3. `repository`: `remotes.repository_name`, `null` when that raises.
+4. Lite: `resume` as under "Terms".
+5. Not lite, no `repository`, and the folder is blank: `empty` with `root: null`. Blank is what `git init` leaves in an empty folder and nothing more: the folder is the top level, `.git` is its only entry
+   beside `IGNORED_ENTRIES`, HEAD has no commit, there is no ref and no remote. A `clone run` that ended right after its `git init` leaves that, and the next run finishes it like any empty folder.
+
+So `git init` with anything of its own (a file, a commit, a ref, a remote that is not a GitHub repository) is `full` with `repository: null` (the errors `no_origin_remote` and `not_github_remote` come from
+`env check` as before), an empty folder inside another repository is `full` with a `root` that is not `folder`, and a clone with one or two of git's marks is `full`. One case is not told apart: a `.git` that a
+kill inside `git init` itself left half made is a repository that git refuses, so `full` with `root: null`. `kind(root)` is step 2 alone; it asks `--is-shallow-repository` only when the three marks are all
+there, so a full clone costs one git process.
+
+### Commands and results
+
+Paths in results are absolute. `-C FOLDER` works as for every command.
+
+**`clone state`** -> `{"state": "empty" | "not_empty" | "full" | "lite", "folder", "root": path | null, "repository": "owner/repo" | null}`, with `entries` (only `not_empty`) and
+`lite: {"made_by": "plugin" | "hand", "resume": null | "create" | "convert"}` (only `lite`).
+
+**`clone check`** asks GitHub and changes nothing ->
+`{"repository", "url", "private", "default_branch", "permission", "can_write", "account": {"login", "source"}, "size_kb": n | null, "free_bytes": n | null, "needed_bytes": n | null, "enough_space": bool | null, "state", "warnings"}`.
+- The repository is named by `owner/repo`; by any `http(s)` address on `github.com` or `www.github.com`, with or without the scheme (the first two parts of the path count and a final `.git` is dropped, so the
+  page of an issue will do); or by an ssh remote, host aliases included as `parse_github_remote` takes them. The name must match `[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+` (an owner never begins with
+  `-`, which `gh` would read as an option) and its second part is not `.` or `..`. Text with whitespace inside it, or an address that `urlsplit` refuses: `repository_not_recognised`, without details.
+  `--repo-file` is for text that may hold a token.
+- A password in the address is dropped and registered with `core.register_secret`; so is a user name that cannot be the name of a GitHub account (`[A-Za-z0-9_-]`, at most 39 characters; GitHub's tokens
+  are longer), because a token is often put there. A possible login is kept: masking it would hide that account's name in every later result. Warning `address_had_secret`. The input is never echoed, also
+  not in errors.
+- The account: `resolve_for(name, --account)`, see "Accounts"; `--account` against a `GH_TOKEN` of another account is `account_conflict`.
+- One `gh repo view <name> --json nameWithOwner,url,defaultBranchRef,viewerPermission,isPrivate,diskUsage` with the token of the resolved account. An error of `gh` here carries `login`, so that the user hears
+  which account could not see the repository. No default branch: `repo_empty`.
+- `size_kb` is `diskUsage`. `needed_bytes` = `size_kb * 1024 * 2 + teamplace.SPARE_BYTES` (2 GB); `enough_space` compares it with `free_bytes` of the open folder's drive; `null` for what is unknown.
+- `state` is `classify()` of the open folder at that moment. A permission below write is still `ok`, with the warning `no_write_permission`.
+
+**`clone run`** ->
+`{"mode": "lite" | "full", "clone": "lite" | "full", "created": bool, "repository", "root", "default_branch", "account": {"login", "source"}, "permission", "converted": null | {"branch", "commit", "files", "resumed"}, "warnings"}`.
+1. Without touching the folder, in this order: the name; `classify` of the folder, **before any network call**, because the account that an unfinished lite clone of ours has bound must be known first;
+   `resolve_for(name, --account or that account)`, with the warning `account_kept` (`login`) when the kept account is the one used; the view of `clone check` (`repo_empty`); and for `full` the space
+   check: `not_enough_space` with `free`, `needed` (the full clone alone) and `spare`. The space check is skipped with `--ignore-space`, and when the folder is a lite clone that has the history
+   already (its step is `files`, or it has a commit).
+2. The folder must be `empty`, or a lite clone of the plugin without a commit whose origin is missing or names the same repository (then `created: false`). `not_empty` -> `folder_not_empty` (`entries`); anything
+   else, a `full` with `root: null` included -> `folder_already_project` (`repository`, `root`).
+3. `git init --quiet -b <default branch>` when the state is `empty` (it fails: `folder_not_writable`; over the blank `.git` of an earlier run git completes what is there); `orc.clone = lite`;
+   `git remote add origin https://github.com/<owner>/<repo>.git`; `orc.account = <login>` unless the source is `env`. Each of the last three is skipped when it is done. Git contacts nobody. A run
+   that dies after any of the four is finished by the next one.
+4. `--mode full`: the conversion below, from its fetch on. When it fails, the error carries `left_as: "lite"` and `repository`, and the lite clone stays.
+
+**`clone convert`** makes a lite clone of the plugin a full one in place; run it as a background command ->
+`{"clone": "full", "already_full": bool, "resumed": bool, "repository", "branch": name | null, "commit", "files": n | null, "warnings"}`. `branch` is the branch HEAD is on, `null` for a detached HEAD.
+1. `kind` is `full`: `already_full: true`, `files: null`, `branch` and `commit` of what is there; nothing else happens. Made by hand: `lite_not_convertible`.
+2. `account.gh` views the repository for the default branch (`repo_empty`) and the size; space as in `clone run`, skipped as well when the history is here already (the step is `files`, or there is a commit).
+3. A commit is there and the step is not `files`: no run of ours put it there, somebody got the source with git itself, and the working folder is theirs. `set_step(fetch)`, the fetch of step 4,
+   `git remote set-head origin <default>`, `unmark`. No collision check, no file is written, no upstream is set. Done.
+4. Otherwise, unless the step is `files` already: `set_step(fetch)`. Then always `account.git_network(root, ["fetch", "--quiet", "origin"])`: the remote's own refspec, so all branches, and tags as git follows them.
+5. Unless the step was `files` on entry: the paths of `git ls-tree -r --name-only -z origin/<default>` against what lies in the folder outside `.git`, without case when `core.ignorecase`. A file with the name of a
+   tracked file, a file where a folder is needed, or a folder where a file is needed (a link to a folder counts as a file) -> `clone_file_collision` with `files` (the first 20) and `count`; nothing was written.
+   Then `set_step(files)`. A step is never moved back from `files` to `fetch`: a fetch that fails in a resumed run would otherwise make the next run take the files the plugin wrote for somebody else's.
+6. HEAD unborn: `git symbolic-ref HEAD refs/heads/<default>` and `git update-ref -m "clone: from <url>" refs/heads/<default> origin/<default>`. No index file yet: `git read-tree HEAD` into a temporary index
+   (`tempindex.TemporaryIndex`), which is then renamed to `.git/index`; a run that is killed meanwhile leaves no lock.
+7. Git LFS, only when `filter.lfs.process` or `filter.lfs.smudge` is configured and a `.gitattributes` of HEAD has `filter=lfs`: `account.git_network(root, ["lfs", "fetch", "origin", "HEAD"])`, one request
+   for all of them instead of one per file in the next step.
+8. `account.git_network(root, ["checkout-index", "--all", "--quiet"], check=False)`, through the network runner because Git LFS may still download. It writes the files that are missing and never overwrites
+   one that exists. Without `--index`: with it git holds `index.lock` for as long as the files take, and a killed run would leave that lock to stop every later one. Then
+   `gitrepo.git_on_index(["update-index", "--refresh"], check=False)` brings the index up to date.
+9. `git ls-files --deleted` not empty: the marks stay, and the error is `clone_path_too_long` or `clone_invalid_path` (`files`: the first 20, `count`) when git named paths that this computer cannot hold
+   (running again never helps there), else `clone_files_missing` (`count`, `files`: the first 20, `details`: what git said, at most 2000 characters). The same two path errors can come from step 6.
+10. Tracked files that `git ls-files --modified` names go into the warning `files_differ_after_resume` (`count`, `files`), on any conversion: half written when an earlier run was cut off, or put there
+    while this one ran. They are left alone. A refresh that could not take the lock because of an `index.lock` left by another git: the files are complete all the same, with the warning `index_locked` (`path`).
+11. `git remote set-head origin <default>` (git before 2.48 does not create `origin/HEAD` on fetch); `git branch --quiet --set-upstream-to=origin/<default> <the branch HEAD is on>`, skipped on a detached
+    HEAD (that branch, not `<default>`: the default branch may have got another name since an earlier run began); then `unmark(root)`: `orc.clone` first, then `orc.clone-step`. A removal that fails raises
+    `git_failed` (`command`, `details`), and the clone is still lite. `files` is the number of tracked files; `resumed` says that a step was set on entry.
+
+Never deleted and never overwritten: any file in the folder, `.git/orc`, `orc.account`. `orc.clone` goes after everything else, so an interruption before that leaves a lite clone and the same command goes on;
+one between the two removals leaves a full clone with a step that nothing reads any more. A run that finds a commit checked out keeps it: the branch is not moved to what the new fetch brought.
+
+**`issue templates`** -> `{"source": "project" | "plugin", "branch": name | null, "folder", "files": [{"name", "path"}], "warnings"}`.
+- Lite: `githubfiles.listing(root, <default branch>, ".github/ISSUE_TEMPLATE")`, then `read` for each file whose name ends in `.md`, `.yml` or `.yaml` and is not `config.yml`: those of at most 100 KB, and of
+  these the first 10 by name. They are written to `tmp_dir/issue-templates/`, which is emptied first, as `<n>.<ext>` (the project's name may be one that this computer gives to no file); `name` in the result
+  is the project's name, `path` the copy. `branch` is that default branch. Templates left out for size or number: warning `templates_left_out` (`names`: the first 20, `count`). It runs in a thread joined
+  after 20 s, like the people list of `inbox start`; `gh` is never killed. No usable template: `source: "plugin"` with the plugin's `templates/issue-templates`, `branch: null`. A failure or the timeout:
+  the same, with the warning `templates_not_read` (`cause`).
+- Full: the same names in `<root>/.github/ISSUE_TEMPLATE` of the working folder, the plugin's folder when there are none; `branch: null`; no network. Skills read the working folder themselves in a full clone, as in 0.6,
+  and call this command only when `clone` is `lite`.
+
+**`env check`**: `"clone": "full" | "lite"`, and in a lite clone `"lite": {"made_by", "resume"}`. There the problem `git_identity_missing` is not raised (`identity` is still reported: nothing is ever committed
+in a lite clone), and `resume: "convert"` adds the warning `conversion_unfinished` (`step`). Problems about the remote address, `.netrc` and `http.extraheader` are raised as in a full clone, because `require_write` checks them too.
+
+**Reading from GitHub** (`githubfiles`): `gh api repos/{owner}/{repo}/contents/<path> --method GET -f ref=<branch>` through `account.gh`, which sets `GH_REPO`, from which `gh` fills the placeholders; the branch
+travels as a field, so nothing of it is quoted here. `read` adds `-H "Accept: application/vnd.github.raw+json"`. Exit 0: the text. `HTTP 404` with `No commit found for the ref`: `base_not_found`. Any other
+`HTTP 404`: `None` (`listing`: `[]`, also when the path names a file; links and submodules are left out). Everything else: the usual error of `gh`. `config.last_known` is unchanged and returns `None` in a lite clone
+(nothing was ever fetched); its only caller, `worker check`, is refused there.
+
+### The guard
+
+`cli._run` calls `clonestate.refuse_in_lite(group, command)` between parsing and the command's function; this is the only call, and the modules for delivery, dispatch and the team do not know about lite clones.
+A pair outside `LITE_BLOCKED` returns at once, without a git call. A pair inside it asks `is_lite` for the folder the command runs in (`-C` included); a full clone, or no repository at all, returns, and the
+command reports what it has to. In a lite clone: `lite_clone` with `command`, `made_by` and `way_out` (`"clone convert"`; `null` for one made by hand, whose message names its own two ways out). The command's module
+was imported and its parser built, its function never ran: nothing changes on the computer or on GitHub, no `gh`, no network.
+
+| In a lite clone | Commands |
+|---|---|
+| Run | `clone` (all), `env check`, `account list`, `account use`, `inbox` (all, those of the hooks included), `issue` (all), `work status`, `team status` (read only; `own_team` is false, since no team can be started) |
+| Refused | `work begin`, `work sync`; `review`, `submit`, `dispatch`, `worker` (all); `team start`, `stop`, `restart`, `remove`, `self-check`; `project setup` |
+
+Skills: step "1b. Folder" of `references/common.md` runs `clone state` once per session, between the tools and the question page, and asks in the chat for an empty folder (there is no page without a project):
+at most two rounds, with `clone check` between them always, also when the user named the repository and the copy without being asked. Everything said in the second round comes from its result.
+Each skill has one paragraph about the lite clone. The worker skill does not do step 1b; it handles `not_git_repo` and `lite_clone`.
+
+### Errors and warnings
+
+Messages are Vietnamese, as everywhere. New codes:
+
+| Code | Where | Details |
+|---|---|---|
+| `lite_clone` | the guard | `command`, `made_by`, `way_out` |
+| `folder_not_found` (as for `-C`) | `clone state`, `check`, `run`: the open folder cannot be listed | `folder`, `details` |
+| `repository_not_recognised` | `clone check`, `run` | none, never the input |
+| `not_github_address` | `clone check`, `run` | `host` |
+| `folder_not_empty` | `clone run` | `entries` |
+| `folder_already_project` | `clone run` | `repository`, `root` |
+| `folder_not_writable` | `clone run` | `folder`, `details` |
+| `lite_not_convertible` | `clone convert` | none |
+| `clone_file_collision` | `clone convert`, `clone run --mode full` | `files`, `count` |
+| `clone_files_missing` | `clone convert`, `clone run --mode full` | `files`, `count`, `details` (at most 2000 characters) |
+| `clone_path_too_long` | `clone convert`, `clone run --mode full`: a path longer than the computer allows | `files`, `count` |
+| `clone_invalid_path` | `clone convert`, `clone run --mode full`: a name the computer gives to no file | `files`, `count` |
+| `address_had_secret` (warning) | `clone check`, `run` | none |
+| `account_kept` (warning) | `clone run`: the account of an earlier run in the folder is used again | `login` |
+| `files_differ_after_resume` (warning) | `clone convert`, `clone run --mode full` | `files`, `count` |
+| `index_locked` (warning) | `clone convert`, `clone run --mode full`: the files are complete, a foreign `index.lock` is in `.git` | `path` |
+| `conversion_unfinished` (warning) | `env check` | `step` |
+| `templates_not_read` (warning) | `issue templates` | `cause` |
+| `templates_left_out` (warning) | `issue templates` | `names`, `count` |
+
+Existing codes used here: `gh_not_logged_in`, `account_not_logged_in`, `account_choice_required` (with `accounts` beside `logins`), `account_conflict` (`clone check` and `clone run`: `--account` against a
+`GH_TOKEN` of another account; `bound_login`, `environment_login`), `repo_not_accessible` and the other errors of `gh` (with `login` in `clone check` and `clone run`), `repo_empty`, `not_enough_space` (`needed`
+without the spare room, which is in `spare`), `no_write_permission` (a warning in `clone check` and `clone run`), `git_failed` (`clone convert`: a mark could not be removed), `base_not_found`,
+`config_invalid`, `not_configured`, `network_unreachable`, `git_auth_failed`, `git_network_failed`, `netrc_overrides_account`, `http_header_overrides_account`. Every error of `clone run --mode full` that the
+conversion raises carries `left_as: "lite"`.
+
+### State
+
+| State | Lives in | Owner |
+|---|---|---|
+| Lite or full | `git config orc.clone`, else derived from git's own marks | `clonestate` |
+| Conversion under way | `git config orc.clone-step` | `clonestate`, written for `clonecmd` only |
+| Account of the repository | `git config orc.account`, as in 0.6 | `account` |
+| Config and issue templates in a lite clone | GitHub; nothing on disk but the template copies in `tmp_dir` | `config`, `issuecmd` |
+| Questions, reports, uploads | `<shared_dir>/inbox`, as in 0.6; a conversion leaves it alone | `inboxlib` |
+
+From an empty folder to the first bug: `clone state` -> chat -> `clone check` -> chat -> `clone run --mode lite` (local git commands; `gh` for the accounts, the token and the repository) -> `inbox start`, `inbox wait` ->
+`env check` (config through `githubfiles`) -> a report arrives -> `issue search` -> `issue templates` -> `inbox ask`, `wait` -> `issue create` -> `inbox resolve --done`. Git contacts GitHub zero times. From lite to
+full: one fetch and one `checkout-index` through `git_network`, with one `lfs fetch` before the latter where the project uses Git LFS; everything else local.
+
+### What a full clone newly passes through
+
+| Path | New work in a full clone | `gh` calls | Network |
+|---|---|---|---|
+| `clone state`, once per session | local git only: `rev-parse`, `config --get-regexp`, and the origin for the name | 0 | 0 |
+| A command in `LITE_BLOCKED` | 1 git process (`config --get-regexp`), remembered for the process | 0 | 0 |
+| Any command that loads the config, `env check` | the same process; `env check` gains `clone: "full"` | 0 | 0 |
+| `issue`, `inbox`, hooks, `account`, `work status`, `team status` | nothing: the guard returns before any git call | 0 | 0 |
+
+Results cannot change: the guard raises only when `kind` is `lite`; `config._read_from` branches on the same value and its other branch is the code of 0.6 (fetch, then read from `origin/<branch>`); `env check` adds
+a key, and drops a problem only for `lite`. A clone is `lite` only with `orc.clone = lite` or with all of git's marks, and `orc.clone = full` overrides the latter. None of the new code runs in a hook or inside
+the loops of `inbox wait` and `worker wait`: the guard runs once when the process starts. A lite clone pays one or two `gh api` calls per config load where a full clone pays one `git fetch` per branch.
+
+### Tests
+
+- `test_clonestate`: every kind of folder (empty, with stray files, `git init` alone and with something more, a repository that git refuses, full, linked worktree, submodule, bare, lite of the plugin, interrupted,
+  by hand, two of three marks, `orc.clone = full`); a full clone costs one git process.
+- `test_clone`: every way to name a repository, a token in the address, `clone check` (several accounts, one that GitHub stops, a token in the environment), lite and full from an empty folder (compared with
+  `git clone` of the same remote), a run that ended right after `git init`, too little space, a failing download, conversion, collisions, an interrupted conversion, a lock left by a killed git, a mark that
+  cannot be removed, source the user fetched with git itself, a clone made by hand. A path that is too long and a name that cannot be run on Windows only; the Git LFS case needs `git-lfs` on the computer
+  and uses a remote on disk.
+- `test_lite_limits`: every pair of `LITE_BLOCKED` is refused in a lite clone with files, GitHub state and `gh` calls unchanged; the same pairs get past the guard in a full clone; everything else stays open.
+- `test_issue_templates`; added cases in `test_config`, `test_project`, `test_inbox_report`; `test_git_auth`: with another account in the machine's own git helper, a full clone from an empty folder sends only the
+  chosen account's token, and a lite clone lets git send no request at all.
+- `test_full_unchanged`: the `gh` calls of `env check`, `issue list`, `issue create`, `work begin`, the review, `submit commit`, `submit deliver` and `dispatch plan` in a full clone equal a list written down from 0.6.0.
+- `helpers.EmptyFolderTestCase`: a folder with only `.claude/`, no repository around it; the fake `gh` answers `contents/...` and `diskUsage`.
+- Browser: a report with a picture from a lite clone, through reload, sending, confirmation and the next empty form. Sandbox: scenarios `lite` and `full_from_empty`, run after the others, one at a time; `lite` adds
+  an unknown key to `.github/orchestrator.json` on the main branch for a moment and removes it.
+
+What is not covered: `design.md` 17.8.
+
+### Left out on purpose
+
+Progress of a long conversion (it is a background command; the skill says that it may take long); converting a light clone made by hand; a way from full back to lite; choosing the repository from a list;
+putting a project into a folder that has files, or into a subfolder.

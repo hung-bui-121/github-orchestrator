@@ -1,9 +1,13 @@
 """Command group `issue`."""
 
+import os
 import re
+import shutil
+import threading
 
-from . import account, gitrepo, issuemedia, issues, publishing, secretgate, text, verification
-from .core import OrcError, read_text, warning
+from . import account, clonestate, config, githubfiles, gitrepo, issuemedia, issues, publishing, secretgate, text, verification
+from .core import OrcError, read_text, warning, write_bytes
+from .project import ISSUE_TEMPLATES_DIR, ISSUE_TEMPLATES_PATH
 
 LIST_LIMIT = 200
 SEARCH_LIMIT = 20
@@ -12,6 +16,14 @@ SEARCH_MAX_WORDS = 10
 SEARCH_MAX_WORD_LENGTH = 20
 CLOSE_REASONS = {"completed": "completed", "not-planned": "not planned"}
 NO_STATUS = "none"
+TEMPLATE_SUFFIXES = (".md", ".yml", ".yaml")
+TEMPLATE_CHOOSER = "config.yml"  # GitHub's settings for the page that offers the templates, not a template
+MOST_TEMPLATES = 10
+MOST_TEMPLATE_BYTES = 100 * 1024
+MOST_NAMES_TOLD = 20
+# Claude waits, and without them the plugin's own templates do. Three calls of gh and one for each template, about a second each.
+TEMPLATES_TIMEOUT = 20
+TEMPLATES_FOLDER = "issue-templates"
 PEOPLE_QUERY = """query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     assignableUsers(first: 100, after: $endCursor) { nodes { login name } pageInfo { hasNextPage endCursor } }
@@ -39,6 +51,7 @@ def register(_group_name, parser):
     command.set_defaults(func=search)
 
     commands.add_parser("people").set_defaults(func=list_people)
+    commands.add_parser("templates").set_defaults(func=templates)
 
     command = commands.add_parser("media")
     _add_number(command)
@@ -216,6 +229,87 @@ def search(args):
     raw = account.gh_json(gitrepo.repo_root(), ["issue", "list", "--state", "all", "--limit", str(SEARCH_LIMIT),
                                                 "--search", query, "--json", issues.SUMMARY_FIELDS])
     return {"issues": [issues.summary(item) for item in raw]}
+
+
+# --- templates --------------------------------------------------------------------------------------------------------
+
+
+def templates(_args):
+    """The issue templates to draft with: those of the project, else those of the plugin. A full clone has them in the working
+    folder; a lite clone has no file of the project, so they are copied from the default branch on GitHub."""
+    root = gitrepo.repo_root()
+    if clonestate.is_lite(root):
+        return _templates_from_github(root)
+    folder = os.path.join(root, *ISSUE_TEMPLATES_PATH.split("/"))
+    names = _template_names(os.listdir(folder)) if os.path.isdir(folder) else []
+    return _templates_in(folder, names, "project") if names else _plugin_templates([])
+
+
+def _template_names(names):
+    return sorted(name for name in names if name.lower().endswith(TEMPLATE_SUFFIXES) and name.lower() != TEMPLATE_CHOOSER)
+
+
+def _templates_in(folder, names, source):
+    return _templates(source, folder, [{"name": name, "path": os.path.join(folder, name)} for name in names])
+
+
+def _templates(source, folder, files, branch=None, warnings=()):
+    return {"source": source, "branch": branch, "folder": folder, "files": files, "warnings": list(warnings)}
+
+
+def _plugin_templates(warnings):
+    folder = os.path.normpath(ISSUE_TEMPLATES_DIR)
+    return dict(_templates_in(folder, _template_names(os.listdir(folder)), "plugin"), warnings=warnings)
+
+
+def _templates_from_github(root):
+    """After the timeout gh is left to end by itself: killing it can cost the user's login, see ghtool.run_gh."""
+    answers = []
+
+    def ask():
+        try:
+            answers.append(_download_templates(root))
+        except OrcError as exc:
+            answers.append(exc.code)
+        except Exception:  # whatever it was, the plugin's templates do
+            answers.append("internal_error")
+    thread = threading.Thread(target=ask, daemon=True)
+    thread.start()
+    thread.join(TEMPLATES_TIMEOUT)
+    answer = answers[0] if answers else "timeout"
+    if isinstance(answer, str):
+        return _plugin_templates([warning("templates_not_read", "Chưa đọc được mẫu issue của dự án trên GitHub nên dùng mẫu có "
+                                          "sẵn của plugin.", cause=answer)])
+    branch, contents, left_out = answer
+    warnings = []
+    if left_out:
+        warnings.append(warning("templates_left_out", "Có %d mẫu issue của dự án không được đọc, vì file lớn hơn %d KB hoặc vì "
+                                "dự án có hơn %d mẫu: %s." % (len(left_out), MOST_TEMPLATE_BYTES // 1024, MOST_TEMPLATES,
+                                                             ", ".join(left_out[:MOST_NAMES_TOLD])),
+                                names=left_out[:MOST_NAMES_TOLD], count=len(left_out)))
+    if not contents:
+        return _plugin_templates(warnings)
+    folder = os.path.join(gitrepo.tmp_dir(root), TEMPLATES_FOLDER)
+    shutil.rmtree(folder, ignore_errors=True)
+    files = []
+    for number, name in enumerate(sorted(contents), 1):
+        # Under a name of our own: the project's may be one that this computer cannot give to a file.
+        path = os.path.join(folder, "%d%s" % (number, os.path.splitext(name)[1].lower()))
+        write_bytes(path, contents[name].encode("utf-8"))
+        files.append({"name": name, "path": path})
+    return _templates("project", folder, files, branch, warnings)
+
+
+def _download_templates(root):
+    """(default branch, {file name: text}, names left out) of the project's templates on GitHub; nothing when it has none."""
+    branch = config.default_branch(root)
+    sizes = {entry["name"]: entry["size"] for entry in githubfiles.listing(root, branch, ISSUE_TEMPLATES_PATH)
+             if entry["type"] == "file"}
+    names = _template_names(sizes)
+    wanted = [name for name in names if sizes[name] <= MOST_TEMPLATE_BYTES][:MOST_TEMPLATES]
+    contents = {name: githubfiles.read(root, branch, ISSUE_TEMPLATES_PATH + "/" + name) for name in wanted}
+    return (branch, {name: content for name, content in contents.items() if content is not None},
+            [name for name in names if name not in wanted])
 
 
 # --- writing ----------------------------------------------------------------------------------------------------------

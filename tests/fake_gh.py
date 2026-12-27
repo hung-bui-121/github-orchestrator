@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import uuid
@@ -20,7 +21,10 @@ ISSUE_FIELDS = ("number title state labels assignees milestone url updatedAt bod
                 "parent subIssues blockedBy").split()
 # The fields of the real command that this fake can answer.
 PR_FIELDS = "number url baseRefName headRefName isCrossRepository title body state assignees headRefOid commits".split()
-REPO_FIELDS = ("nameWithOwner", "url", "defaultBranchRef", "viewerPermission", "isPrivate")
+REPO_FIELDS = ("nameWithOwner", "url", "defaultBranchRef", "viewerPermission", "isPrivate", "diskUsage")
+DISK_USAGE_KB = 70
+REMOTE_FOLDER = "remote.git"  # beside the state file: the repository that plays GitHub for git
+RAW_CONTENT = "Accept: application/vnd.github.raw+json"
 TIMESTAMP = "2026-01-01T00:00:00Z"
 ATTACHMENT_TYPES = {".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image", ".webp": "image", ".svg": "image",
                     ".mp4": "video", ".mov": "video", ".webm": "video"}
@@ -208,10 +212,13 @@ class FakeGh(object):
         return self.login + "\n"
 
     def api_repos(self, args):
-        """`gh api repos/OWNER/REPO/...`: a branch, its rulesets and classic protection, an issue, a comment, who may write."""
-        (path,), flags = parse(args, ("--jq", "--method", "--input"), ("--paginate",))
+        """`gh api repos/OWNER/REPO/...`: a branch, its rulesets and classic protection, an issue, a comment, who may write, a
+        file or a folder of a branch. `{owner}/{repo}` stands for GH_REPO, as in the real gh."""
+        (path,), flags = parse(args, ("--jq", "--method", "--input", "-H", "-f"), ("--paginate",))
         _, owner, name, rest = path.split("/", 3)
-        repo = self.repo("%s/%s" % (owner, name))
+        repo = self.repo(None if (owner, name) == ("{owner}", "{repo}") else "%s/%s" % (owner, name))
+        if rest.startswith("contents/"):
+            return self.api_contents(unquote(rest[len("contents/"):]), flags)
         if rest.startswith("issues/"):
             return self.api_text(repo, rest[len("issues/"):], flags)
         if rest == "collaborators?per_page=100":
@@ -233,6 +240,35 @@ class FakeGh(object):
         if protection is None:
             raise GhError("gh: Branch not protected (HTTP 404)")
         return protection
+
+    def api_contents(self, path, flags):
+        """A file (as it is, when asked so) or the entries of a folder, read from the repository that plays GitHub for git."""
+        assert last(flags, "--method") == "GET", flags  # with a field gh would send POST otherwise
+        (field,) = flags["-f"]
+        assert field.startswith("ref="), field
+        branch = field[len("ref="):]
+        if self.in_remote(["rev-parse", "--verify", "--quiet", "refs/heads/" + branch]) is None:
+            raise GhError("gh: No commit found for the ref %s (HTTP 404)" % branch)
+        place = "refs/heads/%s:%s" % (branch, path)
+        kind = self.in_remote(["cat-file", "-t", place])
+        if kind is None:
+            raise GhError("gh: Not Found (HTTP 404)")
+        if kind.strip() == b"blob":
+            assert flags.get("-H") == [RAW_CONTENT], flags  # the plugin reads no file in any other form
+            return self.in_remote(["cat-file", "blob", place]).decode("utf-8")
+        entries = []
+        for line in self.in_remote(["ls-tree", "-l", "-z", place]).decode("utf-8").split("\0")[:-1]:
+            (_, entry_kind, _, size), name = line.split("\t")[0].split(), line.split("\t")[1]
+            entries.append({"name": name, "path": path + "/" + name, "type": {"blob": "file", "tree": "dir"}.get(entry_kind, "submodule"),
+                            "size": 0 if size == "-" else int(size)})
+        return entries
+
+    def in_remote(self, command):
+        """Output of git in the bare repository, or None when it fails."""
+        remote = os.path.join(os.path.dirname(self.env["ORC_FAKE_GH_STATE"]), REMOTE_FOLDER)
+        process = subprocess.run(["git", "--git-dir", remote, "-c", "core.quotepath=false"] + command, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return process.stdout if process.returncode == 0 else None
 
     def api_text(self, repo, name, flags):
         """An issue or one of its comments; PATCH replaces the body."""
@@ -265,7 +301,7 @@ class FakeGh(object):
         branch = repo["default_branch"]
         return select({"nameWithOwner": name, "url": "https://github.com/" + name,
                        "defaultBranchRef": {"name": branch or ""}, "viewerPermission": repo["permissions"][self.login],
-                       "isPrivate": repo.get("private", True)},
+                       "isPrivate": repo.get("private", True), "diskUsage": repo.get("disk_usage", DISK_USAGE_KB)},
                       last(flags, "--json"), REPO_FIELDS)
 
     def label_list(self, args):

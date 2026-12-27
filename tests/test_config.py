@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 
 import helpers
@@ -109,6 +110,93 @@ class LoadTest(helpers.RepoTestCase):
         with self.assertRaises(OrcError) as caught:
             config.load(self.repo)
         self.assertEqual(caught.exception.code, "repo_empty")
+
+    def test_a_full_clone_fetches_and_never_asks_for_the_file_itself(self):
+        pushed = self.push_upstream({config.CONFIG_PATH: json.dumps({"checks": ["make"]})})
+        settings, _ = config.load(self.repo)
+        self.assertEqual((settings["checks"], self.git("rev-parse", "origin/main")), (["make"], pushed))
+        self.assertEqual(self.github.calls("api"), [])
+
+
+class LiteLoadTest(helpers.EmptyFolderTestCase):
+    """A lite clone has nothing of the repository: every read asks GitHub for the file on the branch."""
+
+    def setUp(self):
+        super().setUp()
+        self.make_lite()
+        self.calls = len(self.github.calls())
+
+    def reads(self):
+        """The branches that were asked for the file since the lite clone was made, in order."""
+        found = []
+        for call in self.github.calls()[self.calls:]:
+            if call["args"][:2] == ["api", "repos/{owner}/{repo}/contents/.github/orchestrator.json"]:
+                self.assertEqual(call["args"][2:-1], ["--method", "GET", "-H", "Accept: application/vnd.github.raw+json", "-f"])
+                found.append(call["args"][-1])
+        return found
+
+    def assert_nothing_fetched(self):
+        self.assertEqual((self.git("for-each-ref"), self.git("count-objects"), sorted(os.listdir(self.repo))),
+                         ("", "0 objects, 0 kilobytes", [".claude", ".git"]))
+
+    def test_missing_file_gives_defaults_and_a_warning(self):
+        result = self.ok("env", "check")
+        self.assertEqual((result["config"]["base_branch"], result["config"]["checks"], self.warning_codes(result)),
+                         ("main", [], ["not_configured"]))
+        self.assertEqual(self.reads(), ["ref=main"])
+        self.assert_nothing_fetched()
+
+    def test_a_change_on_github_counts_at_the_next_command(self):
+        self.push_upstream({config.CONFIG_PATH: "\ufeff" + json.dumps({"delivery": {"mode": "direct"}, "issue": {"verify": ["bug"]}})})
+        result = self.ok("env", "check")
+        self.assertEqual((result["config"]["delivery"]["mode"], result["config"]["issue"]["verify"], result["warnings"]),
+                         ("direct", ["bug"], []))
+        self.push_upstream({config.CONFIG_PATH: json.dumps({"delivery": {"mode": "pr"}, "typo": 1})})
+        result = self.ok("env", "check")
+        self.assertEqual((result["config"]["delivery"]["mode"], self.warning_codes(result)), ("pr", ["config_unknown_key"]))
+        self.assert_nothing_fetched()
+
+    def test_only_the_base_branch_name_is_read_from_the_default_branch(self):
+        self.git("branch", "release/1.x", "main", cwd=self.remote)
+        self.push_upstream({config.CONFIG_PATH: json.dumps({"base_branch": "release/1.x", "checks": ["old"]})})
+        settings, warnings = config.load(self.repo)
+        self.assertEqual((settings["base_branch"], settings["checks"]), ("release/1.x", []))
+        self.assertEqual([(item["code"], item["branch"]) for item in warnings], [("not_configured", "release/1.x")])
+        self.push_upstream({config.CONFIG_PATH: json.dumps({"checks": ["new"]})}, branch="release/1.x")
+        settings, warnings = config.load(self.repo)
+        self.assertEqual((settings["base_branch"], settings["checks"], warnings), ("release/1.x", ["new"], []))
+        self.assertEqual(self.reads(), ["ref=main", "ref=release/1.x"] * 2)
+        self.assert_nothing_fetched()
+
+    def test_base_branch_that_does_not_exist(self):
+        self.push_upstream({config.CONFIG_PATH: '{"base_branch": "nope"}'})
+        with self.assertRaises(OrcError) as caught:
+            config.load(self.repo)
+        self.assertEqual((caught.exception.code, caught.exception.details), ("base_not_found", {"branch": "nope"}))
+        result = self.ok("env", "check")
+        self.assertEqual(([item["code"] for item in result["problems"]], result["ready"]), (["base_not_found"], False))
+
+    def test_damaged_file_never_falls_back_to_defaults(self):
+        for content in ("{", "[]", '{"delivery": {"mode": "x"}}'):
+            self.push_upstream({config.CONFIG_PATH: content})
+            with self.assertRaises(OrcError) as caught:
+                config.load(self.repo)
+            self.assertEqual(caught.exception.code, "config_invalid", content)
+
+    def test_github_cannot_be_asked(self):
+        self.github.fail("api repos/{owner}/{repo}/contents", "HTTP 502: Bad Gateway (https://api.github.com/repos/acme/demo)")
+        with self.assertRaises(OrcError) as caught:
+            config.load(self.repo)
+        self.assertEqual(caught.exception.code, "gh_failed")
+        self.github.works_again()
+        self.github.fail("api repos/{owner}/{repo}/contents", "error connecting to api.github.com")
+        result = self.ok("env", "check")
+        self.assertEqual([item["code"] for item in result["problems"]], ["network_unreachable"])
+
+    def test_nothing_that_was_seen_before_is_kept(self):
+        self.push_upstream({config.CONFIG_PATH: json.dumps({"checks": ["make"]})})
+        config.load(self.repo)
+        self.assertIsNone(config.last_known(self.repo))
 
 
 if __name__ == "__main__":

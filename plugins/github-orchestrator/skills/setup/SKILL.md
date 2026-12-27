@@ -12,6 +12,9 @@ description: >-
 
 `ROOT` = `${CLAUDE_PLUGIN_ROOT}`. Read `ROOT/references/common.md` and do its steps 1-3 first.
 
+**In a lite clone** (common.md, step 1b) run none of the commands below. Say: "Cài đặt dự án cần bản đầy đủ. Nhờ lead chạy cài đặt từ một bản đầy đủ, hoặc nói 'chuyển
+sang bản đầy đủ'."
+
 1. **Account.** Show which account this repository uses. When several are logged in and none is bound (`source` is not
    `repo`), let the user choose and run `account use <login>`. Show the name and email that commits will carry (`identity`); on a
    computer with work and private accounts the user should confirm them.

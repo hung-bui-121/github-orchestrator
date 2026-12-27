@@ -15,7 +15,9 @@ import unittest
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
 from chrome import Browser, find_browser  # noqa: E402
+import helpers  # noqa: E402
 from inbox_case import FIRST, SECOND, THIRD, CommandCase, wait_until  # noqa: E402
+from inbox_case import ORC  # noqa: E402
 from orclib.inboxlib import client  # noqa: E402
 
 A_AND_B = [{"label": "Lưu tạm trên máy", "description": "Làm thêm nửa ngày", "recommended": True}, {"label": "Đánh lại từ đầu"}]
@@ -339,6 +341,59 @@ class PageCase(CommandCase):
         page.wait(FORM + ".innerText.includes('Đã gửi cho điều phối')")
         answer, = self.answers()
         self.assertEqual((answer["fields"]["what"], answer["fields"]["assignee"], len(answer["files"])), ("nửa đầu, nửa sau", "binh", 1))
+
+    def test_a_report_from_a_lite_clone(self):
+        """The project is an empty folder that `clone run --mode lite` prepared: no source, and still the whole way of a bug report."""
+        self.env = {key: value for key, value in self.env.items() if key not in helpers.TOKEN_VARIABLES}
+        helpers.FakeGitHub(self.env["ORC_FAKE_GH_STATE"]).reset()
+        root = os.path.join(self.folder, "bản lite")
+        os.makedirs(os.path.join(root, ".claude"))
+        made = subprocess.run([sys.executable, ORC, "clone", "run", "--repo", helpers.REPOSITORY, "--mode", "lite"], cwd=root, env=self.env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual((made.returncode, made.stderr, json.loads(made.stdout)["clone"]), (0, b"", "lite"))
+        lite = {"cwd": root}
+
+        page = self.open_page(self.address(**lite))
+        page.run("$('empty-report').click()")
+        self.assertEqual(page.run("$('report-title').innerText.replace(/\\s+/g, ' ')"), "demo Báo lỗi")
+        page.run(SEND)  # nothing is filled in yet: the cursor goes to the first thing that is missing
+        page.type("Bấm Mua thì đứng máy")
+        page.run(FORM + ".querySelector('.level input[value=major]').click()")
+        page.choose_files(".drop input", self.media()[:1])
+        page.wait("document.querySelectorAll('.upload .thumb img').length === 1 && !%s.querySelector('.button.primary').disabled" % FORM)
+        page.run("window.old = true; location.reload()")  # the draft is still there
+        page.wait("!window.old && document.documentElement.dataset.view === 'page'")
+        page.wait("document.querySelectorAll('.upload .thumb img').length === 1")
+        self.assertEqual(page.run("[$('report').hidden, %s.querySelector('textarea').value]" % FORM), [False, "Bấm Mua thì đứng máy"])
+        page.run(SEND)
+        page.wait(FORM + ".innerText.includes('Đã gửi cho điều phối')")
+
+        waited = self.orc("wait", **lite)
+        report, = waited["answers"]
+        self.assertEqual((waited["status"], report["kind"], report["answer"]["fields"]["what"], report["answer"]["fields"]["severity"]),
+                         ("answered", "report", "Bấm Mua thì đứng máy", "major"))
+        picture, = report["answer"]["files"]
+        self.assertEqual((picture["name"], picture["kind"]), ("màn hình.png", "image"))
+        with open(picture["path"], "rb") as handle:
+            self.assertEqual(handle.read(), self.png)
+        self.assertTrue(picture["path"].startswith(os.path.join(root, ".git", "orc", "inbox")))
+
+        self.ask({"text": "Tạo bug này trên GitHub?", "context": "Bấm Mua thì đứng máy", "submit": "Tạo bug", "options": [{"label": "Tạo"}],
+                  "show": [{"path": picture["path"], "alt": "Màn hình lỗi"}]}, **lite)
+        page.wait("$('badge').textContent === '1'")
+        self.show(page, 0)
+        page.wait("document.querySelector('.gallery .thumb img')?.naturalWidth === 320")
+        page.key("1")
+        page.run(SEND)
+        self.assertEqual(self.answers(**lite), [{"choices": ["Tạo"], "text": ""}])
+
+        self.assertTrue(self.orc("resolve", str(report["id"]), "--done", **lite)["ok"])
+        self.show(page, 1)
+        page.wait("Boolean(%s.querySelector('form')) && snapshot.projects[0].report.id !== %d" % (FORM, report["id"]))
+        self.assertEqual(page.run("[%s.querySelector('textarea').value, document.querySelectorAll('.upload').length]" % FORM), ["", 0])
+        self.assertEqual(sorted(name for name in os.listdir(root) if name != "questions.json"), [".claude", ".git"])
+        self.assertEqual(subprocess.run(["git", "count-objects"], cwd=root, env=self.env, stdout=subprocess.PIPE).stdout.strip(),
+                         b"0 objects, 0 kilobytes")
 
     def test_a_reload_keeps_the_form_and_two_questions(self):
         page = self.open_page()

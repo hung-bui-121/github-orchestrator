@@ -2,7 +2,7 @@
 
 import json
 
-from . import account, permissionrules
+from . import account, clonestate, githubfiles, permissionrules
 from .core import OrcError, warning
 from .gitrepo import git, origin_ref
 from .text import KINDS
@@ -148,7 +148,11 @@ def default_branch(root):
 
 
 def _read_from(root, branch):
-    """The unvalidated config on the newest origin/<branch>, or None when the branch has no such file."""
+    """The unvalidated config on the newest origin/<branch>, or None when the branch has no such file. A lite clone has nothing
+    of the repository, so there GitHub is asked for the file itself."""
+    if clonestate.is_lite(root):
+        text = githubfiles.read(root, branch, CONFIG_PATH)
+        return None if text is None else parse_object(text.lstrip("\ufeff"))
     fetch_branch(root, branch)
     ref = origin_ref(branch)
     if not git(["ls-tree", ref, "--", CONFIG_PATH], root).out:

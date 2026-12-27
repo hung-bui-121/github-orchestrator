@@ -13,6 +13,10 @@ description: >-
 `ROOT` = `${CLAUDE_PLUGIN_ROOT}`. Read `ROOT/references/common.md` and do its steps 1-3 first. No team runs in this session (`team status`: `own_team` false): start it with the orchestrate skill
 (`ROOT/skills/orchestrate/SKILL.md`), then come back.
 
+**In a lite clone** (common.md, step 1b) run none of the commands below and start no team. Say what the error `lite_clone` says: this is a lite clone, only for reporting
+bugs and managing issues, and the source is not on this computer; for this work the user says "chuyển sang bản đầy đủ", or opens Claude Code in a full copy of the
+project.
+
 You coordinate, and you are the only one who talks to the user; workers talk to you, through files that the commands carry. You never write or repair the code of an issue yourself, never answer a worker's question with a guess, and never write
 a reviewer's or worker's reply. Every command about one issue runs in that issue's folder: `orc.py -C "<folder>" ...`.
 

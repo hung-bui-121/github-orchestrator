@@ -2,7 +2,11 @@
 
     python tests/sandbox/run.py OWNER/REPO [scenario ...]
 
-Only for a private throwaway repository set up with `--mode=direct --verify bug --auto-merge`. Scenarios run side by side, each in clones of its own.
+Only for a private throwaway repository set up with `--mode=direct --verify bug --auto-merge`. Scenarios run side by side, each in clones of its own;
+`lite` and `full_from_empty` come afterwards, one at a time.
+`lite` pushes two commits to the main branch: a key that nobody knows in .github/orchestrator.json, then the file as it was. A run that is killed between
+the two leaves that key there; it only causes a warning, and is removed by hand. A scenario that fails closes its trial issue all the same; a run that is
+killed leaves it open.
 Replies of reviewers and workers are written by the script; the sessions of the workers are those of tests/fake_claude.py.
 """
 import concurrent.futures
@@ -515,7 +519,132 @@ def workers(make):
     main.git("push", "-q", "origin", "--delete", delivered["branch"])
 
 
+class EmptyFolder(Clone):
+    """A folder as a tester opens it: nothing in it but what Claude Code puts there. `clone run` makes it a clone of the repository."""
+
+    def __init__(self, folder, repository, name):
+        self.path, self.repository, self.name = os.path.join(folder, name), repository, name
+        os.makedirs(os.path.join(self.path, ".claude"))
+        self.scratch = os.path.join(folder, name + "-files")  # not inside: the folder has to stay empty
+        self.env = {}
+
+    def environment(self, **values):
+        """With a question page of its own."""
+        return dict(Clone.environment(self, **values), ORC_HOME=os.path.join(os.path.dirname(self.path), self.name + "-home"))
+
+    def identify(self):
+        """Who commits here, as every other clone of these trials has it."""
+        self.git("config", "user.name", "Sandbox " + self.name)
+        self.git("config", "user.email", self.name + "@example.com")
+
+
+def again(scenario, make):
+    """Run an earlier scenario once more, with another stamp in its titles and file names: what the first run landed would be in the
+    way. Only for scenarios that run one at a time."""
+    global RUN
+    first, RUN = RUN, RUN + "b"
+    try:
+        scenario(make)
+    finally:
+        RUN = first
+
+
+def close_after_failure(clone, number):
+    """Close a trial issue when its scenario failed, without hiding that failure behind another one."""
+    try:
+        clone.orc("issue", "close", number, "--reason=not-planned")
+    except AssertionError as failure:
+        print("      issue #%s stays open: %s" % (number, failure), flush=True)
+
+
+def lite(make):
+    """A tester's empty folder becomes a lite clone: everything about issues without any source, nothing about code, settings read
+    from GitHub. Then it becomes a full clone in place, and the scenario `issues` runs in it."""
+    tester, colleague = make("lite", EmptyFolder), make("lite-colleague")
+    address = tester.file("https://github.com/%s/issues/1\n" % tester.repository)
+    checked = tester.orc("clone", "check", "--repo-file=" + address)
+    expect((checked["repository"].lower(), checked["state"], checked["can_write"], checked["private"]),
+           (tester.repository.lower(), "empty", True, True), "clone check")
+    made = tester.orc("clone", "run", "--repo-file=" + address, "--mode=lite")
+    expect((made["clone"], made["created"], made["converted"], made["warnings"]), ("lite", True, None, []), "clone run")
+
+    def nothing_fetched(when):
+        expect((tester.git("for-each-ref"), tester.git("count-objects"), sorted(os.listdir(tester.path))),
+               ("", "0 objects, 0 kilobytes", [".claude", ".git"]), "the folder " + when)
+    nothing_fetched("after clone run")
+    expect(tester.git("config", "remote.origin.url"), "https://github.com/%s.git" % checked["repository"], "address of origin")
+    check = tester.orc("env", "check")
+    expect((check["clone"], check["lite"], check["ready"]), ("lite", {"made_by": "plugin", "resume": None}, True), "env check")
+    me = check["account"]["login"]
+
+    tester.orc("inbox", "start")
+    try:
+        expect(tester.orc("inbox", "list")["questions"], [], "questions of a new project")
+    finally:
+        tester.orc("inbox", "stop")
+
+    assert me in [person["login"] for person in tester.orc("issue", "people")["people"]], "the tester is not among the people"
+    tester.orc("issue", "search", "--text-file=" + tester.file("e2e lite"))
+    templates = tester.orc("issue", "templates")
+    assert templates["files"] and all(os.path.isfile(item["path"]) for item in templates["files"]), "no templates to draft with"
+    assert "templates_not_read" not in [item["code"] for item in templates["warnings"]], "GitHub was not read: %s" % templates["warnings"]
+    picture = png((30, 30, 200))
+    number = tester.issue("bug", "Báo từ bản lite", "--severity=minor", "--assignee", me,
+                          tester.attachments({"path": tester.file(picture, ".png"), "alt": "Màn hình"}),
+                          body="## Chuyện gì xảy ra\n![x](file:1)\n")
+    try:
+        issue = tester.state(number)
+        expect((issue["kind"], issue["severity"], issue["assignees"]), ("bug", "minor", [me]), "the bug of the tester")
+        media = tester.orc("issue", "media", number)
+        expect([item["kind"] for item in media["files"]], ["image"], "media in the issue")
+        with open(media["files"][0]["path"], "rb") as handle:
+            expect(hashlib.sha256(handle.read()).digest(), hashlib.sha256(picture).digest(), "downloaded picture")
+        tester.orc("issue", "verify", number, "--result=passed", error="not_waiting_for_verification")
+        refused = tester.orc("work", "begin", "--issue=%d" % number, error="lite_clone")
+        expect((refused["made_by"], refused["way_out"]), ("plugin", "clone convert"), "the refusal")
+
+        settings, key = ".github/orchestrator.json", "e2e_lite_" + RUN  # a key nobody knows changes no setting, only a warning
+        colleague.git("fetch", "-q")
+        colleague.git("reset", "-q", "--hard", "origin/main")
+        before = colleague.read(settings)
+        colleague.push_as_colleague(settings, json.dumps(dict(json.loads(before), **{key: True}), ensure_ascii=False, indent=2) + "\n")
+        try:
+            seen = tester.orc("env", "check")
+            assert key in [item.get("key") for item in seen["warnings"]], "new settings on GitHub are not seen"
+        finally:
+            colleague.push_as_colleague(settings, before)
+        nothing_fetched("after reading the settings")
+
+        converted = tester.orc("clone", "convert")
+        expect((converted["clone"], converted["already_full"], converted["warnings"]), ("full", False, []), "conversion")
+        expect((tester.orc("env", "check")["clone"], tester.git("status", "--porcelain", "--untracked-files=no"),
+                tester.git("rev-parse", "HEAD")), ("full", "", tester.git("rev-parse", "origin/" + made["default_branch"])), "the full clone")
+        expect(tester.orc("clone", "convert")["already_full"], True, "a second conversion")
+        tester.identify()
+        again(issues, lambda _name: tester)
+    except BaseException:
+        close_after_failure(tester, number)
+        raise
+    tester.orc("issue", "close", number, "--reason=not-planned")
+
+
+def full_from_empty(make):
+    """`clone run --mode full` in an empty folder gives what `git clone` gives: the scenario `direct` runs in it."""
+    dev = make("full", EmptyFolder)
+    made = dev.orc("clone", "run", "--repo=" + dev.repository, "--mode=full")
+    expect((made["clone"], made["created"], made["converted"]["resumed"], made["warnings"]), ("full", True, False, []), "clone run")
+    branch = made["default_branch"]
+    expect((dev.git("status", "--porcelain", "--untracked-files=no"), dev.git("rev-parse", "--abbrev-ref", branch + "@{upstream}"),
+            dev.git("symbolic-ref", "refs/remotes/origin/HEAD"), dev.git("rev-parse", "HEAD")),
+           ("", "origin/" + branch, "refs/remotes/origin/" + branch, made["converted"]["commit"]), "the clone")
+    expect(dev.orc("env", "check")["clone"], "full", "env check")
+    dev.identify()
+    again(direct, lambda name: dev if name == "direct" else make("full-" + name))
+
+
 SCENARIOS = [workers, direct, pull_request, conflict, race, issues, safety, shared_branch]
+# These run an earlier scenario once more, in a folder they made themselves: afterwards, and one at a time.
+LATER = [lite, full_from_empty]
 
 
 def main():
@@ -524,21 +653,23 @@ def main():
     if not shutil.which("gh"):
         sys.exit("gh is not on the PATH")
     repository, names = sys.argv[1], sys.argv[2:]
-    chosen = [item for item in SCENARIOS if not names or item.__name__ in names]
+    chosen = [item for item in SCENARIOS + LATER if not names or item.__name__ in names]
+    side_by_side, later = ([item for item in chosen if item in group] for group in (SCENARIOS, LATER))
     folder = tempfile.mkdtemp(prefix="orc-sandbox-")
 
     def run(scenario):
         start = time.time()
         try:
-            scenario(lambda name: Clone(folder, repository, name))
+            scenario(lambda name, kind=Clone: kind(folder, repository, name))
             problem = None
         except Exception as error:  # noqa: BLE001 - reported below
             where = [line for line in traceback.extract_tb(error.__traceback__) if line.filename == __file__ and line.name == scenario.__name__]
             problem = "line %s: %s" % (where[-1].lineno if where else "?", error or type(error).__name__)
         print("%-5s %-14s %5.1fs  %s" % ("ok" if not problem else "FAIL", scenario.__name__, time.time() - start, problem or ""), flush=True)
         return problem
-    with concurrent.futures.ThreadPoolExecutor(len(chosen)) as pool:
-        failed = [item for item in pool.map(run, chosen) if item]
+    with concurrent.futures.ThreadPoolExecutor(max(1, len(side_by_side))) as pool:
+        failed = [item for item in pool.map(run, side_by_side) if item]
+    failed += [item for item in map(run, later) if item]
     print("%d scenarios, %d failed; clones in %s" % (len(chosen), len(failed), folder))
     sys.exit(bool(failed))
 

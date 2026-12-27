@@ -34,7 +34,7 @@ for folder in (SCRIPTS_DIR, TESTS_DIR):
         sys.path.insert(0, folder)
 
 import fake_gh  # noqa: E402
-from orclib import account, cli, ghtool, gitrepo, text  # noqa: E402
+from orclib import account, cli, clonestate, ghtool, gitrepo, text  # noqa: E402
 
 REPOSITORY = "acme/demo"
 ORIGIN_URL = "https://github.com/%s.git" % REPOSITORY
@@ -81,6 +81,18 @@ def write_file(root, path, content):
 def read_file(root, path):
     with open(os.path.join(root, *path.split("/")), encoding="utf-8", newline="") as handle:
         return handle.read()
+
+
+def files_of(folder, without=(".git",)):
+    """{path: content} of every file below `folder`, except what is inside the folders named in `without`."""
+    found = {}
+    for place, folders, names in os.walk(folder):
+        if place == folder:
+            folders[:] = [name for name in folders if name not in without]
+        for name in names:
+            with open(os.path.join(place, name), "rb") as handle:
+                found[os.path.relpath(os.path.join(place, name), folder).replace(os.sep, "/")] = handle.read()
+    return found
 
 
 def token_of(login):
@@ -186,8 +198,9 @@ def head_of(cwd):
         return run_git(["rev-parse", "HEAD"], cwd)
 
 
-def commit_directly(remote, branch, files, message):
-    """Add a commit to a branch of a bare repository, with one git process. For `files` see `push_upstream`."""
+def commit_directly(remote, branch, files, message, any_name=False):
+    """Add a commit to a branch of a bare repository, with one git process. For `files` see `push_upstream`. `any_name`: also
+    names that Windows gives to no file, as a project made on another system may have them."""
     stream = [b"feature done", b"commit refs/heads/%s" % branch.encode(), b"mark :1",
               b"committer Colleague <colleague@example.com> now", _data(message),
               b"from refs/heads/%s^0" % branch.encode()]
@@ -200,9 +213,9 @@ def commit_directly(remote, branch, files, message):
         else:
             stream += [b"M 100644 inline " + name, _data(content)]
     stream += [b"get-mark :1", b"done", b""]
-    process = subprocess.run(["git", "-c", "fastimport.unpackLimit=0", "-c", "core.ignorecase=false", "fast-import",
-                              "--quiet", "--date-format=now"], cwd=remote, input=b"\n".join(stream), stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE)
+    process = subprocess.run(["git", "-c", "fastimport.unpackLimit=0", "-c", "core.ignorecase=false"]
+                             + ["-c", "core.protectNTFS=false"] * any_name + ["fast-import", "--quiet", "--date-format=now"],
+                             cwd=remote, input=b"\n".join(stream), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if process.returncode != 0:
         raise AssertionError("git fast-import failed: " + process.stderr.decode("utf-8", "replace"))
     return process.stdout.decode().strip()
@@ -411,6 +424,7 @@ class RepoTestCase(unittest.TestCase):
     def orc(self, *args):
         """(exit code, printed JSON) of one command. Fails when a token is printed."""
         account.forget()
+        clonestate.forget()
         stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
         with mock.patch.object(sys, "stdout", stdout):
             try:
@@ -434,3 +448,21 @@ class RepoTestCase(unittest.TestCase):
 
     def warning_codes(self, result):
         return [item["code"] for item in result["warnings"]]
+
+
+class EmptyFolderTestCase(RepoTestCase):
+    """The user opened an empty folder: `self.repo` holds what Claude Code puts there and nothing else, and no git repository is
+    around it. A `.git` made there knows GitHub's address only, so the test's own global configuration leads git to the bare remote.
+    `prepare` is not used here: making a lite clone costs a few git processes."""
+
+    def _create_folder(self):
+        write_file(self.folder, "gitconfig", GLOBAL_CONFIG + '[url "%s"]\n\tinsteadOf = %s\n' % (self.remote.replace("\\", "/"),
+                                                                                              ORIGIN_URL))
+        self.github.reset()
+        copy_template(REMOTE_FOLDER, self.folder)
+        write_file(self.repo, ".claude/settings.local.json", "{}\n")
+        self.addCleanup(clonestate.forget)
+
+    def make_lite(self):
+        """The result of `clone run --mode lite` for the repository of the fake GitHub."""
+        return self.ok("clone", "run", "--repo", REPOSITORY, "--mode", "lite")

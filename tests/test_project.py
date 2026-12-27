@@ -56,6 +56,14 @@ class EnvCheckTest(helpers.RepoTestCase):
         os.chdir(self.folder)
         self.fails("not_git_repo", "env", "check")
 
+    def test_a_full_clone_says_so_and_still_needs_a_name_for_commits(self):
+        result = self.ok("env", "check")
+        self.assertEqual((result["clone"], "lite" in result), ("full", False))
+        helpers.write_file(self.folder, "gitconfig", "")
+        result = self.ok("env", "check")
+        self.assertEqual((self.codes(result), result["identity"], result["ready"]),
+                         (["git_identity_missing"], {"name": "", "email": ""}, False))
+
 
 class AccountTest(helpers.RepoTestCase):
     def test_list_shows_what_each_account_may_do(self):
@@ -228,6 +236,49 @@ class SetupTest(helpers.RepoTestCase):
         self.write(".gitignore", ".github/\n")
         result = self.ok("project", "setup")
         self.assertEqual(self.warning_codes(result), ["label_create_failed"] + ["file_ignored_by_git"] * 4)
+
+
+class LiteEnvCheckTest(helpers.EmptyFolderTestCase):
+    def codes(self, result):
+        return [item["code"] for item in result["problems"]]
+
+    def test_a_lite_clone_is_ready_without_a_name_for_commits(self):
+        self.make_lite()
+        gitconfig = helpers.read_file(self.folder, "gitconfig")
+        helpers.write_file(self.folder, "gitconfig", gitconfig[gitconfig.index("[init]"):])
+        result = self.ok("env", "check")
+        self.assertEqual((result["clone"], result["lite"], result["identity"]),
+                         ("lite", {"made_by": "plugin", "resume": None}, {"name": "", "email": ""}))
+        self.assertEqual((result["ready"], result["problems"], self.warning_codes(result)), (True, [], ["not_configured"]))
+        self.assertEqual((result["root"], result["branch"], result["repository"]["permission"]), (self.repo, "main", "WRITE"))
+        self.assertEqual(result["tmp_dir"], os.path.join(self.repo, ".git", "orc"))
+
+    def test_other_problems_are_told_as_in_a_full_clone(self):
+        self.make_lite()
+        self.github.set_permission("READ")
+        with self.github.edit_repo() as repo:
+            repo["labels"].remove("chore")
+        result = self.ok("env", "check")
+        self.assertEqual((self.codes(result), result["missing_labels"], result["ready"]), (["no_write_permission"], ["chore"], False))
+        self.assertIn("alice", result["problems"][0]["message"])
+        self.assertEqual(self.warning_codes(result), ["not_configured", "labels_missing"])
+        self.git("remote", "set-url", "origin", "https://alice:hunter22@github.com/acme/demo.git")
+        self.assertIn("remote_url_has_password", self.codes(self.ok("env", "check")))
+
+    def test_a_conversion_that_did_not_finish(self):
+        self.make_lite()
+        self.git("config", "orc.clone-step", "files")
+        result = self.ok("env", "check")
+        self.assertEqual((result["clone"], result["lite"], result["ready"]), ("lite", {"made_by": "plugin", "resume": "convert"}, True))
+        unfinished, = [item for item in result["warnings"] if item["code"] == "conversion_unfinished"]
+        self.assertEqual(unfinished["step"], "files")
+        self.assertIn("chuyển sang bản đầy đủ", unfinished["message"])
+
+    def test_after_the_conversion_it_is_a_full_clone(self):
+        self.make_lite()
+        self.ok("clone", "convert")
+        result = self.ok("env", "check")
+        self.assertEqual((result["clone"], "lite" in result, result["ready"]), ("full", False, True))
 
 
 if __name__ == "__main__":

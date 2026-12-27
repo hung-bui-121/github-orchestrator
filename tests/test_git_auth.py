@@ -218,5 +218,89 @@ class PushUrlTest(helpers.RepoTestCase):
         self.assertEqual(self.codes(), ["push_url_mismatch"])
 
 
+class CountingHandler(GitHandler):
+    def answer(self, body):
+        self.server.paths.append(self.path)
+        GitHandler.answer(self, body)
+
+
+class CountingServer(GitServer):
+    """`paths` lists every request, also one without a password."""
+
+    def __init__(self, folder, accepted):
+        GitServer.__init__(self, folder, accepted)
+        self.RequestHandlerClass, self.paths = CountingHandler, []
+
+
+class EmptyFolderHttpTest(helpers.EmptyFolderTestCase):
+    """The machine is logged in as bob for git; the user chooses alice for the repository that is put into an empty folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.server = CountingServer(self.folder, [helpers.token_of("alice"), helpers.token_of("bob")])
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.log = os.path.join(self.folder, "hooks.txt").replace("\\", "/")
+        hooks = os.path.join(self.folder, "template", "hooks")
+        for name in ("reference-transaction", "post-checkout", "post-index-change"):
+            helpers.write_file(hooks, name, HOOK % self.log)
+            os.chmod(os.path.join(hooks, name), 0o755)
+        evil = "!echo username=bob; echo password=" + helpers.token_of("bob")
+        helpers.write_file(self.folder, "gitconfig", helpers.GLOBAL_CONFIG + (
+            '[url "%s/remote.git"]\n\tinsteadOf = %s\n[credential]\n\thelper = "%s"\n[credential "%s"]\n\thelper = "%s"\n'
+            '[init]\n\ttemplateDir = %s\n' % (self.server.url, helpers.ORIGIN_URL, evil, self.server.url, evil,
+                                             os.path.dirname(hooks).replace("\\", "/"))))
+        for patcher in (mock.patch.dict(os.environ, {"HOME": self.folder}),
+                        mock.patch.object(account, "CREDENTIAL_URL", self.server.url)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.github.add_account("bob", "WRITE", active=True)
+
+    def hook_lines(self):
+        return helpers.read_file(self.folder, "hooks.txt").splitlines() if os.path.exists(self.log) else []
+
+    def test_a_full_clone_is_fetched_as_the_chosen_account(self):
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "gho_other"}):
+            result = self.ok("clone", "run", "--repo", helpers.REPOSITORY, "--mode", "full", "--account", "alice")
+        self.assertEqual((result["clone"], result["account"]), ("full", {"login": "alice", "source": "chosen"}))
+        self.assertEqual(set(self.server.used), {helpers.token_of("alice")})
+        self.assertEqual(self.read("README.md"), "one\ntwo\nthree\nfour\nfive\n")
+        self.assertEqual(self.git("config", "--local", "remote.origin.url"), helpers.ORIGIN_URL)
+        self.assertNotIn("gho_", helpers.read_file(self.repo, ".git/config"))
+        lines = self.hook_lines()
+        self.assertIn("reference-transaction", "".join(lines))
+        self.assertEqual({line.split("/hooks/", 1)[1].split(" ", 1)[1] for line in lines}, {"[] 0"})
+
+    def test_a_lite_clone_never_lets_git_contact_github(self):
+        self.push_upstream({".github/ISSUE_TEMPLATE/bug.md": "of the project\n",
+                            ".github/orchestrator.json": '{"version": 1, "issue": {"verify": ["bug"]}}'})
+        self.github.add_issue(1, labels=["bug", "status:needs-verify"], state="CLOSED", reason="COMPLETED")
+        self.ok("clone", "check", "--repo", helpers.REPOSITORY, "--account", "alice")
+        self.ok("clone", "run", "--repo", helpers.REPOSITORY, "--mode", "lite", "--account", "alice")
+        self.assertEqual(self.ok("env", "check")["ready"], True)
+        self.ok("issue", "people")
+        self.ok("issue", "search", "--text", "lỗi")
+        self.assertEqual(len(self.ok("issue", "list", "--status", "needs-verify")["issues"]), 1)
+        self.assertEqual(self.ok("issue", "templates")["source"], "project")
+        self.ok("work", "status")
+        self.ok("team", "status")
+        self.fails("lite_clone", "work", "begin", "--issue", 1)
+        self.assertEqual((self.server.paths, self.server.used), ([], []))
+        self.assertEqual({call["login"] for call in self.github.calls() if call["args"][0] != "auth"}, {"alice"})
+        self.assertNotIn("gho_", helpers.read_file(self.repo, ".git/config"))
+        self.assertLessEqual({line.split("/hooks/", 1)[1].split(" ", 1)[1] for line in self.hook_lines()}, {"[] 0"})
+
+        self.assertEqual(self.ok("clone", "convert")["clone"], "full")  # only now, and as alice
+        self.assertNotEqual(self.server.paths, [])
+        self.assertEqual(set(self.server.used), {helpers.token_of("alice")})
+
+    def test_a_download_that_is_refused_leaves_a_lite_clone(self):
+        self.server.accepted = []
+        result = self.fails("git_auth_failed", "clone", "run", "--repo", helpers.REPOSITORY, "--mode", "full", "--account", "alice")
+        self.assertEqual((result["left_as"], set(self.server.used)), ("lite", {helpers.token_of("alice")}))
+        self.assertEqual(self.ok("clone", "state")["lite"], {"made_by": "plugin", "resume": "convert"})
+
+
 if __name__ == "__main__":
     unittest.main()
