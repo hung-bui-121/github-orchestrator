@@ -11,7 +11,7 @@ import uuid
 
 from .. import gitrepo, remotes
 from ..core import OrcError, read_text, warning
-from . import client
+from . import client, verifywork
 from .hub import describe
 from .reportform import PEOPLE_PAGES
 from .sessions import Sessions, claude_pid
@@ -91,8 +91,11 @@ def start(args):
     project = Project(args.session)
     inbox, started, state = client.start(project)
     warnings = _show(inbox, state["page_ticket"])
-    if state.get("people_wanted"):
-        _send_people(project, inbox)
+    people = (lambda: _send_people(project, inbox)) if state.get("people_wanted") else (lambda: None)
+    if state.get("verify_wanted"):  # both at once: Claude waits for the two no longer than for one
+        verifywork.refresh_once(project, inbox, PEOPLE_TIMEOUT, meanwhile=people)
+    else:
+        people()
     if state["recovered_from"]:
         warnings.append(warning("store_recovered", "File câu hỏi cũ bị hỏng nên đã được cất riêng, trang bắt đầu lại "
                                                    "từ đầu.", path=state["recovered_from"]))
@@ -141,9 +144,20 @@ def ask(args):
 
 
 def wait(args):
+    """For as long as it runs it also carries what the page's part "Chờ bạn kiểm tra" needs from GitHub; it never ends for
+    that, and a press that was begun may finish before it returns."""
+    project = Project(args.session)
+    carrier = verifywork.Carrier(project)
+    carrier.start()
+    try:
+        return _wait(project)
+    finally:
+        carrier.settle()
+
+
+def _wait(project):
     """The request to the page runs in a thread, so that the workers are heard at the same time. When one of them has something to
     say, the request just ends with this process: the page then keeps its answers for the next `wait`."""
-    project = Project(args.session)
     replies = queue.Queue()
 
     def ask_the_page():

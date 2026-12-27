@@ -149,8 +149,8 @@ class LiteLoadTest(helpers.EmptyFolderTestCase):
     def test_a_change_on_github_counts_at_the_next_command(self):
         self.push_upstream({config.CONFIG_PATH: "\ufeff" + json.dumps({"delivery": {"mode": "direct"}, "issue": {"verify": ["bug"]}})})
         result = self.ok("env", "check")
-        self.assertEqual((result["config"]["delivery"]["mode"], result["config"]["issue"]["verify"], result["warnings"]),
-                         ("direct", ["bug"], []))
+        self.assertEqual((result["config"]["delivery"]["mode"], result["config"]["issue"]["verify"], self.warning_codes(result)),
+                         ("direct", ["bug"], ["verify_rule_changed"]))  # said once in a clone of a project that verifies
         self.push_upstream({config.CONFIG_PATH: json.dumps({"delivery": {"mode": "pr"}, "typo": 1})})
         result = self.ok("env", "check")
         self.assertEqual((result["config"]["delivery"]["mode"], self.warning_codes(result)), ("pr", ["config_unknown_key"]))

@@ -727,6 +727,32 @@ class ConvertTest(helpers.EmptyFolderTestCase):
         self.fails("lite_clone", "work", "begin", "--issue", 12)
         self.assertEqual(self.ok("issue", "list")["issues"][0]["number"], 12)  # still a lite clone that works
 
+    def test_a_run_that_began_before_their_commit_is_not_unfinished(self):
+        """The first try ended at the fetch; then somebody saved notes of their own. Nothing here will ever be gone on with."""
+        self.make_lite()
+        self.git("config", "orc.clone-step", "fetch")
+        self.assertEqual(self.ok("clone", "state")["lite"]["resume"], "convert")
+        self.commit({"notes.txt": "mine\n"})
+        self.assertFalse(self.fails("clone_history_unrelated", "clone", "convert")["shallow"])
+        self.assertEqual((self.git("config", "--get", "--default", "", "orc.clone-step"), self.ok("clone", "state")["lite"]),
+                         ("", {"made_by": "plugin", "resume": None}))
+        self.assertNotIn("conversion_unfinished", self.warning_codes(self.ok("env", "check")))
+
+    def test_nobody_can_tell_about_a_history_that_was_cut_short(self):
+        """A shallow pull of a branch that left the default one long ago: what joins the two is not on this computer."""
+        self.git("branch", "side", "main", cwd=self.remote)
+        for number in range(2):
+            self.push_upstream({"side.txt": "%d\n" % number}, branch="side")
+        self.push_upstream({"src/app.py": "print('one')\n"})
+        self.make_lite()
+        self.git("pull", "--quiet", "--depth", "1", "origin", "side")
+        before = helpers.files_of(self.repo)
+        result = self.fails("clone_history_unrelated", "clone", "convert")
+        self.assertTrue(result["shallow"])
+        self.assertIn("shallow", result["message"])
+        self.assertNotIn("không nối với source", result["message"])  # that is more than anybody knows
+        self.assertEqual((helpers.files_of(self.repo), self.ok("clone", "state")["lite"]["resume"]), (before, None))
+
     def test_a_shallow_pull_of_the_user_is_source(self):
         self.push_upstream({"src/app.py": "print('one')\n"})
         self.make_lite()

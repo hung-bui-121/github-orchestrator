@@ -31,6 +31,7 @@ issues, and the source is not on this computer; for this work the user says "chu
 | `issue_required` | This kind needs an issue: create one. |
 | `issue_assigned_to_others` | Name the person. Use `--take` only if the user confirms that they agreed. |
 | `issue_closed` | Ask whether a new issue is meant. Do not reopen. |
+| `issue_waits_for_verification` | Its fix has landed and `reporter` has to check it; there is nothing to work on. Also when its pull request was merged while the issue was still marked as in progress or blocked. Still broken: the bug skill, "Verify", failed. |
 | `issue_blocked` | Name the open issues it waits for. Go on with `--ignore-blocked` only after a yes. |
 | `not_on_base_branch` | Unfinished work of another issue is in this folder (`changed_files`, `unpushed_commits`). Not submitted yet: suggest doing that first. Already submitted, only leftovers in `changed_files`: ask whether to take exactly these files along, then `--carry`. |
 | `local_commits_not_carried` | Commits exist that are not on GitHub and would stay behind. Stop and recommend a developer. |

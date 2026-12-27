@@ -50,7 +50,8 @@ BIND_ATTEMPTS = 10
 
 STATUS = {"forbidden": 403, "not_found": 404, "question_not_found": 404, "file_not_found": 404, "file_not_readable": 404,
           "project_not_open": 404, "project_not_found": 404, "project_locked": 409, "plugin_outdated": 409,
-          "already_answered": 409, "no_longer_needed": 409, "too_many_files": 409,
+          "already_answered": 409, "no_longer_needed": 409, "too_many_files": 409, "verify_not_listed": 409,
+          "verify_unavailable": 409,
           "body_too_large": 413, "attachment_too_large": 413, "store_failed": 500, "inbox_stopped": 503}
 
 
@@ -140,6 +141,9 @@ class Handler(BaseHTTPRequestHandler):
             "/api/delivered": lambda b: hub(b).delivered(b.get("ids") if isinstance(b.get("ids"), list) else [],
                                                          _optional(b, "session")),
             "/api/people": lambda b: hub(b).save_people(b.get("people")),
+            "/api/verify/next": lambda b: hub(b).verify_next(_str(b, "watcher"), gone=lambda: hung_up(self.connection)),
+            "/api/verify/list": lambda b: hub(b).verify_list(b),
+            "/api/verify/result": lambda b: hub(b).verify_result(_int(b, "id"), b),
             "/api/resolve": lambda b: hub(b).resolve(_int(b, "id"), _str(b, "answer")),
             "/api/done": lambda b: hub(b).finish(_int(b, "id")),
             "/api/discard": lambda b: hub(b).discard(_int(b, "id")),
@@ -157,6 +161,8 @@ class Handler(BaseHTTPRequestHandler):
                                                   b.get("files")),
             "/api/upload/remove": lambda b: hub(b).remove_upload(_str(b, "file")),
             "/api/dismiss": lambda b: hub(b).dismiss(_int(b, "id")),
+            "/api/verify": lambda b: hub(b).verify_press(_int(b, "number")),
+            "/api/verify/refresh": lambda b: hub(b).verify_refresh(),
             "/api/history": lambda b: board.history(_optional(b, "project"), _str(b, "text"), _optional(b, "before")),
             "/api/theme": lambda b: board.set_theme(b.get("theme")),
         }))

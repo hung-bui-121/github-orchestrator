@@ -26,6 +26,7 @@ DISK_USAGE_KB = 70
 REMOTE_FOLDER = "remote.git"  # beside the state file: the repository that plays GitHub for git
 RAW_CONTENT = "Accept: application/vnd.github.raw+json"
 TIMESTAMP = "2026-01-01T00:00:00Z"
+EVENT_KINDS = {"LabeledEvent": "LABELED_EVENT", "CrossReferencedEvent": "CROSS_REFERENCED_EVENT", "ReopenedEvent": "REOPENED_EVENT"}
 ATTACHMENT_TYPES = {".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image", ".webp": "image", ".svg": "image",
                     ".mp4": "video", ".mov": "video", ".webm": "video"}
 ATTACHMENT_LIMITS = {"image": 10 * 1024 * 1024, "video": 100 * 1024 * 1024}
@@ -117,10 +118,7 @@ class FakeGh(object):
         return self.stdin if last(flags, "--body-file") == "-" else None
 
     def now(self):
-        """Every event is a second later than the one before."""
-        self.state["clock"] = self.state.get("clock", 0) + 1
-        return "2026-01-02T%02d:%02d:%02dZ" % (self.state["clock"] // 3600, self.state["clock"] // 60 % 60,
-                                               self.state["clock"] % 60)
+        return tick(self.state)
 
     # --- attachments ---
 
@@ -285,15 +283,50 @@ class FakeGh(object):
         return {"body": entry["body"]}
 
     def api_graphql(self, args):
-        """The people of a repository, page by page."""
-        _, flags = parse(args, ("-f",), ("--paginate", "--slurp"))
-        values = dict(value.split("=", 1) for value in flags["-f"])
-        people = self.repo("%s/%s" % (values["owner"], values["name"])).get("people", [])
+        """The people of a repository, page by page; or the issues that may wait for their reporter, see `waiting`."""
+        _, flags = parse(args, ("-f", "-F"), ("--paginate", "--slurp"))
+        values = dict(value.split("=", 1) for value in flags["-f"] + flags.get("-F", []))
+        repo = self.repo("%s/%s" % (values["owner"], values["name"]))
+        if "timelineItems" in values["query"]:
+            return {"data": {"repository": self.waiting(repo, values)}}
+        people = repo.get("people", [])
         assert "assignableUsers" in values["query"] and "$endCursor" in values["query"] and "hasNextPage" in values["query"]
         pages = [people[start:start + PEOPLE_PER_PAGE] for start in range(0, len(people), PEOPLE_PER_PAGE)] or [[]]
         answers = [{"data": {"repository": {"assignableUsers": {"nodes": page, "pageInfo": {
             "hasNextPage": number < len(pages), "endCursor": str(number)}}}}} for number, page in enumerate(pages, 1)]
         return answers if "--paginate" in flags else answers[int(values.get("endCursor", 0))]
+
+    def waiting(self, repo, values):
+        """`issue(number:)` with its timeline, or a page of `issues(filterBy: {labels, createdBy})`: with any of the labels,
+        the one that changed last first."""
+        query = values["query"]
+        asked = re.search(r"timelineItems\(last: (\d+), itemTypes: \[([A-Z_, ]+)\]\) \{ nodes \{ (__typename)?", query)
+        most, kinds = int(asked.group(1)), asked.group(2).split(", ")
+        assert asked.group(3), query  # without it nobody can tell a reopening from a label that was set
+        fields = re.search(r"\.\.\. on PullRequest \{([^}]*)\}", query).group(1).split()
+        if "REOPENED_EVENT" in kinds:
+            assert "... on ReopenedEvent { createdAt }" in query, query
+
+        def timeline(issue):
+            return events_of(repo, issue, most, fields, kinds)
+        if "issue(number: $number)" in query:
+            return {"issue": {"timelineItems": {"nodes": timeline(self.issue(int(values["number"])))}}}
+        size = int(re.search(r"issues\(first: (\d+), after: \$endCursor, orderBy: \{field: UPDATED_AT, direction: DESC\}", query).group(1))
+        wanted = re.findall(r'"([^"]+)"', re.search(r"labels: \[([^\]]*)\]", query).group(1))
+        assert ("createdBy: $reporter" in query) == ("reporter" in values), values  # an empty reporter was never tried on GitHub
+        found = [issue for issue in repo["issues"].values()
+                 if "/pull/" not in issue["url"] and set(wanted) & {label["name"] for label in issue["labels"]}
+                 and ("reporter" not in values or values["reporter"] == (issue["author"] or {}).get("login"))]
+        found.sort(key=lambda issue: (issue["updatedAt"], issue["number"]), reverse=True)
+        start = int(values.get("endCursor", 0))
+        nodes = [dict({key: issue[key] for key in ("number", "title", "url", "state", "updatedAt", "closedAt", "author",
+                                                   "milestone")},
+                      stateReason=issue["stateReason"] or None, labels={"nodes": issue["labels"]},
+                      assignees={"nodes": issue["assignees"]}, timelineItems={"nodes": timeline(issue)})
+                 for issue in found[start:start + size]]
+        assert "viewerPermission" in query, query
+        return {"viewerPermission": repo["permissions"][self.login],
+                "issues": {"nodes": nodes, "pageInfo": {"hasNextPage": start + size < len(found), "endCursor": str(start + size)}}}
 
     def repo_view(self, args):
         (name,), flags = parse(args, ("--json",))
@@ -326,7 +359,7 @@ class FakeGh(object):
                 continue
             if "--assignee" in flags and last(flags, "--assignee") not in [p["login"] for p in issue["assignees"]]:
                 continue
-            if last(flags, "--author", issue["author"]["login"]) != issue["author"]["login"]:
+            if "--author" in flags and last(flags, "--author") != (issue["author"] or {}).get("login"):
                 continue
             if "--milestone" in flags and last(flags, "--milestone") != (issue["milestone"] or {}).get("title"):
                 continue
@@ -352,6 +385,7 @@ class FakeGh(object):
             number, title=last(flags, "--title"), body=body, labels=names(flags, "--label"),
             milestone=last(flags, "--milestone"), author=self.login, assignees=names(flags, "--assignee"))
         repo["issues"][str(number)]["createdAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        note_labels(repo["issues"][str(number)], names(flags, "--label"), self.now())
         return printed(repo["issues"][str(number)]["url"] + "\n", failure)
 
     def issue_edit(self, args):
@@ -372,6 +406,9 @@ class FakeGh(object):
             issue["milestone"] = {"title": last(flags, "--milestone")}
         if "--remove-milestone" in flags:
             issue["milestone"] = None
+        added = [name for name in names(flags, "--add-label") if name not in [label["name"] for label in issue["labels"]]]
+        if added:
+            note_labels(issue, added, self.now())
         edit_names(issue["labels"], "name", names(flags, "--add-label"), names(flags, "--remove-label"))
         edit_names(issue["assignees"], "login", names(flags, "--add-assignee"), names(flags, "--remove-assignee"))
         if "--parent" in flags:
@@ -403,7 +440,7 @@ class FakeGh(object):
     def issue_reopen(self, args):
         (number,), _ = parse(args)
         if self.issue(number)["state"] == "CLOSED":
-            self.issue(number).update(state="OPEN", stateReason="REOPENED", closedAt=None)
+            reopen(self.issue(number), self.now())
 
     def pulls(self):
         return self.repo().setdefault("pulls", [])
@@ -421,7 +458,8 @@ class FakeGh(object):
                and (pull["baseRefName"], pull["headRefName"]) == (base, head) for pull in self.pulls()):
             raise GhError('a pull request for branch "%s" into branch "%s" already exists' % (head, base))
         number = 100 + len(self.pulls())
-        self.pulls().append(new_pull(number, base, head, title=last(flags, "--title"), body=self.body_from(flags)))
+        self.pulls().append(new_pull(number, base, head, title=last(flags, "--title"), body=self.body_from(flags),
+                                     created=self.now()))
         return self.pulls()[-1]["url"] + "\n"
 
     def pr_edit(self, args):
@@ -433,6 +471,46 @@ class FakeGh(object):
             pull["body"] = self.body_from(flags)
         edit_names(pull["assignees"], "login", names(flags, "--add-assignee"), [])
         return pull["url"] + "\n"
+
+
+def tick(state):
+    """Every event is a second later than the one before."""
+    state["clock"] = state.get("clock", 0) + 1
+    return "2026-01-02T%02d:%02d:%02dZ" % (state["clock"] // 3600, state["clock"] // 60 % 60, state["clock"] % 60)
+
+
+def note_labels(issue, labels, moment):
+    """GitHub keeps when a label was set. Those an issue of a test starts with were set before anything else happened."""
+    issue.setdefault("labeled", []).extend({"createdAt": moment, "label": {"name": name}} for name in labels)
+
+
+def reopen(issue, moment):
+    """GitHub keeps when an issue was reopened, whoever did it and wherever."""
+    issue.update(state="OPEN", stateReason="REOPENED", closedAt=None)
+    issue.setdefault("reopened", []).append(moment)
+
+
+def events_of(repo, issue, most, fields, kinds):
+    """The last events of the `kinds` that were asked for, the oldest first: labels that were set, reopenings, and mentions.
+    A pull request mentions an issue by its number in the title or the text, from the moment it is opened, and shows the
+    `fields` that were asked for as they are now; a mention in another issue comes without any field of a pull request."""
+    labeled = [{"createdAt": TIMESTAMP, "label": label} for label in issue["labels"]
+               if label["name"] not in [item["label"]["name"] for item in issue.get("labeled", [])]]
+    events = [(item["createdAt"], dict(item, __typename="LabeledEvent")) for item in labeled + issue.get("labeled", [])]
+    events += [(moment, {"__typename": "ReopenedEvent", "createdAt": moment}) for moment in issue.get("reopened", [])]
+    mention = re.compile(r"(?<![\w/])#%d\b" % issue["number"])
+    for pull in repo.get("pulls", []):
+        if mention.search(pull["title"] + "\n" + pull["body"]):
+            source = {"number": pull["number"], "state": pull["state"], "merged": pull["state"] == "MERGED",
+                      "mergedAt": pull.get("mergedAt") or (TIMESTAMP if pull["state"] == "MERGED" else None),
+                      "baseRefName": pull["baseRefName"], "headRefName": pull["headRefName"],
+                      "isCrossRepository": pull["isCrossRepository"]}
+            events.append((pull["createdAt"], {"__typename": "CrossReferencedEvent",
+                                               "source": {name: source[name] for name in fields}}))
+    events += [(TIMESTAMP, {"__typename": "CrossReferencedEvent", "source": {}}) for other in repo["issues"].values()
+               if other["number"] != issue["number"] and mention.search(other["body"])]
+    asked = [event for event in events if EVENT_KINDS[event[1]["__typename"]] in kinds]
+    return [event for _, event in sorted(asked, key=lambda item: item[0])][-most:]
 
 
 def printed(output, failure):
@@ -453,19 +531,20 @@ def related(issue):
 
 def new_issue(number, title="Issue", body="", labels=(), assignees=(), state="OPEN", milestone=None, author="alice",
               url=None, association="MEMBER", reason=""):
+    """author: None for an account that was deleted, where GitHub has no author any more."""
     return {"number": number, "title": title, "body": body, "state": state, "stateReason": reason,
             "closedAt": TIMESTAMP if state == "CLOSED" else None,
             "labels": [{"name": name} for name in labels], "assignees": [{"login": login} for login in assignees],
-            "milestone": {"title": milestone} if milestone else None, "author": {"login": author},
+            "milestone": {"title": milestone} if milestone else None, "author": {"login": author} if author is not None else None,
             "association": association, "url": url or "https://github.com/acme/demo/issues/%d" % number, "createdAt": TIMESTAMP,
             "updatedAt": TIMESTAMP, "comments": [], "parent": None, "subIssues": {"nodes": [], "totalCount": 0},
             "blockedBy": {"nodes": [], "totalCount": 0}}
 
 
-def new_pull(number, base, head, title="PR", body="", state="OPEN", cross=False):
+def new_pull(number, base, head, title="PR", body="", state="OPEN", cross=False, created=TIMESTAMP):
     return {"number": number, "url": "https://github.com/acme/demo/pull/%d" % number, "baseRefName": base,
             "headRefName": head, "isCrossRepository": cross, "title": title, "body": body, "state": state,
-            "assignees": [], "headRefOid": None, "commits": []}
+            "assignees": [], "headRefOid": None, "commits": [], "createdAt": created}
 
 
 def run(gh, args):
@@ -535,10 +614,21 @@ def one_at_a_time(path):
         yield
 
 
+def delay(args, path):
+    """Seconds this call takes before GitHub answers, as the state wants it: {"slow": [{"command", "seconds"}]}."""
+    with open(path, encoding="utf-8") as handle:
+        slow = json.load(handle).get("slow", [])
+    return max([item["seconds"] for item in slow if " ".join(args).startswith(item["command"])], default=0)
+
+
 def main(args):
     needs_input = "-" in args or "git-credential" in args
     given = sys.stdin.buffer.read() if needs_input else b""
-    with one_at_a_time(os.environ["ORC_FAKE_GH_STATE"] + ".lock"):
+    path = os.environ["ORC_FAKE_GH_STATE"]
+    with one_at_a_time(path + ".lock"):
+        seconds = delay(args, path)
+    time.sleep(seconds)  # others are answered meanwhile
+    with one_at_a_time(path + ".lock"):
         code, out, err = answer(args, os.environ, given, os.getcwd())
     sys.stdout.buffer.write(out)
     sys.stderr.buffer.write(err)

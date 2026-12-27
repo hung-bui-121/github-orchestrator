@@ -45,8 +45,11 @@ plugins/github-orchestrator/
     clonecmd.py   command group `clone`, see "Lite and full clones"          [core]
     githubfiles.py  a file or a folder listing of the repository, read from GitHub without git [core]
     issuecmd.py, issues.py, project.py, work.py   command groups             [core]
+    verification.py   which fixed issues wait for their reporter, and the verdict [core]
+    waitingfacts.py   the one GraphQL read behind it: labels, label times, pull requests [core]
     secretscan.py, scope.py, rules.py, findings.py, bundles.py  pure review engine [review]
     inboxlib/     store.py, server.py, client.py, commands.py   [inbox]
+    inboxlib/verifylist.py, verifywork.py   bugs that wait for the user: the list and the button, see "Verification by origin" [inbox]
     reviewcmd.py, submit.py          command groups             [delivery]
     dispatch*.py, worktrees.py, taskfile.py, workerreply.py, filelock.py   issues given to workers [dispatch]
     team*.py, worker*.py, claudeprogram.py        the workers themselves, see "A fixed team of workers" [dispatch]
@@ -119,7 +122,7 @@ its default install folders (it may have been installed after the terminal start
 
 1. `GH_TOKEN` set -> use it (`env`); its login comes from `gh api user`. Nothing is bound later. A LOGIN that names another account: `account_conflict` (`bound_login`,
    `environment_login`), as for a bound repository.
-2. LOGIN given -> must be logged in (`account_not_logged_in`, with `logins`); `chosen`. LOGIN is `--account`, or for `clone run` without it the account that an unfinished lite clone in the folder has bound.
+2. LOGIN given -> must be logged in (`account_not_logged_in`, with `logins`); `chosen`. LOGIN is `--account`, or without it the account that an unfinished lite clone in the folder has bound, when that clone is for the repository named now.
 3. Exactly one account logged in -> `only`. Several -> `account_choice_required` with `logins` and
    `accounts: [{"login", "permission"}]`: what each of them may do on the named repository, `null` for one that is not valid, cannot see it, or is stopped by GitHub for a reason of its own (the single
    sign-on of an organization). Only `network_unreachable` fails the whole choice. None -> `gh_not_logged_in`.
@@ -156,7 +159,9 @@ and nothing is fetched: one call, two when `base_branch` is not the default bran
 
 Branch `<prefix><issue>-<slug>`, subject `<type>: #<issue> <title>`, PR title = subject. A title never closes another issue: `closes #7` becomes `closes issue #7`. Without an issue both drop the
 number. Vietnamese letters fold to ASCII in slugs. AI attribution lines are stripped from every message and PR body.
-Status labels: `status:ready`, `status:in-progress`, `status:in-review`, `status:blocked`; an issue has at most one.
+Where the project verifies the kind (`issue.verify`), the subject must not close its own issue either: `fix: issue #<issue> <title>`. See "Verification by origin".
+Status labels: `status:ready`, `status:in-progress`, `status:in-review`, `status:blocked`, `status:needs-verify`; an issue has at most one. `origin:agent` marks a bug that an agent noticed by itself; it is
+not in `required_labels()`.
 
 ## Commands
 
@@ -169,19 +174,20 @@ Status labels: `status:ready`, `status:in-progress`, `status:in-review`, `status
 | `env check` | tools, account, permission, repository, config, missing labels, git identity, `tmp_dir`, clone kind (`clone`; in a lite clone also `lite`) |
 | `account list` / `account use LOGIN` | logged-in accounts with their permission on this repo / bind one to this repo |
 | `project setup [--mode pr\|direct] [--base B] [--check CMD ...] [--review-rules]` | write config, issue templates, optional rules file; create missing labels; report `files_to_commit` |
-| `issue list [--status S] [--kind K] [--mine] [--milestone M]`, `issue get N` | read; `get` includes comments, parent, sub-issues, blocked-by |
+| `issue list [--status S] [--kind K] [--mine] [--milestone M] [--reported-by-me]`, `issue get N` | read; `get` includes comments, parent, sub-issues, blocked-by, `origin`, `reporter`. `--reported-by-me` only with `--status=needs-verify` |
 | `issue search --text T` | possible duplicates, open and closed |
 | `issue templates` | the issue templates to draft with: those of the project (in a lite clone copied from GitHub), else those of the plugin |
-| `issue create --kind K --title T --body-file F [--parent N] [--blocked-by N ...] [--milestone M] [--ready]` | |
-| `issue edit N [...]`, `issue status N --to ready\|in-progress\|in-review\|blocked\|none`, `issue comment N --body-file F`, `issue close N --reason completed\|not-planned` | |
+| `issue create --kind K --title T --body-file F [--parent N] [--blocked-by N ...] [--milestone M] [--ready] [--origin agent\|person]` | `--origin agent`: a bug that an agent noticed by itself, see "Verification by origin" |
+| `issue edit N [...] [--origin person]`, `issue status N --to ready\|in-progress\|in-review\|blocked\|needs-verify\|none`, `issue comment N --body-file F`, `issue close N --reason completed\|not-planned` | |
+| `issue verify N --result passed\|failed [--body-file F] [--attachments FILE]` | the verdict on a fixed issue that waits for its reporter |
 | `work begin --issue N` or `work begin --kind chore\|docs --title T` (`--carry`: take leftovers of a delivered branch along; `--continue`: fetch and go on with the issue's branch from GitHub) | branch from the newest base, carrying uncommitted changes; assigns the issue, `status:in-progress` |
 | `work sync [--resolved F ...]` | rebase on the newest base (see below) |
 | `work status` | branch, issue, base, changed files, review state |
 | `review bundle` | sync, then write scope bundle + code bundle with one `Bundle-ID` |
 | `review scope --result-file F`, `review code --result-file F` | verify the reviewers' replies against the bundle |
 | `submit commit --files F ... [--include-out-of-scope F ...] [--type T] [--title T]` | commit exactly the reviewed files |
-| `submit deliver [--mode pr]` | checks, then pull request or direct landing according to config; `--mode pr` is the only override |
-| `inbox start\|ask\|wait\|list\|resolve\|notify\|session-end\|stop` | question page |
+| `submit deliver [--mode pr]` | checks, then pull request or direct landing according to config; `--mode pr` is the only override. The result has `waits_for`: the reporter an issue stays open for, or `null` |
+| `inbox start\|ask\|wait\|list\|resolve\|notify\|session-end\|stop` | question page; a running `wait` also reads the list "Chờ bạn kiểm tra" and carries out its button |
 
 ## Sync
 
@@ -243,6 +249,9 @@ checks ran: warning `checks_saw_uncommitted_files`.
   issue is closed (close it when the base is not the default branch), remove the status label, then switch the folder to the
   updated base and delete the issue branch. Cleanup problems are warnings; the landed commit is reported first.
 
+An issue that stays open for its reporter (see "Verification by origin"): the line is `Refs #N` in both modes, a direct landing does not close the issue and sets `status:needs-verify`, and the
+result has `issue_closed: false`, `issue_status: "needs-verify"` and `waits_for`.
+
 Re-running `deliver` after an interruption must not land or create anything twice.
 
 ## Question page
@@ -300,18 +309,17 @@ Product view: `design.md` section 13. `media.py` (done) decides by content what 
 
 ### Verification by a tester
 
-- Config `issue.verify`: list of kinds (default `[]`) whose finished issues wait for a tester. `project setup --verify bug` / `--no-verify`.
-- Status `needs-verify`. The issue is closed when the code lands, as before. Direct landing then sets this status instead of removing the
-  status when the kind is in `issue.verify`. A pull request is merged on GitHub, where no code of ours runs: a **closed, completed issue with
-  `status:in-review`** therefore counts as `needs-verify` when its kind is in `issue.verify`.
-- A bug reopened with GitHub's button (open, still `status:needs-verify`) keeps waiting; `passed` closes it again.
-- `issue list --status=needs-verify` lists all of these forms, `status` = `needs-verify`.
-- `issue verify N --result=passed` removes the status. `--result=failed --body-file=... [--attachments=...]` comments first, then
-  sets `status:ready` and reopens; the assignee stays. `not_waiting_for_verification` when the issue is in neither form. Safe to repeat after a failure
-  half way: never a second comment for the same text.
-- `work begin` on a reopened issue starts from the newest source, whether the old branch still exists here, on GitHub, or not:
-  a landed old branch stays untouched and the new one is `<name>-2`. Old branch with commits that never landed: work goes on there, with the warning
-  `branch_has_unlanded_commits`.
+Since 0.7 the reporter of a bug verifies it, and a bug that waits stays open: the rules, the forms in which an issue waits and the page are in "Verification by origin". What is left of 0.2:
+
+- Config `issue.verify`: list of kinds (default `[]`) whose finished issues wait. `project setup --verify bug` / `--no-verify`. With `[]` everything below is as in 0.6: the issue is closed when the
+  code lands, and `issue list --status=needs-verify` is one `gh issue list` for the label.
+- Status `needs-verify`: set by a direct landing instead of removing the status. In 0.6 the issue was closed with it; 0.7 leaves it open. The closed forms of 0.6 (closed with `status:needs-verify`;
+  closed as completed with `status:in-review`, kind in `issue.verify`) still count as waiting.
+- `issue list --status=needs-verify` lists every form, `status` = `needs-verify`.
+- `issue verify N --result=passed` closes the issue when it is open and removes the status. `--result=failed --body-file=... [--attachments=...]` comments first, then sets `status:ready`, and reopens
+  only what was closed; the assignee stays. `not_waiting_for_verification` when the issue is in no form. Safe to repeat after a failure half way: never a second comment for the same text.
+- `work begin` on an issue that was sent back starts from the newest source, whether the old branch still exists here, on GitHub, or not: a landed old branch stays untouched and the new one is
+  `<name>-2`. Old branch with commits that never landed: work goes on there, with the warning `branch_has_unlanded_commits`. What counts as sent back: "Verification by origin", "Rounds".
 
 ### Question page: fields and files (`inboxlib/*`, `inbox/index.html`)
 
@@ -428,7 +436,8 @@ known projects that are not open. `attention` items carry `since`. `POST /api/th
 ### Who asks
 
 The user talks to the orchestrator only. New optional keys of a question:
-- `kind`: `"question"` (default) or `"report"` (the bug form). The page knows exactly these two; the reminder about a permission is shown as one of the orchestrator.
+- `kind`: `"question"` (default) or `"report"` (the bug form). The page knows exactly these two; the reminder about a permission is shown as one of the orchestrator. (0.7 adds `"verify"`, which
+  exists only as a closed entry of the history: "Verification by origin".)
 - `worker`: issue number of the worker the question comes from. The page writes "Điều phối", and "câu hỏi từ worker #12" beside it. `asked_by` is accepted and ignored.
 - `holds`: up to 10 `{"issue", "title"}`: what stands still until the answer is there, the own issue first.
 `dispatch report` returns its questions with `worker`, not with `asked_by`.
@@ -454,7 +463,8 @@ Product view: `design.md` section 15. Replaces what 0.4 says about `kind`.
 
 ### Page state
 
-`questions` no longer contains the form. Each entry of `projects` has `report`: `{"id", "text", "context", "fields", "files", "submit"}`. `waiting` counts questions and reminders. The page answers and uploads with that id as before.
+`questions` no longer contains the form. Each entry of `projects` has `report`: `{"id", "text", "context", "fields", "files", "submit"}`. `waiting` counts questions and reminders (and, in 0.7, not the
+bugs of `verify`). The page answers and uploads with that id as before.
 When the form was answered, the next state carries the new one. `people` changing alters `fields` under the same id: the page must not lose what is typed.
 
 Drafts live in `sessionStorage` under `draft:<project>-<id>`, with their text ready to copy (`unsent`), their project and their question. They are dropped when the answer was sent or when the user throws the
@@ -629,7 +639,8 @@ derived again after any interruption. Nothing new runs in the background.
 | `remotes` | `repository_from_text`, `secrets_in`. `parse_github_remote` is as in 0.6 |
 | `issuecmd` | `issue templates` |
 
-`clonestate` imports nothing that imports it. No other module changed: delivery, review, dispatch, team, workers, sync, the question page and the hooks are the code of 0.6.
+`clonestate` imports nothing that imports it. No other module changed for this: delivery, review, dispatch, team, workers, sync, the question page and the hooks are the code of 0.6 (what the other
+feature of 0.7 changes in them is in "Verification by origin").
 
 ```python
 # clonestate
@@ -644,6 +655,7 @@ def step(root) -> "fetch" | "files" | None  # how far a conversion has come
 def refuse_in_lite(group, command)          # raises OrcError("lite_clone")
 def mark_lite(root); def set_step(root, step)   # step: "fetch" | "files"
 def unmark(root)                            # removes orc.clone, then orc.clone-step; a failed removal raises git_failed
+def forget_step(root)                       # no conversion is under way any more; the clone stays what it is
 def forget()                                # drop what kind() remembers; every write of a mark calls it
 
 # githubfiles
@@ -697,18 +709,20 @@ Paths in results are absolute. `-C FOLDER` works as for every command.
 - A password in the address is dropped and registered with `core.register_secret`; so is a user name that cannot be the name of a GitHub account (`[A-Za-z0-9_-]`, at most 39 characters; GitHub's tokens
   are longer), because a token is often put there. A possible login is kept: masking it would hide that account's name in every later result. Warning `address_had_secret`. The input is never echoed, also
   not in errors.
-- The account: `resolve_for(name, --account)`, see "Accounts"; `--account` against a `GH_TOKEN` of another account is `account_conflict`.
+- The account (`_account_for`, shared with `clone run`): the folder is classified first, before any call to GitHub. Without `--account`, an unfinished lite clone of ours for the repository named
+  now gives the account it has bound, with the warning `account_kept` (`login`); a clone for another repository gives nothing. Then `resolve_for`, see "Accounts"; `--account` against a `GH_TOKEN` of
+  another account is `account_conflict`.
 - One `gh repo view <name> --json nameWithOwner,url,defaultBranchRef,viewerPermission,isPrivate,diskUsage` with the token of the resolved account. An error of `gh` here carries `login`, so that the user hears
   which account could not see the repository. No default branch: `repo_empty`.
 - `size_kb` is `diskUsage`. `needed_bytes` = `size_kb * 1024 * 2 + teamplace.SPARE_BYTES` (2 GB); `enough_space` compares it with `free_bytes` of the open folder's drive; `null` for what is unknown.
-- `state` is `classify()` of the open folder at that moment. A permission below write is still `ok`, with the warning `no_write_permission`.
+- `state` is that classification of the open folder. A permission below write is still `ok`, with the warning `no_write_permission`.
 
 **`clone run`** ->
 `{"mode": "lite" | "full", "clone": "lite" | "full", "created": bool, "repository", "root", "default_branch", "account": {"login", "source"}, "permission", "converted": null | {"branch", "commit", "files", "resumed"}, "warnings"}`.
 1. Without touching the folder, in this order: the name; `classify` of the folder, **before any network call**, because the account that an unfinished lite clone of ours has bound must be known first;
-   `resolve_for(name, --account or that account)`, with the warning `account_kept` (`login`) when the kept account is the one used; the view of `clone check` (`repo_empty`); and for `full` the space
-   check: `not_enough_space` with `free`, `needed` (the full clone alone) and `spare`. The space check is skipped with `--ignore-space`, and when the folder is a lite clone that has the history
-   already (its step is `files`, or it has a commit).
+   the account as in `clone check` (`account_kept` only when the unfinished clone is for the repository named now; for another repository the usual resolution runs, so `account_choice_required` may
+   come before `folder_already_project`); the view of `clone check` (`repo_empty`); and for `full` the space check: `not_enough_space` with `free`, `needed` (the full clone alone) and `spare`. The
+   space check is skipped with `--ignore-space`, and when the folder is a lite clone that has the project's history already (see `clone convert`, step 2).
 2. The folder must be `empty`, or a lite clone of the plugin without a commit whose origin is missing or names the same repository (then `created: false`). `not_empty` -> `folder_not_empty` (`entries`); anything
    else, a `full` with `root: null` included -> `folder_already_project` (`repository`, `root`).
 3. `git init --quiet -b <default branch>` when the state is `empty` (it fails: `folder_not_writable`; over the blank `.git` of an earlier run git completes what is there); `orc.clone = lite`;
@@ -719,30 +733,42 @@ Paths in results are absolute. `-C FOLDER` works as for every command.
 **`clone convert`** makes a lite clone of the plugin a full one in place; run it as a background command ->
 `{"clone": "full", "already_full": bool, "resumed": bool, "repository", "branch": name | null, "commit", "files": n | null, "warnings"}`. `branch` is the branch HEAD is on, `null` for a detached HEAD.
 1. `kind` is `full`: `already_full: true`, `files: null`, `branch` and `commit` of what is there; nothing else happens. Made by hand: `lite_not_convertible`.
-2. `account.gh` views the repository for the default branch (`repo_empty`) and the size; space as in `clone run`, skipped as well when the history is here already (the step is `files`, or there is a commit).
-3. A commit is there and the step is not `files`: no run of ours put it there, somebody got the source with git itself, and the working folder is theirs. `set_step(fetch)`, the fetch of step 4,
+2. `account.gh` views the repository for the default branch (`repo_empty`) and the size; space as in `clone run`. The check is skipped as well when the project's history is here already: the step
+   is `files`, or there is a commit and something under `refs/remotes/origin`. A commit alone may be the user's own.
+3. A commit is there and the step is not `files`: no run of ours put it there, and the working folder and its branch are the user's. The fetch of step 4 without setting a step; then
+   `git merge-base HEAD origin/<default>` must succeed, else `clone_history_unrelated` (`branch`, `commit`, `shallow`; a step that a run before their commit left is removed first with `forget_step`, so
+   that nothing is reported as unfinished). `shallow: true`: the history here was cut short, so nobody can tell, and the message says so and how to find out (`git fetch --unshallow origin`). Related:
    `git remote set-head origin <default>`, `unmark`. No collision check, no file is written, no upstream is set. Done.
 4. Otherwise, unless the step is `files` already: `set_step(fetch)`. Then always `account.git_network(root, ["fetch", "--quiet", "origin"])`: the remote's own refspec, so all branches, and tags as git follows them.
 5. Unless the step was `files` on entry: the paths of `git ls-tree -r --name-only -z origin/<default>` against what lies in the folder outside `.git`, without case when `core.ignorecase`. A file with the name of a
    tracked file, a file where a folder is needed, or a folder where a file is needed (a link to a folder counts as a file) -> `clone_file_collision` with `files` (the first 20) and `count`; nothing was written.
-   Then `set_step(files)`. A step is never moved back from `files` to `fetch`: a fetch that fails in a resumed run would otherwise make the next run take the files the plugin wrote for somebody else's.
-6. HEAD unborn: `git symbolic-ref HEAD refs/heads/<default>` and `git update-ref -m "clone: from <url>" refs/heads/<default> origin/<default>`. No index file yet: `git read-tree HEAD` into a temporary index
-   (`tempindex.TemporaryIndex`), which is then renamed to `.git/index`; a run that is killed meanwhile leaves no lock.
-7. Git LFS, only when `filter.lfs.process` or `filter.lfs.smudge` is configured and a `.gitattributes` of HEAD has `filter=lfs`: `account.git_network(root, ["lfs", "fetch", "origin", "HEAD"])`, one request
-   for all of them instead of one per file in the next step.
-8. `account.git_network(root, ["checkout-index", "--all", "--quiet"], check=False)`, through the network runner because Git LFS may still download. It writes the files that are missing and never overwrites
-   one that exists. Without `--index`: with it git holds `index.lock` for as long as the files take, and a killed run would leave that lock to stop every later one. Then
-   `gitrepo.git_on_index(["update-index", "--refresh"], check=False)` brings the index up to date.
-9. `git ls-files --deleted` not empty: the marks stay, and the error is `clone_path_too_long` or `clone_invalid_path` (`files`: the first 20, `count`) when git named paths that this computer cannot hold
-   (running again never helps there), else `clone_files_missing` (`count`, `files`: the first 20, `details`: what git said, at most 2000 characters). The same two path errors can come from step 6.
-10. Tracked files that `git ls-files --modified` names go into the warning `files_differ_after_resume` (`count`, `files`), on any conversion: half written when an earlier run was cut off, or put there
-    while this one ran. They are left alone. A refresh that could not take the lock because of an `index.lock` left by another git: the files are complete all the same, with the warning `index_locked` (`path`).
-11. `git remote set-head origin <default>` (git before 2.48 does not create `origin/HEAD` on fetch); `git branch --quiet --set-upstream-to=origin/<default> <the branch HEAD is on>`, skipped on a detached
+   Then the names: `git read-tree origin/<default>` into a temporary index that is thrown away; a name this computer gives to no file is `clone_invalid_path` here, before HEAD and the step say
+   which commit is being written, so the next run reads the project's newer commit. Then `set_step(files)`. A step is never moved back from `files` to `fetch`: a fetch that fails in a resumed run would
+   otherwise make the next run take the files the plugin wrote for somebody else's.
+6. HEAD unborn: `git symbolic-ref HEAD refs/heads/<default>` and `git update-ref -m "clone: from <url>" refs/heads/<default> origin/<default>`.
+7. Everything about files runs on a private index (`tempindex.TemporaryIndex(root, tree="HEAD")`, used through `GIT_INDEX_FILE`); the real `.git/index` is never locked, so a run that is killed leaves
+   no lock in the way of the next one.
+8. Git LFS, only when `filter.lfs.process` or `filter.lfs.smudge` is configured and a `.gitattributes` of HEAD has `filter=lfs`: `account.git_network(root, ["lfs", "fetch", "origin", "HEAD"])`, one request
+   for all of them instead of one per file in the next step. Not for somebody who told Git LFS not to download: the configured filter has `--skip`, or `GIT_LFS_SKIP_SMUDGE` is `1`, `true`, `on`, `yes`
+   or `t`; they get the pointer files, as with `git clone`.
+9. On the private index: `account.git_network(root, ["checkout-index", "--all", "--index", "--quiet"], check=False)`, through the network runner because Git LFS may still download. It writes the files
+   that are missing and never overwrites one that exists; with `--index` git notes what it wrote, as `git clone` does, and takes those files for unchanged later. Then `git update-index -q --refresh` for
+   the files that were there before.
+10. `git ls-files --deleted` (private index) not empty: the marks stay, and the error is `clone_path_too_long` or `clone_invalid_path` (`files`: the first 20, `count`) when git named paths that this
+    computer cannot hold, else `clone_files_missing` (`count`, `files`: the first 20, `details`: what git said).
+11. The private index becomes `.git/index`: written beside it and renamed into place (`core.write_bytes`). What was staged in the lite folder and not committed is therefore no longer staged; the files
+    on disk are not touched.
+12. Tracked files that `git ls-files --modified` names go into the warning `files_differ_after_resume` (`count`, `files`), on any conversion: half written when an earlier run was cut off (the message
+    speaks of an interruption only when `resumed`), put there while this one ran, or files whose line ends the project's own attributes would change, which `git clone` shows as changed too. They are
+    left alone. A `.git/index.lock` that somebody else left: the files are complete all the same, with the warning `index_locked` (`path`).
+13. `git remote set-head origin <default>` (git before 2.48 does not create `origin/HEAD` on fetch); `git branch --quiet --set-upstream-to=origin/<default> <the branch HEAD is on>`, skipped on a detached
     HEAD (that branch, not `<default>`: the default branch may have got another name since an earlier run began); then `unmark(root)`: `orc.clone` first, then `orc.clone-step`. A removal that fails raises
     `git_failed` (`command`, `details`), and the clone is still lite. `files` is the number of tracked files; `resumed` says that a step was set on entry.
 
 Never deleted and never overwritten: any file in the folder, `.git/orc`, `orc.account`. `orc.clone` goes after everything else, so an interruption before that leaves a lite clone and the same command goes on;
-one between the two removals leaves a full clone with a step that nothing reads any more. A run that finds a commit checked out keeps it: the branch is not moved to what the new fetch brought.
+one between the two removals leaves a full clone with a step that nothing reads any more. A run that finds a commit checked out keeps it: the branch is not moved to what the new fetch brought. `details`
+of every error that the conversion raises is cut to 2000 characters (some git commands say a line for every file), and so is that of `folder_not_writable`; an error of `gh` is passed on as it is. A
+plugin process that is killed in step 9 leaves its private index folder in `tmp_dir`; nothing cleans that up.
 
 **`issue templates`** -> `{"source": "project" | "plugin", "branch": name | null, "folder", "files": [{"name", "path"}], "warnings"}`.
 - Lite: `githubfiles.listing(root, <default branch>, ".github/ISSUE_TEMPLATE")`, then `read` for each file whose name ends in `.md`, `.yml` or `.yaml` and is not `config.yml`: those of at most 100 KB, and of
@@ -773,6 +799,8 @@ was imported and its parser built, its function never ran: nothing changes on th
 | Run | `clone` (all), `env check`, `account list`, `account use`, `inbox` (all, those of the hooks included), `issue` (all), `work status`, `team status` (read only; `own_team` is false, since no team can be started) |
 | Refused | `work begin`, `work sync`; `review`, `submit`, `dispatch`, `worker` (all); `team start`, `stop`, `restart`, `remove`, `self-check`; `project setup` |
 
+One refusal is not the guard's: `issue create --origin=agent` is `origin_agent_in_lite`, raised by the command itself (see "Verification by origin").
+
 Skills: step "1b. Folder" of `references/common.md` runs `clone state` once per session, between the tools and the question page, and asks in the chat for an empty folder (there is no page without a project):
 at most two rounds, with `clone check` between them always, also when the user named the repository and the copy without being asked. Everything said in the second round comes from its result.
 Each skill has one paragraph about the lite clone. The worker skill does not do step 1b; it handles `not_git_repo` and `lite_clone`.
@@ -792,11 +820,12 @@ Messages are Vietnamese, as everywhere. New codes:
 | `folder_not_writable` | `clone run` | `folder`, `details` |
 | `lite_not_convertible` | `clone convert` | none |
 | `clone_file_collision` | `clone convert`, `clone run --mode full` | `files`, `count` |
-| `clone_files_missing` | `clone convert`, `clone run --mode full` | `files`, `count`, `details` (at most 2000 characters) |
+| `clone_files_missing` | `clone convert`, `clone run --mode full` | `files`, `count`, `details` |
+| `clone_history_unrelated` | `clone convert`: the folder holds commits of the user's own that share no history with the project | `branch`, `commit`, `shallow` |
 | `clone_path_too_long` | `clone convert`, `clone run --mode full`: a path longer than the computer allows | `files`, `count` |
-| `clone_invalid_path` | `clone convert`, `clone run --mode full`: a name the computer gives to no file | `files`, `count` |
+| `clone_invalid_path` | `clone convert`, `clone run --mode full`: a name the computer gives to no file; raised before a commit is settled on | `files`, `count` |
 | `address_had_secret` (warning) | `clone check`, `run` | none |
-| `account_kept` (warning) | `clone run`: the account of an earlier run in the folder is used again | `login` |
+| `account_kept` (warning) | `clone check`, `clone run`: the account of an earlier run in the folder for the same repository is used again | `login` |
 | `files_differ_after_resume` (warning) | `clone convert`, `clone run --mode full` | `files`, `count` |
 | `index_locked` (warning) | `clone convert`, `clone run --mode full`: the files are complete, a foreign `index.lock` is in `.git` | `path` |
 | `conversion_unfinished` (warning) | `env check` | `step` |
@@ -805,7 +834,7 @@ Messages are Vietnamese, as everywhere. New codes:
 
 Existing codes used here: `gh_not_logged_in`, `account_not_logged_in`, `account_choice_required` (with `accounts` beside `logins`), `account_conflict` (`clone check` and `clone run`: `--account` against a
 `GH_TOKEN` of another account; `bound_login`, `environment_login`), `repo_not_accessible` and the other errors of `gh` (with `login` in `clone check` and `clone run`), `repo_empty`, `not_enough_space` (`needed`
-without the spare room, which is in `spare`), `no_write_permission` (a warning in `clone check` and `clone run`), `git_failed` (`clone convert`: a mark could not be removed), `base_not_found`,
+without the spare room, which is in `spare`), `no_write_permission` (a warning in `clone check` and `clone run`), `git_failed` (`clone convert`: a mark could not be removed; `details` cut as for every conversion error), `base_not_found`,
 `config_invalid`, `not_configured`, `network_unreachable`, `git_auth_failed`, `git_network_failed`, `netrc_overrides_account`, `http_header_overrides_account`. Every error of `clone run --mode full` that the
 conversion raises carries `left_as: "lite"`.
 
@@ -821,7 +850,7 @@ conversion raises carries `left_as: "lite"`.
 
 From an empty folder to the first bug: `clone state` -> chat -> `clone check` -> chat -> `clone run --mode lite` (local git commands; `gh` for the accounts, the token and the repository) -> `inbox start`, `inbox wait` ->
 `env check` (config through `githubfiles`) -> a report arrives -> `issue search` -> `issue templates` -> `inbox ask`, `wait` -> `issue create` -> `inbox resolve --done`. Git contacts GitHub zero times. From lite to
-full: one fetch and one `checkout-index` through `git_network`, with one `lfs fetch` before the latter where the project uses Git LFS; everything else local.
+full: one fetch and one `checkout-index` through `git_network`, with one `lfs fetch` before the latter where the project uses Git LFS and its user lets it download; everything else local.
 
 ### What a full clone newly passes through
 
@@ -841,8 +870,8 @@ the loops of `inbox wait` and `worker wait`: the guard runs once when the proces
 - `test_clonestate`: every kind of folder (empty, with stray files, `git init` alone and with something more, a repository that git refuses, full, linked worktree, submodule, bare, lite of the plugin, interrupted,
   by hand, two of three marks, `orc.clone = full`); a full clone costs one git process.
 - `test_clone`: every way to name a repository, a token in the address, `clone check` (several accounts, one that GitHub stops, a token in the environment), lite and full from an empty folder (compared with
-  `git clone` of the same remote), a run that ended right after `git init`, too little space, a failing download, conversion, collisions, an interrupted conversion, a lock left by a killed git, a mark that
-  cannot be removed, source the user fetched with git itself, a clone made by hand. A path that is too long and a name that cannot be run on Windows only; the Git LFS case needs `git-lfs` on the computer
+  `git clone` of the same remote), a run that ended right after `git init`, too little space, a failing download, conversion, collisions, an interrupted conversion, a lock left by a killed git, a run killed before the index was put in place, a mark that
+  cannot be removed, source the user fetched with git itself, a commit of the user alone, a history cut short, names checked before a commit is settled on, a clone made by hand. A path that is too long and a name that cannot be run on Windows only; the Git LFS case needs `git-lfs` on the computer
   and uses a remote on disk.
 - `test_lite_limits`: every pair of `LITE_BLOCKED` is refused in a lite clone with files, GitHub state and `gh` calls unchanged; the same pairs get past the guard in a full clone; everything else stays open.
 - `test_issue_templates`; added cases in `test_config`, `test_project`, `test_inbox_report`; `test_git_auth`: with another account in the machine's own git helper, a full clone from an empty folder sends only the
@@ -858,3 +887,311 @@ What is not covered: `design.md` 17.8.
 
 Progress of a long conversion (it is a background command; the skill says that it may take long); converting a light clone made by hand; a way from full back to lite; choosing the repository from a list;
 putting a project into a folder that has files, or into a subfolder.
+
+## Verification by origin (0.7)
+
+Product view: `design.md` section 18. A fixed bug waits for the person who reported it, open; a bug that an agent noticed by itself closes when its fix lands; the question page lists what waits for the
+user of this computer, with one button that closes the bug. Everything is behind `issue.verify`: a project with `[]` runs the code of 0.6 and makes no added call (see "What a project that verifies nothing
+passes through"). No new status, no new stored state on GitHub but one label; `PROTOCOL` of the question page stays 2.
+
+| Module | Job |
+|---|---|
+| `verification` | The one place that says whether an issue waits and in which form; the lists; the verdict (`issue verify` and the button share `passed`); the mark `orc.verify-rule` |
+| `waitingfacts` (new) | One GraphQL read: the issues that may wait, when their labels were set, their pull requests, the account's permission. Decides nothing |
+| `text` | `origin:agent`, `origin_of`; `subject(..., closes)`, `issue_line`, `closes_issue` |
+| `delivery`, `landing`, `pullrequest` | `Job.verify_kinds`; `final_status` from origin; the issue is read again after the checks; `Closes` or `Refs`; a waiting issue is not closed; `waits_for` |
+| `work`, `branching`, `autoland`, `dispatchfacts`, `dispatchplan` | An issue that waits is not worked on again and does not block; a new round gets a new branch |
+| `issuecmd` | `--origin`, `--reported-by-me`, `origin` and `reporter` in results |
+| `project` | `env check`: the mark and the warning `verify_rule_changed`; `project setup` creates `origin:agent` when the config has `issue.verify` |
+| `config` | `seen_verify_kinds(root, base)`, `last_known(root)`: `issue.verify` from the local copy of the base branch, no call |
+| `inboxlib/verifylist` (new) | Server side, memory only: the list of one project and the presses of its button. Never calls GitHub |
+| `inboxlib/verifywork` (new) | Session side: the thread of `inbox wait` that reads the list and carries out a press |
+| `inboxlib/hub`, `server`, `dashboard`, `validation`, `store`, `commands` | Routes, validation of what a session sends, `verify` in the state of a project, the history entry |
+
+```python
+# text
+ORIGIN_AGENT_LABEL = "origin:agent"; AGENT, PERSON = "agent", "person"
+def origin_of(labels) -> "agent" | "person"
+def subject(kind, issue, title, commit_type=None, closes=True)   # closes=False: "fix: issue #12 Title"
+def issue_line(number, closes) -> "Closes #N" | "Refs #N"
+def closes_issue(message, number) -> bool        # would GitHub close this issue for a commit with this message
+
+# verification
+OPEN, MERGED, CLOSED, CLOSED_MERGED = "open", "merged", "closed", "closed_merged"
+WITH_MERGE = ("in-review", "in-progress", "blocked")   # the labels with which a merged pull request makes an issue wait
+def waits_after_landing(issue, kinds) -> bool    # kind in kinds and not origin:agent
+def reporter_of(issue) -> "login | None"         # None: the account that reported it is gone
+def form_of(issue, kinds, facts=None)            # a form or None; facts decide wherever a merged pull request does
+def is_waiting(root, issue, lenient=False) -> bool
+def waits_now(root, issue, kinds) -> bool        # for commands that have read issue.verify; False when kinds is empty
+def had_earlier_round(issue, kinds=()) -> bool
+def list_waiting(root, find, reporter=None) -> (issues, warnings)
+def waiting_urls(root, kinds) -> frozenset       # lower-case issue URLs; read once per process
+def list_for_page(root, anew=False) -> {"enabled", "login", "can_write", "issues", "truncated"}   # anew: forget the account first, only where something is verified
+def passed(root, number, only_reporter=False) -> dict   # never raises an OrcError, see "The verdict"
+def rule_seen(root); def note_rule(root); def forget_rule(root)   # git config --local orc.verify-rule = "2"
+
+# waitingfacts
+MOST, TIMELINE_ITEMS = 200, 40
+Facts = namedtuple("Facts", "labeled pulls reopened")   # labeled: {label name: ISO time it was last set}; pulls: [{"number", "state", "merged", "merged_at", "head", "base", "cross"}];
+                                                        # reopened: ISO time of the latest reopening among the events read, or None
+def fetch(root, reporter=None, most=MOST) -> ([(issue, Facts)], truncated, permission)
+def of_issue(root, number) -> Facts
+```
+
+### Origin
+
+- Label `origin:agent` (color and description in `text.py`). `text.origin_of` is `agent` with the label, `person` without: nothing is stored for a person. The reporter is the author of the issue; `verification.reporter_of` is `None` when that account is gone (no author, an empty login, `ghost`, `app/`).
+- The label is not in `required_labels()`: no command needs it. `project setup` creates it when the config it writes has `issue.verify`; `issue create --origin=agent` creates it when GitHub says the
+  label is missing (`gh label create`, then the issue once more). That failing: `origin_label_failed` (`label`, `details`), nothing created.
+- `issue create --origin agent|person`, default `person`. `agent` only with `--kind=bug` (`usage_error`) and never in a lite clone (`origin_agent_in_lite`, nothing created). The result has `origin`.
+- `issue edit N --origin person` removes the label. No command adds it after creation.
+- `issue get` adds `origin` and `reporter` (`null` without an account) to the issue.
+
+### Waiting
+
+`verification.form_of` is the one place that says it. Status below is the issue's `status:` label.
+
+| Form | Issue | Counts when |
+|---|---|---|
+| `open` | open, `needs-verify` | always, also with `origin:agent` and also when `issue.verify` is empty |
+| `merged` | open, `in-review`, `in-progress` or `blocked` | kind in `issue.verify`, not `origin:agent`, and the pull-request rule below |
+| `closed` | closed, `needs-verify` | always |
+| `closed_merged` | closed with `state_reason` `completed`, `in-review` | kind in `issue.verify`, not `origin:agent`; the label alone tells, as 0.6 left it |
+| `closed_merged` | closed with `state_reason` `completed`, `in-progress` or `blocked` | the same, and the pull-request rule below: a verdict closed it and could not take the label away, or GitHub closed it for a commit |
+
+`status:needs-verify` always wins: no pull request and no reopening is looked at. A bug with that label that was closed and reopened by hand keeps waiting.
+
+Pull-request rule (`_merged_at`, the same for open and closed issues). A pull request is merged on GitHub, where no code of the plugin runs, so these forms are derived:
+
+- `ours` (`_own_pulls`): the pull requests in the issue's timeline that are not from a fork and whose head branch matches `(<a kind's branch prefix>)<number>(-.*)?`. Others only mention the issue.
+- Any of `ours` is open: not waiting. The reporter would verify half of the fix.
+- `round_start`: the later of the time the issue was last marked `status:ready` and the time it was last reopened (`facts.reopened`), among the events read; none when there is neither.
+- Waiting since the latest `merged_at` of the merged ones of `ours` with `merged_at >= round_start` (all of them without a `round_start`); not waiting when there is none.
+
+A round ends when the issue is marked `status:ready` again or is reopened: `issue verify --result=failed` does the first, and on a closed form both; so may anybody on GitHub. `since` is the time
+`status:needs-verify` was set (`open`), that merge time (`merged`), `closed_at` (the closed forms).
+
+What follows from the boundary:
+
+- Passed and closed, then reopened by hand, then `work begin`: the old merge is before the reopening. The issue is `in-progress`, in no list, still blocks what depends on it; `passed` from a stale list
+  answers `changed` and closes nothing; a second `work begin` stays on the `-2` branch.
+- An issue that waits in the form `merged` and is closed and reopened by hand counts as sent back and leaves the list. The way back, as for an issue whose pull request was merged while it had no status
+  label or `ready` (neither is found by the list read): `issue status N --to=needs-verify`, or the label on GitHub.
+- An open `blocked` issue with a merged pull request of the round waits, so it no longer blocks what depends on it.
+
+Reading. `waitingfacts.fetch`: GraphQL `repository.issues`, labels any of `status:needs-verify`, `status:in-review`, `status:in-progress`, `status:blocked`, open and closed, newest update first, 50 per
+request, at most 200 (then `truncated`); `filterBy.createdBy` only when a reporter is given; per issue the last 40 timeline items of the kinds `LABELED_EVENT`, `CROSS_REFERENCED_EVENT` and
+`REOPENED_EVENT`, told apart by `__typename`; `viewerPermission` in the same answer. `of_issue` reads the same for one issue. `_look(root, issue)` asks for facts only when they decide
+(`_needs_facts`): for an open issue with one of `WITH_MERGE`, and for a closed, completed one with `in-progress` or `blocked`; in both cases only when the kind is verified and the issue has no
+`origin:agent`. Never for `needs-verify`, and never for a closed issue with `in-review`.
+
+Who gets which `issue.verify`:
+
+| Caller | Kinds from | Cost when nothing is verified |
+|---|---|---|
+| `work begin`, `submit deliver`, `dispatch plan`, automatic landing | the config they have loaded already (`waits_now`, `verify_kinds`) | none |
+| `issue get` (lenient), `issue verify` | `_kinds_for_one`: `[]` when the local copy of the config names no kind, or cannot be read; where no local copy can tell (lite clone, no `origin/HEAD`), `[]` unless the mark `orc.verify-rule` is set; else `config.load`. `config_invalid` counts as `[]`. Lenient: a failing read falls back to the local copy | none |
+| the list of the page | `_kinds_for_page`: the local copy, without a fetch; where none can tell, `config.load` only with the mark | none |
+| `issue list --status=needs-verify` | `config.load`, as in 0.6 | as in 0.6 |
+| a commit subject before delivery | `config.seen_verify_kinds`, local | none |
+
+### The mark `orc.verify-rule`
+
+`git config --local orc.verify-rule 2`, owned by `verification`, written by `env check` only.
+
+- `env check`, config read and `issue.verify` not empty: when the mark is missing, set it and return the warning `verify_rule_changed` once (not returned when the mark could not be written: said next
+  time). Config read and `issue.verify` empty with the mark set: the mark is removed, no warning, so the notice comes again if the project verifies again. Empty and no mark: nothing is written.
+- It answers "does this project verify anything" for a clone that has no local copy of the config: a lite clone, and a full one that does not know its default branch. A full clone with `origin/HEAD` never
+  needs it: the copy it fetched last answers.
+- Consequence: in such a clone, before its first `env check`, `issue get` and `issue verify` see only the forms with `needs-verify`, and the page gets "not enabled". The server asks for the list again 60
+  seconds after the first such answer, once per server and project; `env check` runs in the session's first skill, so the part appears about a minute into the first session of the folder.
+
+### Subject, `Closes` and `Refs`
+
+- GitHub closes an issue for `fix: #N` in a commit on the default branch, whatever the body says. So for a kind in `issue.verify`, `text.subject(..., closes=False)` passes the whole subject through
+  `without_closing_words`: `fix: issue #12 Title`. Only a subject that would close changes: `feat: #12 Title` stays. The rule goes by kind, not by origin: an agent's bug of a verified kind gets it too.
+- `work.subject_of(..., closes=None)`: at delivery `closes = meta["kind"] not in job.verify_kinds`; before that (`submit commit`, the review) from `config.seen_verify_kinds`, without a call.
+- The line that decides is `text.issue_line(number, closes)`, written by `landing` (the squash commit: subject, blank line, the line) and `pullrequest` (first line of the plugin's part of the body).
+  `Refs #N` when `job.final_status == "needs-verify"`, else `Closes #N`.
+- `final_status` is `needs-verify` when `waits_after_landing(issue, verify_kinds)`, computed when the job is made and again in `delivery.prepare` from the issue as it is after sync, review check and the
+  project's checks (`_with_issue_as_it_is`), when `job.auto or job.verify_kinds`. That is one more `gh issue view` per delivery in a project that verifies something, none otherwise. `prepare` returns
+  `(job, ready)`; a direct landing that is repeated after a lost race reads the issue again as before.
+- Direct landing of an issue that waits: comment (with "Issue vẫn mở, chờ người báo kiểm tra lại."), no close, status `needs-verify`; one found closed stays closed. Result `issue_closed: false`,
+  `issue_status: "needs-verify"`. An agent's bug of a verified kind: closed, no status, the comment says "Bug do agent tự phát hiện nên đóng luôn."
+- Pull request of an issue that waits: `Refs #N`; the warning `closing_commits_on_branch` (`number`) when a commit of `base..head` would close the issue (`text.closes_issue`); `issue_stays_open` is not
+  given. Old commits are never rewritten.
+- `submit deliver` returns `waits_for`: the author of the issue when the issue stays open for them, else `null`. It is the author as `gh` gave it, not `reporter_of`: for an issue without an author it
+  is `null` although the issue stays open.
+
+### Work on an issue that waits
+
+- `work.ensure_claimable(..., verify_kinds=())`: `issue_waits_for_verification` (`number`, `url`, `reporter`; `reporter` is `null` without an account) when `waits_now`. `dispatch plan|take` pass the kinds on (`dispatchplan.refusal`, `ensure_ready`).
+- `work.still_open(root, related, verify_kinds)`: open blockers and sub-issues that wait do not count. Compared by URL against `verification.waiting_urls`, one list read per process, and only when the
+  project verifies something and something is open.
+- `dispatchfacts.is_finished(issue)`: closed, or status `needs-verify`. Used where a closed issue meant "nothing left for a worker". It does not look at `issue.verify`.
+- Automatic landing: reason `issue_waits_for_verification`.
+- Rounds: `verification.had_earlier_round(issue, kinds)` is `state_reason == "reopened"`, or kind in `kinds` and a comment that carries `<!-- github-orchestrator:verify-failed `. Then
+  `branching.switch(..., verify_kinds)` takes `<name>-2` as for a reopened issue. The comment of a landing alone is no earlier round: it is also on an issue whose delivery has not finished.
+
+### The verdict
+
+`issue verify N --result=passed`:
+
+- `account.require_write`, read the issue, `_look` (no form: `not_waiting_for_verification` with `number`, `state`, `status`, `url`), `gh issue close N --reason completed` when open, remove the status label.
+- While pull requests of the plugin for the issue are open, that error also has `open_pull_requests: [numbers]`, ascending, and its message names them and says to merge or close them. The key is absent
+  when none is open, and always in a project that verifies nothing (no facts are read there). The same for `--result=failed`. No added call: the facts are those `_look` read.
+- Result: `{"number", "url", "result": "passed", "status": null, "state": "closed", "reopened": false, "assignees", "comment_url": null, "reporter", "closed_now", "warnings"}`. `verified_by_other`
+  (`reporter`) when the account is not the reporter; the command still does it. A reporter without an account: `reporter: null` in the result and in the warning, which then reads "Người báo bug #N
+  không còn tài khoản trên GitHub. Bạn vừa xác nhận thay người đó.".
+- No comment is written. Interrupted after the close: the issue waits on in the form `closed`, and the same command finishes it.
+
+`issue verify N --result=failed --body-file F [--attachments FILE]`: comment with the marker (not twice for the same text in the same round), `status:ready`, then `gh issue reopen` only for a closed
+form. `reopened` is true only then.
+
+`verification.passed(root, number, only_reporter)` is the same path for the button and never raises an `OrcError`:
+`{"number", "url", "outcome", "closed_now", "state", "status", "reporter", "assignees", "cause", "message"}` (`reporter`: `null` without an account), `outcome` one of
+
+| `outcome` | Meaning |
+|---|---|
+| `closed` | done |
+| `changed` | the issue does not wait any more; nothing was done |
+| `not_reporter` | `only_reporter` and the account is not the reporter, or the reporter has no account any more; nothing was done |
+| `no_write` | the account cannot write to the repository |
+| `failed` | anything else, `cause` = the error code. With `closed_now: true`, `state: "closed"`: the issue was closed and a later step failed |
+
+### `issue list --status=needs-verify`
+
+- `issue.verify` empty: the call of 0.6 (`gh issue list` for the label, all states); `--reported-by-me` adds `--author`.
+- Else one `waitingfacts.fetch` (with the reporter for `--reported-by-me`), every form, newest first; `--kind`, `--severity`, `--mine`, `--milestone` filter afterwards. Each row has `status: "needs-verify"`,
+  `origin`, `reporter` (`null` without an account) and `waiting: {"form", "since", "closed"}`. Warning `list_truncated` at 200. Rows of other lists have no `origin`.
+- `--reported-by-me` without `--status=needs-verify`: `usage_error`.
+
+### The page: list and button
+
+The server never calls GitHub. A session of the project does, inside `inbox wait`.
+
+**State.** `projects[i].verify`, absent while the project verifies nothing or no list was read yet:
+
+```
+{"login", "checked_at", "stale": bool, "problem": null | "offline" | "login" | "failed", "asked": null | "reading" | "no_session",
+ "truncated": bool, "can_press": bool,
+ "issues": [{"number", "title", "severity", "fixed_by": [login], "since": seconds | null, "closed": bool,
+             "problem": null | "failed" | "no_session" | "unknown" | "no_write" | "half_done", "detail": text | null,
+             "pressed": press id | null, "press": null | "queued" | "running"}],
+ "notes": [{"number", "code": "closed" | "changed" | "not_reporter", "state", "status", "at"}]}
+```
+
+`waiting` of the project does not count these bugs. `can_press` is false without write permission or without a session of the project. `asked` tells what became of a newer list the page was told about:
+being read, or no session took it within 10 seconds. A note stays 120 seconds. Only issues that the clone's account created are listed, the longest wait first; a bug whose reporter has no account is listed for nobody.
+
+**Routes.** Command routes are refused when the request names an `Origin`, as all of them.
+
+| Route | From | Body -> answer |
+|---|---|---|
+| `POST /api/verify/next` | session | `{project, watcher}` -> `{"refresh": bool, "press": {"id", "number"} \| null}`; a long poll of up to 25 seconds |
+| `POST /api/verify/list` | session | the result of `list_for_page`, or `{"failed": code}` |
+| `POST /api/verify/result` | session | `{project, id, number, outcome, closed_now, state, status, cause, message}` |
+| `POST /api/verify` | page | `{project, number}` -> `{"id"}`; `verify_not_listed` (`number`), `verify_unavailable`, both HTTP 409 |
+| `POST /api/verify/refresh` | page | `{project}` -> `{"scheduled": bool}`: false when the last one was less than 15 seconds ago |
+
+`/api/register` answers `verify_wanted` beside `people_wanted`; `inbox start` then reads the list once while it sends the people, both within `PEOPLE_TIMEOUT`.
+
+What a session sends is validated (`validation.validate_verify_list`, `validate_verify_outcome`): at most 200 rows, titles on one line and cut, at most 10 logins per row, logins by
+`[A-Za-z0-9][A-Za-z0-9_-]{0,99}`, severity one of three, times below `10**11`, an unknown outcome is `failed`. Only something that is no list at all is `bad_request`.
+
+**When the list is read** (`VerifyList.wants_refresh`, one reader at a time, lease 30 seconds): when the server starts; 300 seconds after a list; 60 seconds after a failed read, and after the first "not
+enabled" of a server; at once after a press took a row away, after a press was lost, and on `verify/refresh`. A failed read keeps the old rows, `stale: true` and `problem` by the error code
+(`network_unreachable` -> `offline`; the codes of a missing or wrong login -> `login`; else `failed`). A project whose sessions have all ended hands out nothing.
+
+**Carrier** (`verifywork.Carrier`, one daemon thread per `inbox wait`, `watcher` = a random id):
+
+1. Loop: `verify/next`. `not_found` (a server of 0.6): the thread ends for good. Any other failure: pause 5 seconds, look for the server again.
+2. A press: `account.forget()` first (a `wait` runs for hours; the account or its permission may have changed), then `verification.passed(root, number, only_reporter=True)`, then `verify/result` with the
+   outcome and the press id. Nothing is tried twice; `gh` is never killed.
+3. `refresh`: `list_for_page(root, anew=True)`, `verify/list`. `anew` forgets the account before GitHub is asked, and only once it is known, without a call, that the project verifies something; in a
+   project that verifies nothing the account cache is left alone and no `gh` runs.
+4. `inbox wait` returns: `Carrier.settle()` takes no further job and gives a press in flight 20 seconds to end. A press that was handed over and not begun is given back (`failed`, cause `wait_ended`).
+
+`wait` never returns because of any of this, and none of it counts as a sign of life of the session.
+
+**Press lifecycle** (`VerifyList`):
+
+| Event | Effect |
+|---|---|
+| `POST /api/verify` | A press with a new id, `queued`, deadline 60 seconds. A second one for the same row returns the id that is under way: two tabs make one press. Refused: project without a session, no write permission, row not listed, row whose last press is `unknown` |
+| A carrier asks | The first queued press becomes `running`, deadline 90 seconds, owned by that `watcher`. One press goes to one carrier |
+| Queued for 60 seconds | Dropped, row problem `no_session`. Never done late |
+| Running for 90 seconds, or its carrier asks for a job again | Lost: row problem `unknown`, a new list is asked for. Its result is still taken when it comes (the last 50 lost presses are remembered) |
+| Result `closed`, `changed`, `not_reporter` | Row leaves, a note says why, a new list is asked for. `closed` also writes the history entry |
+| Result `no_write` | Row stays with `no_write`; `can_press` false until a list reports write permission |
+| Result `failed` | Row stays with `failed` and the message; with `closed_now` it stays as `closed: true` with `half_done`, and the next press only removes the label |
+| A newer list still has a row that is `unknown` | It becomes `failed`: GitHub says the bug still waits |
+
+Press ids start at 1 with every server. A result whose `number` is not that of the press with its id belongs to a server before: it changes nothing and a new list is asked for. Everything of `VerifyList`
+is memory. After a server restart the list is read at once; presses that were queued are gone, and one that was running reports to a server that does not know it, which reads GitHub again. GitHub is the truth.
+
+**History.** `Store.note_verified(issue, title)` appends a closed entry of kind `verify`, answered and delivered from the start, answer text "Đã kiểm tra, đóng bug". No `wait` returns it. The store format
+does not change; a server of 0.6 reads such a store.
+
+**Mixed versions.** `PROTOCOL` stays 2. A session of 0.6 on a server of 0.7 works as before and never takes a press, so a press expires after 60 seconds with `no_session`. A session of 0.7 on a server of 0.6
+gets `not_found` once and stops asking.
+
+### Errors and warnings
+
+| Code | From | Details |
+|---|---|---|
+| `issue_waits_for_verification` | `work begin`, `dispatch plan\|take`; reason of automatic landing | `number`, `url`, `reporter` (`null` without an account) |
+| `not_waiting_for_verification` | `issue verify` | `number`, `state`, `status`, `url`; `open_pull_requests` while pull requests of the plugin for the issue are open |
+| `origin_agent_in_lite` | `issue create --origin=agent` in a lite clone | |
+| `origin_label_failed` | `issue create --origin=agent` | `label`, `details` |
+| `usage_error` | `--origin=agent` without `--kind=bug`; `--reported-by-me` without `--status=needs-verify` | |
+| `verify_not_listed`, `verify_unavailable` | `POST /api/verify` | `number` for the first |
+| `verified_by_other` (warning) | `issue verify --result=passed` | `reporter` (`null` without an account, with its own wording) |
+| `closing_commits_on_branch` (warning) | `submit deliver` with a pull request | `number` |
+| `verify_rule_changed` (warning) | `env check`, once per clone | |
+| `list_truncated` (warning) | `issue list --status=needs-verify` | |
+
+### State
+
+| State | Lives in | Owner |
+|---|---|---|
+| Who noticed a bug | label `origin:agent` on GitHub | `text`, written by `issuecmd` |
+| That a bug waits | derived from GitHub: status label, state, pull requests, label times | `verification` |
+| "This project verifies" for a clone without a local config | `git config --local orc.verify-rule` | `verification`, written by `env check` |
+| List, presses, notes of the page | memory of the server | `inboxlib/verifylist` |
+| "Verified on the page" in the history | the inbox store, a closed entry | `inboxlib/store` |
+
+### What a project that verifies nothing passes through
+
+| Path | New work | `gh` calls | Network |
+|---|---|---|---|
+| `env check` | one local `git config --get` for the mark; nothing is written unless the mark of an earlier time has to go | 0 | 0 |
+| `work begin`, `dispatch plan`, automatic landing | `waits_now` returns before any read; `still_open` returns the open ones | 0 | 0 |
+| `submit commit`, `submit deliver` | subject with `closes=True`; `prepare` reads the issue again only with `--auto`, as in 0.6 | 0 | 0 |
+| `issue get`, `issue verify` | the local copy of the config (full clone) or the mark (lite), and only for an issue whose label and state could make it wait; no facts are read | 0 | 0 |
+| `issue list --status=needs-verify` | the call of 0.6 | as in 0.6 | as in 0.6 |
+| `inbox start`, `inbox wait` | `inbox start` reads "not enabled" locally when the server asks; the carrier's long poll goes to the local server only, and a list read clears no cache: the `gh` calls are those of 0.6. A lite clone without the mark asks GitHub nothing | 0 | 0 |
+
+`test_full_unchanged` holds the `gh` calls of a round of work against the list written down from 0.6.0.
+
+### Tests
+
+- `test_verification`, `test_waiting_rounds`, `test_waiting_reopened` (shared cases in `rounds_case`): every form; the pull-request rule (open pull request, second pull request, a round after `ready`
+  or a reopening, `in-progress`, `blocked`, closed while in work, a press that closed and could not take the label away, forks and foreign branches); the refusal that names open pull requests.
+- `test_reporter_gone`: a reporter without an account in the lists, the button, the verdict and `work begin`.
+- `test_issue_origin`: `--origin`, the label created on demand, the lite refusal, `issue edit --origin=person`, `issue get`, lists and `--reported-by-me`.
+- `test_origin_delivery`: direct and pull request for a person's and an agent's bug, subject and line, the origin corrected while the checks run, `closing_commits_on_branch`, `waits_for`.
+- `test_origin_work`: `work begin` on an issue that waits, blockers and sub-issues that wait, dispatch, automatic landing. `test_earlier_round`, `test_work_reopened`: when a new branch is taken.
+- `test_verify_gate`: the mark, what each kind of clone asks, no call where nothing is verified.
+- `test_inbox_verify`: the list and when it is read, validation, the press lifecycle with every outcome, the routes, the carrier and the end of `wait`, a result for a press of the server before, a
+  server of 0.6, a store with a verified bug read by 0.6 code, a lite clone without the mark.
+- Added cases in `test_text`, `test_project`, `test_config`, `test_account`. Browser: the part "Chờ bạn kiểm tra", the button and its outcomes, "Xem lại". Sandbox: `direct`, `pull_request`, `agent_bug`;
+  `lite` presses the button from a lite clone.
+
+What is not covered: `design.md` 18.10.
+
+### Left out on purpose
+
+A button for "not fixed" (said in chat, with evidence); reminders to the reporter; closing a bug that waits too long; another verifier than the reporter; a command that adds `origin:agent` after
+creation; rewriting old commits of a branch; reopening an issue that somebody closed by hand while it waited.

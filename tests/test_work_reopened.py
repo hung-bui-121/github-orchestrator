@@ -140,7 +140,7 @@ class DirectTest(ReopenedTest):
         self.assert_fresh(self.ok("work", "begin", "--issue", 7), BRANCH, [], newest)
         self.change({"app.txt": "2\n"})
         result = self.ok("submit", "deliver")
-        self.assertEqual((result["issue_closed"], result["issue_status"]), (True, "needs-verify"))
+        self.assertEqual((result["issue_closed"], result["issue_status"]), (False, "needs-verify"))
         self.assertEqual(self.remote_git("show", "main:app.txt"), "2")
 
     def test_still_here(self):

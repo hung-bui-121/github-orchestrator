@@ -5,7 +5,7 @@ import os
 import platform
 import re
 
-from . import account, changes, clonestate, config, ghtool, gitrepo, remotes, replay, text
+from . import account, changes, clonestate, config, ghtool, gitrepo, remotes, replay, text, verification
 from .core import OrcError, read_text, warning, write_bytes
 from .treesync import fetch_branch
 
@@ -111,7 +111,11 @@ def _check_repository(root, collect, add_problem, warnings):
         warnings.extend(config_warnings)
         return settings
 
-    collect("config", load_config)
+    settings = collect("config", load_config)
+    if settings and settings["issue"]["verify"]:
+        warnings.extend(_verify_rule_news(root))
+    elif settings and verification.rule_seen(root):  # it verified once: the clone stops asking GitHub what waits
+        verification.forget_rule(root)
     if collect("missing_labels", lambda: missing_labels(root)):
         warnings.append(warning("labels_missing", "Repo còn thiếu label mà plugin cần. Chạy project setup để tạo."))
     try:
@@ -120,15 +124,25 @@ def _check_repository(root, collect, add_problem, warnings):
         add_problem(exc)
 
 
+def _verify_rule_news(root):
+    """Once in every clone of a project that verifies bugs: what changed with 0.7. A project that verifies nothing is neither
+    asked nor marked."""
+    if verification.rule_seen(root) or not verification.note_rule(root):
+        return []  # could not be noted down: said next time, when it can be said once
+    return [warning("verify_rule_changed", "Từ bản 0.7: bug do người báo, sửa xong vẫn MỞ và chờ chính người báo kiểm tra trên "
+                    "trang câu hỏi; bug do Claude tự phát hiện thì đóng luôn. Tiêu đề commit của bug viết `fix: issue #N …`.")]
+
+
 def _account_info(root):
     current = account.resolve(root)
     return {"login": current.login, "source": current.source}
 
 
-def missing_labels(root):
+def missing_labels(root, labels=None):
+    """Those of the labels (default: the ones every command needs) that the repository does not have."""
     entries = account.gh_json(root, ["label", "list", "--limit", LABEL_LIST_LIMIT, "--json", "name"])
     existing = {entry["name"].lower() for entry in entries}
-    return [label for label in text.required_labels() if label not in existing]
+    return [label for label in (text.required_labels() if labels is None else labels) if label not in existing]
 
 
 # --- account ----------------------------------------------------------------------------------------------------------
@@ -190,7 +204,7 @@ def project_setup(args):
         created.append(RULES_PATH)
     config_changed = _write_if_changed(root, config.CONFIG_PATH, rendered)
 
-    labels, label_warnings = _create_labels(root)
+    labels, label_warnings = _create_labels(root, bool(data.get("issue", {}).get("verify")))
     ours = _our_paths()
     changed = set(gitrepo.status(root)["paths"])
     return {"config": data, "config_changed": config_changed, "created": created, "labels_created": labels,
@@ -324,10 +338,12 @@ def _create_issue_templates(root):
     return created, []
 
 
-def _create_labels(root):
-    required = text.required_labels()
+def _create_labels(root, verifies):
+    """The labels every command needs. verifies: the project has its bugs verified, where it matters whether an agent found one;
+    the label for that comes along, though no command asks for it, see `text`."""
+    required = dict(text.required_labels(), **({text.ORIGIN_AGENT_LABEL: text.ORIGIN_AGENT_STYLE} if verifies else {}))
     created, warnings = [], []
-    for label in missing_labels(root):
+    for label in missing_labels(root, required):
         color, description = required[label]
         try:
             account.gh(root, ["label", "create", label, "--color", color, "--description", description])

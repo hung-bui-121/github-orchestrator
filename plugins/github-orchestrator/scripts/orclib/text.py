@@ -38,6 +38,15 @@ SEVERITIES = {
 }
 
 
+# A bug that an agent noticed by itself carries this label; every other bug was reported by a person, its author. `project setup`
+# creates the label and `issue create --origin=agent` does when it is missing, but no command needs it: it is not in
+# `required_labels`.
+ORIGIN_AGENT_LABEL = "origin:agent"
+ORIGIN_AGENT_STYLE = ("c5def5", "Bug do agent tự phát hiện, sửa xong thì đóng luôn")
+AGENT, PERSON = "agent", "person"
+ORIGINS = (AGENT, PERSON)
+
+
 def status_label(status):
     return STATUS_PREFIX + status
 
@@ -70,6 +79,11 @@ def severity_of(labels):
     """Severity of an issue from its label names, or None."""
     present = {label.lower() for label in labels}
     return next((name for name in SEVERITIES if severity_label(name) in present), None)
+
+
+def origin_of(labels):
+    """Who noticed the bug, from its label names: an agent, or a person."""
+    return AGENT if ORIGIN_AGENT_LABEL in {label.lower() for label in labels} else PERSON
 
 
 def slugify(text, max_length=SLUG_MAX_LENGTH):
@@ -112,16 +126,36 @@ def without_closing_words(title):
     return _CLOSING_RE.sub(r"\1\2issue ", title)
 
 
-def subject(kind, issue, title, commit_type=None):
-    """Commit subject and PR title: 'feat: #12 Thêm nút'. `commit_type` must belong to the kind."""
+_REFERENCE_RE = re.compile(r"(?:[\w.-]+/[\w.-]+)?#(\d+)|GH-(\d+)|https?://github\.com/\S+/(?:issues|pull)/(\d+)", re.IGNORECASE)
+
+
+def closes_issue(message, number):
+    """Whether GitHub closes this issue when a commit with this message reaches the default branch."""
+    for word in _CLOSING_RE.finditer(message):
+        reference = _REFERENCE_RE.match(message, word.end())
+        if reference and int(next(group for group in reference.groups() if group)) == number:
+            return True
+    return False
+
+
+def issue_line(number, closes):
+    """The line in a commit message or a pull request that decides whether GitHub closes the issue."""
+    return "%s #%d" % ("Closes" if closes else "Refs", number)
+
+
+def subject(kind, issue, title, commit_type=None, closes=True):
+    """Commit subject and PR title: 'feat: #12 Thêm nút'. `commit_type` must belong to the kind. Without `closes` it must not
+    close the issue by itself: 'fix: issue #12 Sửa nút'."""
     allowed = KINDS[kind].commit_types
     commit_type = commit_type or allowed[0]
     if commit_type not in allowed:
         raise OrcError("invalid_commit_type", "Loại commit '%s' không dùng được cho việc loại %s (chỉ: %s)."
                        % (commit_type, kind, ", ".join(allowed)), allowed=list(allowed))
     title = without_closing_words(clean_title(title))
-    if issue:
+    if issue and closes:
         return "%s: #%d %s" % (commit_type, issue, title)
+    if issue:
+        return without_closing_words("%s: #%d %s" % (commit_type, issue, title))
     return without_closing_words("%s: %s" % (commit_type, title))  # "fix: #7 ..." would close issue 7
 
 

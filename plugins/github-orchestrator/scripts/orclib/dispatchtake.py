@@ -85,7 +85,7 @@ class _Take(object):
         self.worker = self.entry["worker"]
         dispatchrelease.forget_parked(self.main, self.number, self.entry)  # an earlier run was killed just before
         self.issue = issues.fetch_issue(self.main, self.number)
-        work.ensure_claimable(self.main, self.issue, ignore_blocked=True)
+        work.ensure_claimable(self.main, self.issue, ignore_blocked=True, verify_kinds=self.settings["issue"]["verify"])
         session = dispatchsession.current()
         if self.entry["session"] != session:  # the workers of the other one are gone
             self.entry["session"] = session
@@ -105,9 +105,9 @@ class _Take(object):
             before = self._start_over(state)
         self.issue = issues.fetch_issue(self.main, self.number)
         if not before or before["given_up"]:
-            dispatchplan.ensure_ready(self.main, self.issue)
+            dispatchplan.ensure_ready(self.main, self.issue, self.settings["issue"]["verify"])
         else:
-            work.ensure_claimable(self.main, self.issue, ignore_blocked=True)
+            work.ensure_claimable(self.main, self.issue, ignore_blocked=True, verify_kinds=self.settings["issue"]["verify"])
         self._ensure_worker_free()
         if before:
             self._leave_old_place(state, before)
@@ -226,7 +226,8 @@ class _Take(object):
 
     def _put_on_branch(self, base):
         options = types.SimpleNamespace(issue=self.number, go_on=False, carry=False, keep_source=False)
-        placed = work.put_on_branch(self.folder, base, self.issue["kind"], self.issue["title"], self.issue, options)
+        placed = work.put_on_branch(self.folder, base, self.issue["kind"], self.issue["title"], self.issue, options,
+                                    self.settings["issue"]["verify"])
         branch = placed["branch"]
         own = gitrepo.git(["log", "--format=%h %s", "%s..%s" % (gitrepo.origin_ref(placed["base"]), branch)], self.folder).out
         if gitrepo.branch_meta(self.main, branch)["dispatch"] is None:

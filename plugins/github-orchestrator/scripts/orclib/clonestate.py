@@ -205,6 +205,11 @@ def set_step(root, step):
     _set(root, STEP_KEY, step)
 
 
+def forget_step(root):
+    """No conversion is under way any more, and the clone stays what it is."""
+    _unset(root, STEP_KEY)
+
+
 def unmark(root):
     """The clone is a full one from now on. The mark goes first: a run that ends between the two leaves a full clone with a
     step that nothing reads any more."""

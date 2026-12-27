@@ -5,7 +5,7 @@ that is known at that moment and comes before anything is committed or published
 """
 
 from . import (account, changes, findings, gitrepo, obstacles, protectedfiles, reviewstate, scope, secretgate, setaside, text,
-               worktrees)
+               verification, worktrees)
 from .core import OrcError, warning
 from .folderstate import SUBMODULE_MODE
 from .rules import PROJECT_RULES_PATH
@@ -146,6 +146,8 @@ def _issue_reasons(job):
     number, assignees = job.issue["number"], job.issue["assignees"]
     if job.issue["state"] != "open":
         return [_reason("issue_closed", "Issue #%d đã được đóng trong lúc worker làm." % number)]
+    if verification.waits_now(job.root, job.issue, job.verify_kinds):
+        return [_reason("issue_waits_for_verification", "Issue #%d đã sửa xong và đang chờ kiểm tra lại." % number)]
     reasons = []
     if assignees and account.resolve(job.root).login.lower() not in [name.lower() for name in assignees]:
         reasons.append(_reason("issue_taken_over", "Issue #%d hiện được giao cho %s." % (number, ", ".join(assignees))))

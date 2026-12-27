@@ -40,6 +40,8 @@ def register(_group_name, parser):
     command.add_argument("--severity", choices=list(text.SEVERITIES))
     command.add_argument("--mine", action="store_true")
     command.add_argument("--milestone")
+    command.add_argument("--reported-by-me", action="store_true",
+                         help="with --status=needs-verify: only what this account reported")
     command.set_defaults(func=list_issues)
 
     command = commands.add_parser("get")
@@ -68,6 +70,8 @@ def register(_group_name, parser):
     command.add_argument("--blocked-by", type=issues.issue_number, nargs="+", action="extend", default=[])
     command.add_argument("--milestone")
     command.add_argument("--ready", action="store_true", help="mark the issue as ready to be worked on")
+    command.add_argument("--origin", choices=text.ORIGINS, default=text.PERSON,
+                         help="who noticed the bug: agent only for one that Claude found by itself while working")
     command.set_defaults(func=create)
 
     _register_edit(commands.add_parser("edit"))
@@ -102,6 +106,7 @@ def _register_edit(command):
     command.add_argument("--body-file")
     _add_confirm_secrets(command)
     command.add_argument("--kind", choices=list(text.KINDS))
+    command.add_argument("--origin", choices=[text.PERSON], help="the bug was not found by an agent after all")
     severity = command.add_mutually_exclusive_group()
     severity.add_argument("--severity", choices=list(text.SEVERITIES))
     severity.add_argument("--remove-severity", action="store_true")
@@ -160,6 +165,8 @@ def _find(root, args, state, status):
         command += ["--assignee", account.resolve(root).login]
     if args.milestone:
         command += ["--milestone", args.milestone]
+    if args.reported_by_me:
+        command += ["--author", account.resolve(root).login]
     found = [issues.summary(raw) for raw in account.gh_json(root, command)]
     warnings = []
     if len(found) == LIST_LIMIT:
@@ -191,22 +198,37 @@ def _first_pages(root, command, count):
     return pages
 
 
+def _with_origin(issue):
+    return dict(issue, origin=text.origin_of(issue["labels"]))
+
+
 def list_issues(args):
+    if args.reported_by_me and args.status != text.NEEDS_VERIFY:
+        raise OrcError("usage_error", "--reported-by-me chỉ dùng cùng với --status=needs-verify.")
     root = gitrepo.repo_root()
     if args.status == text.NEEDS_VERIFY:
-        found, warnings = verification.list_waiting(root, lambda state, status: _find(root, args, state, status))
+        reporter = account.resolve(root).login if args.reported_by_me else None
+        found, warnings = verification.list_waiting(root, lambda state, status: _find(root, args, state, status), reporter)
+        found = [issue for issue in found if _matches(root, args, issue)]
     else:
         found, warnings = _find(root, args, "open", args.status)
     return {"issues": found, "warnings": warnings}
+
+
+def _matches(root, args, issue):
+    """The filters of `issue list` for what did not come through `_find`."""
+    return (not args.kind or issue["kind"] == args.kind) and (not args.severity or issue["severity"] == args.severity) \
+        and (not args.mine or issues.is_mine(issue, account.resolve(root).login)) \
+        and (not args.milestone or issue["milestone"] == args.milestone)
 
 
 def get(args):
     root = gitrepo.repo_root()
     issue = issues.fetch_issue(root, args.number)
     issue["author_association"] = issues.author_association(root, args.number)
-    if verification.is_waiting(root, issue):
+    if verification.is_waiting(root, issue, lenient=True):
         issue["status"] = text.NEEDS_VERIFY
-    return {"issue": issue}
+    return {"issue": dict(_with_origin(issue), reporter=verification.reporter_of(issue))}
 
 
 def list_people(_args):
@@ -316,11 +338,19 @@ def _download_templates(root):
 
 
 def create(args):
+    by_agent = args.origin == text.AGENT
+    if by_agent and args.kind != "bug":
+        raise OrcError("usage_error", "--origin=agent chỉ dùng cho --kind=bug.")
     root = gitrepo.repo_root()
+    if by_agent and clonestate.is_lite(root):
+        raise OrcError("origin_agent_in_lite", "Bản lite không tạo bug mang dấu agent: ở đây mọi bug đều do người báo. Hãy bỏ "
+                       "--origin=agent. Chưa có gì được tạo.")
     title = text.clean_title(_text_argument(args, "title"))
     body, files = publishing.read_publication(args, title=title)
     account.require_write(root)
     command = ["issue", "create", "--title", title, "--label", text.KINDS[args.kind].label]
+    if by_agent:
+        command += ["--label", text.ORIGIN_AGENT_LABEL]
     if args.ready:
         command += ["--label", text.status_label("ready")]
     if args.severity:
@@ -329,9 +359,36 @@ def create(args):
         command += ["--milestone", args.milestone]
     for login in _assignable(root, args.assignee):
         command += ["--assignee", login]
-    url, warnings = publishing.publish(root, command, body, files, title)
+    publish = _with_origin_label if by_agent else publishing.publish
+    url, warnings = publish(root, command, body, files, title)
     number = int(url.rstrip("/").rsplit("/", 1)[1])
-    return {"number": number, "url": url, "warnings": warnings + _add_relations(root, number, args.parent, args.blocked_by)}
+    return {"number": number, "url": url, "origin": args.origin,
+            "warnings": warnings + _add_relations(root, number, args.parent, args.blocked_by)}
+
+
+def _with_origin_label(root, command, body, files, title):
+    """`publishing.publish` for a bug of an agent. gh looks every label up before it creates anything, so a repository without
+    the label has no issue yet: the label is made, and the issue once more."""
+    def label_failed(details):
+        return OrcError("origin_label_failed", "Chưa tạo được label %s trên repo. Chưa có issue nào được tạo."
+                        % text.ORIGIN_AGENT_LABEL, label=text.ORIGIN_AGENT_LABEL, details=details)
+
+    def lacks_label(exc):
+        return "'%s' not found" % text.ORIGIN_AGENT_LABEL in (exc.details.get("details") or "")
+    try:
+        return publishing.publish(root, command, body, files, title)
+    except OrcError as exc:
+        if not lacks_label(exc):
+            raise
+    color, description = text.ORIGIN_AGENT_STYLE
+    created = account.gh(root, ["label", "create", text.ORIGIN_AGENT_LABEL, "--color", color, "--description", description],
+                         check=False)
+    if created.code != 0 and "already exists" not in created.err.lower():  # somebody else may have been faster
+        raise label_failed(created.err.strip())
+    try:
+        return publishing.publish(root, command, body, files, title)
+    except OrcError as exc:
+        raise label_failed(exc.details["details"]) if lacks_label(exc) else exc
 
 
 def _assignable(root, logins):
@@ -365,14 +422,16 @@ def edit(args):
     root = gitrepo.repo_root()
     body = publishing.read_body(args.body_file) if args.body_file else None
     changes = _edit_options(args)
-    if not changes and not (args.kind or args.severity or args.remove_severity):
+    labels_change = args.kind or args.severity or args.remove_severity or args.origin
+    if not changes and not labels_change:
         raise OrcError("nothing_to_change", "Chưa có gì để sửa trên issue.")
     secretgate.check_issue_text({"title": _text_argument(args, "title") or "", "body": body or ""}, args.confirm_secrets)
     account.require_write(root)
-    if args.kind or args.severity or args.remove_severity:
+    if labels_change:
         present = issues.fetch_issue(root, args.number)["labels"]
         changes += _kind_options(present, args.kind) if args.kind else []
         changes += _severity_options(present, args.severity) if args.severity or args.remove_severity else []
+        changes += issues.swap_labels(present, None, [text.ORIGIN_AGENT_LABEL]) if args.origin else []
     if changes:
         issues.write(root, ["issue", "edit", str(args.number)] + changes, body)
     return {"number": args.number, "changed": bool(changes)}

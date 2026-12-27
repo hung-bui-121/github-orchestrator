@@ -19,8 +19,15 @@ MAX_FIELD_OPTIONS = 500  # for example everybody who can be assigned to an issue
 MAX_FILES = 20
 MAX_SHOW = 40
 MAX_SUBMIT = 60
+MAX_VERIFY_ROWS = 200  # bugs that wait for their reporter, as `verification.list_for_page` sends them
+MAX_FIXERS = 10
+LATEST_TIME = 10 ** 11  # seconds; browsers cannot show dates that are much later
+LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")  # a GitHub account
+_WORD = re.compile(r"[a-z][a-z_-]{0,59}")  # a state, a status label, the code of an error
 
 QUESTION, REPORT = "question", "report"
+SEVERITIES = ("critical", "major", "minor")
+VERIFY_OUTCOMES = ("closed", "changed", "not_reporter", "no_write", "failed")
 TEXT, LINES, SELECT = "text", "lines", "select"
 MAX_VALUE = {TEXT: 1000, LINES: MAX_ANSWER, SELECT: MAX_LABEL}
 
@@ -279,3 +286,61 @@ def validate_answer(question, choices, text, fields=None, files=()):
     if not (chosen or text or files or any(answer.get("fields", {}).values())):
         fail("Hãy điền ít nhất một mục trước khi gửi.")
     return answer
+
+
+# --- bugs that wait for their reporter -------------------------------------------------------------------------------
+
+def _login(value):
+    return value if isinstance(value, str) and LOGIN.fullmatch(value) else None
+
+
+def _word(value):
+    return value if isinstance(value, str) and _WORD.fullmatch(value) else None
+
+
+def _moment(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < LATEST_TIME else None
+
+
+def _printable(value, limit):
+    """Text from GitHub on one line, cut to what the page shows."""
+    return " ".join("".join(char if char.isprintable() else " " for char in value).split())[:limit] if isinstance(value, str) else ""
+
+
+def validate_verify_list(raw):
+    """What a session read from GitHub for the part "Chờ bạn kiểm tra": {"failed": code} when it could not, else {"enabled",
+    "login", "can_write", "issues", "truncated"}. Everything in it comes from GitHub: what cannot be shown is left out or cut,
+    and only a list that is no list at all is refused."""
+    if not isinstance(raw, dict):
+        raise OrcError("bad_request", "Danh sách chờ kiểm tra không đúng định dạng.")
+    if raw.get("failed") is not None:
+        return {"failed": _word(raw["failed"]) or "failed"}
+    rows = raw.get("issues")
+    if not isinstance(raw.get("enabled"), bool) or not isinstance(rows, list):
+        raise OrcError("bad_request", "Danh sách chờ kiểm tra không đúng định dạng.")
+    issues = {}
+    for row in rows:
+        number = row.get("number") if isinstance(row, dict) else None
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1 or len(issues) == MAX_VERIFY_ROWS:
+            continue
+        fixers = row.get("fixed_by") if isinstance(row.get("fixed_by"), list) else []
+        issues[number] = {"number": number, "title": _printable(row.get("title"), MAX_LABEL),
+                          "severity": row.get("severity") if row.get("severity") in SEVERITIES else None,
+                          "fixed_by": [login for login in map(_login, fixers[:MAX_FIXERS]) if login],
+                          "since": _moment(row.get("since")), "closed": row.get("closed") is True}
+    return {"enabled": raw["enabled"], "login": _login(raw.get("login")), "can_write": raw.get("can_write") is not False,
+            "issues": list(issues.values()), "truncated": raw.get("truncated") is True or len(rows) > len(issues)}
+
+
+def validate_verify_outcome(raw):
+    """What became of one press, as `verification.passed` tells it. An outcome nobody knows counts as failed: the row stays.
+    number: the bug it was about, None when the sender does not say. closed_now: this press closed the issue on GitHub,
+    whatever became of the rest."""
+    if not isinstance(raw, dict):
+        raise OrcError("bad_request", "Kết quả kiểm tra không đúng định dạng.")
+    outcome = raw.get("outcome") if raw.get("outcome") in VERIFY_OUTCOMES else "failed"
+    number = raw.get("number")
+    return {"outcome": outcome, "state": _word(raw.get("state")), "status": _word(raw.get("status")),
+            "cause": _word(raw.get("cause")), "message": _printable(raw.get("message"), MAX_DESCRIPTION),
+            "number": number if isinstance(number, int) and not isinstance(number, bool) else None,
+            "closed_now": raw.get("closed_now") is True}

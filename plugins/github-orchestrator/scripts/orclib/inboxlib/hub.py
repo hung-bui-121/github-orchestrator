@@ -10,7 +10,8 @@ from .sessions import WAIT_LEASE_SECONDS, ownership
 from .store import is_open_form, owner
 from .teamview import ASK_SECONDS, TeamView
 from .uploads import received
-from .validation import REPORT, validate_questions
+from .validation import REPORT, validate_questions, validate_verify_list, validate_verify_outcome
+from .verifylist import VerifyList
 
 LONG_POLL_SECONDS = 25
 TICK_SECONDS = 30
@@ -70,6 +71,7 @@ class Hub:
         self.attention = []
         self.next_attention = 1
         self.team = TeamView(os.path.dirname(store.path), clock, sessions.probe)
+        self.verify = VerifyList(clock, store.now)
         self.clean_at = clock() + CLEAN_SECONDS  # the dashboard has cleaned up before it opened the project
         self._writing = threading.Lock()
         self._number_windows()
@@ -163,6 +165,75 @@ class Hub:
             with self.files():
                 self.store.save_people(names)
                 self._tell()
+
+    # --- bugs that wait for the user, see verifylist: none of these is a sign of life, a `wait` can outlive its Claude ---
+
+    def verify_wanted(self):
+        """True when the caller should read the list from GitHub now (`inbox start`)."""
+        with self.changed:
+            return self.verify.wants_refresh()
+
+    def verify_next(self, watcher, seconds=LONG_POLL_SECONDS, gone=lambda: False):
+        """One long poll of a carrier: what it has to do. `gone`: tells whether the carrier itself ended, so that no press is
+        handed to nobody. A project without a session hands out nothing: its buttons are off."""
+        nothing = {"refresh": False, "press": None}
+        with self.changed:
+            deadline = self.clock() + seconds
+            while True:
+                self._require_running()
+                now = self.clock()
+                if gone():
+                    return nothing
+                before = self.verify.shown(self.over)
+                job = None if self.over else self.verify.next_job(watcher)
+                if self.verify.shown(self.over) != before:  # a press is running now, or one that got lost is told
+                    self.publish()
+                if job:
+                    return job
+                if now >= deadline:
+                    return nothing
+                # Nothing is handed out for a project without a session, however due it is: there is nothing to wake up for.
+                self.changed.wait(deadline - now if self.over else min(deadline - now, self.verify.due_in()))
+
+    def verify_list(self, raw):
+        """What a carrier read from GitHub."""
+        report = validate_verify_list(raw)
+        with self.changed:
+            self._require_running()
+            if self.verify.save(report):
+                self.publish()
+            self.changed.notify_all()  # the next list may be due at once
+
+    def verify_result(self, press_id, raw):
+        """What became of a press. The page is told first; the line for the history can wait for a slow drive."""
+        outcome = validate_verify_outcome(raw)
+        with self.changed:
+            self._require_running()
+            record = self.verify.finish(press_id, outcome)
+            self.publish()
+        if record:
+            with self.files():
+                self.store.note_verified(record["issue"], record["title"])
+                self._tell(history=True)
+
+    def verify_press(self, number):
+        """The button of the page."""
+        self._contact()
+        with self.changed:
+            if self.over:
+                raise OrcError("verify_unavailable", "Chưa dùng được nút ở dự án này.")
+            press_id = self.verify.press(number)
+            self.publish()
+            return {"id": press_id}
+
+    def verify_refresh(self):
+        """The page wants a newer list. scheduled: whether one will be read for this; not right after the last time."""
+        self._contact()
+        with self.changed:
+            scheduled = self.verify.ask_refresh()
+            if scheduled:
+                self.publish()  # wakes the carriers, and the page says that it is being read
+            return {"scheduled": scheduled}
 
     def wait(self, session, waiter, first, seconds=LONG_POLL_SECONDS, pid=None, gone=lambda: False):
         """One long poll. Two sessions of one repository never take each other's answers, and each report goes to one only.
@@ -344,6 +415,9 @@ class Hub:
     def summary(self):
         result = {"ended": self.over, "sessions": len(self.sessions.table), "waiting": len(self.store.open()) + len(self.attention),
                   "report": _pick(self.store.form(), REPORT_FIELDS)}
+        verify = self.verify.shown(self.over)  # its own number: `waiting` is what the tab and the icon count
+        if verify is not None:
+            result["verify"] = verify
         team = self.team.shown({item["worker_name"]: item["since"] for item in self.attention if "worker_name" in item},
                                self.store.open())
         return dict(result, team=team) if team else result
@@ -383,6 +457,8 @@ class Hub:
         with self.changed:
             now = self.clock()
             changed = self._drop_attention(lambda item: item["expires"] is not None and item["expires"] <= now) | self._reap()
+            verify_changed, verify_left = self.verify.expire()
+            changed |= verify_changed
             # A Claude that is still running may be waiting for the user for days.
             idle_left = TICK_SECONDS if self.sessions.has_process() else self.last_contact + IDLE_SECONDS - now
             if not self.over and (idle_left <= 0 or (self.abandoned and not self.sessions.table)):
@@ -390,7 +466,8 @@ class Hub:
             if changed:
                 self.publish()
             return max(0.01, min([TICK_SECONDS, idle_left if idle_left > 0 else TICK_SECONDS]
-                                 + [item["expires"] - now for item in self.attention if item["expires"] is not None]))
+                                 + [item["expires"] - now for item in self.attention if item["expires"] is not None]
+                                 + ([] if verify_left is None else [verify_left])))
 
     def close(self, replacing=False):
         """Refuse everything from now on."""

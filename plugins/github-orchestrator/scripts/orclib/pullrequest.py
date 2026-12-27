@@ -14,6 +14,7 @@ def publish(job, ready):
     _scan(job, ready)
     pushed = _push_branch(job, ready.head)
     body = _body(job, ready.report, existing["body"] if existing else "")
+    warnings = ready.warnings + _old_wording(job, ready)
     if existing:
         account.gh(job.root, ["pr", "edit", str(existing["number"]), "--title", ready.subject, "--body-file", "-"],
                    input=body)
@@ -22,7 +23,7 @@ def publish(job, ready):
         number, url = _create(job, ready.subject, body)
     return {"mode": "pr", "action": "updated" if existing else "created", "number": number, "url": url,
             "title": ready.subject, "branch": job.branch, "base": job.base, "commit": ready.head, "pushed": pushed,
-            "checks": ready.checks, "warnings": ready.warnings + _update_github(job, number)}
+            "checks": ready.checks, "warnings": warnings + _update_github(job, number)}
 
 
 def _open_pull_request(job):
@@ -37,6 +38,23 @@ def _open_pull_request(job):
                        "gì được đưa lên." % (job.branch, found[0]["number"], found[0]["baseRefName"], job.base),
                        number=found[0]["number"], url=found[0]["url"], pr_base=found[0]["baseRefName"], base=job.base)
     return match
+
+
+def _waits(job):
+    """Whether the issue stays open after the merge, for its reporter to verify."""
+    return job.final_status == text.NEEDS_VERIFY
+
+
+def _old_wording(job, ready):
+    """GitHub closes an issue for a commit that says so, whatever the pull request says."""
+    if not _waits(job):
+        return []
+    number = job.issue["number"]
+    messages = gitrepo.git(["log", "-z", "--format=%B", "%s..%s" % (ready.base_commit, ready.head)], job.root).out
+    if not any(text.closes_issue(message, number) for message in gitrepo.split_z(messages)):
+        return []
+    return [warning("closing_commits_on_branch", "Nhánh còn commit ghi kiểu cũ (ví dụ `fix: #%d`). Khi pull request được merge, "
+                    "GitHub sẽ tự đóng issue; issue vẫn nằm trong danh sách chờ kiểm tra." % number, number=number)]
 
 
 def _scan(job, ready):
@@ -106,7 +124,7 @@ def _changed_remotely(job, remote):
 
 def _body(job, report, existing):
     """The plugin's section; text that people wrote around it stays."""
-    closes = "Closes #%d\n\n" % job.issue["number"] if job.issue else ""
+    closes = text.issue_line(job.issue["number"], not _waits(job)) + "\n\n" if job.issue else ""
     section = "%s\n%s%s%s" % (SECTION_START, closes, report, SECTION_END)
     before, start, rest = existing.replace("\r\n", "\n").partition(SECTION_START)
     _, end, after = rest.partition(SECTION_END)
@@ -137,7 +155,7 @@ def _update_github(job, number):
             run()
         except OrcError as exc:
             warnings.append(warning(code, message, cause=exc.code, details=exc.details.get("details")))
-    if job.issue and job.base != job.default_branch:
+    if job.issue and job.base != job.default_branch and not _waits(job):
         warnings.append(warning("issue_stays_open", "Pull request này không vào nhánh mặc định, nên issue #%d sẽ không tự "
                                 "đóng khi merge." % job.issue["number"], number=job.issue["number"]))
     return warnings

@@ -46,7 +46,7 @@ The user is often a tester who does not read code. Ask about what they saw, neve
 6. **Create.** Write the attachment list to `tmp_dir`: `{"files": [{"path": "...", "alt": "...", "sheet": "<path or null>"}]}`, then run as a BACKGROUND command,
    because uploads may take minutes:
    `issue create --kind=bug --severity=... [--assignee LOGIN] --title-file=... --body-file=... --attachments=... --ready`.
-   Leave out `--ready` when nobody could start on it yet.
+   Leave out `--ready` when nobody could start on it yet. Never `--origin=agent` here: a person reported this bug, and that person checks the fix.
 7. Report the link, who it is assigned to (GitHub notifies them), and anything that is missing. Created with `--ready`, for nobody else, and this session holds the team: assign it now, step 2 of the dispatch skill.
 
 | error / warning | What to do |
@@ -67,14 +67,30 @@ The user is often a tester who does not read code. Ask about what they saw, neve
 
 Used when `config.issue.verify` contains `bug`. Otherwise offer the setup skill once.
 
-1. "Which bugs do I have to check?": `issue list --status=needs-verify`, as a table: number, title, severity, who fixed it. A bug that landed in the last
-   seconds may still be missing.
+A bug that a person reported stays OPEN when its fix has landed, and waits for that person (`reporter`, the author of the issue). A bug that Claude noticed by itself
+(`origin: agent`) closes with its fix, nobody checks it. The page has an entry "Chờ bạn kiểm tra" with the bugs that wait for the account of this computer, each with a
+button that closes it. The running `inbox wait` carries the button out by itself: nothing reaches you and you have nothing to do. In a full copy the entry is there
+from the first `inbox start`; in a lite clone it appears about a minute after the first session of the folder began, once `env check` has run there.
+
+With pull requests a bug waits from the moment its pull request is merged (`issue get` shows `needs-verify`), also when its label then says `in-progress` or
+`blocked`, and only while no other pull request of the plugin for it is open: more work delivered for a bug that waits takes it off the list until that pull request
+is merged or closed. A bug that was reopened, or marked `ready` again, after the merge does not wait: that began a new round of work, and it waits again once a pull
+request of the new round is merged. Two cases are on no list by themselves: a bug whose pull request was merged while it had no status label or was `ready`, and one
+that waited and was closed and reopened by mistake. `issue status N --to=needs-verify` puts either on the list; that label always counts.
+
+1. "Which bugs do I have to check?": `issue list --status=needs-verify --reported-by-me` first, as a table: number, title, severity, who fixed it, since when
+   (`waiting.since`); say that the same list is on the page under "Chờ bạn kiểm tra". Without `--reported-by-me`: the bugs of everybody, with `reporter`. A bug that
+   landed in the last seconds may still be missing. `reporter: null`: the account that reported it was deleted, so it is on nobody's page; say so.
 2. For one bug: `issue get N`. Say how to reproduce it and what must happen now. The user tests; you cannot do that for them.
 3. Ask for the result on the page: options passed and failed, `"files": {"max": 10}` for new evidence and one field for what they saw:
    `"fields": [{"name": "seen", "label": "Bạn thấy gì?", "type": "lines"}]` (`type`: `text`, `lines` or `select` with `options`; `required`, `value`, `hint`).
-   - Passed: `issue verify N --result=passed`.
+   - Passed: `issue verify N --result=passed`. It closes the issue. Somebody else reported it (`reporter` is not this account): ask first whether the user
+     confirms in that person's place; the warning `verified_by_other` names them.
    - Failed: look at the new evidence as above, write what still happens, confirm, then
-     `issue verify N --result=failed --body-file=... [--attachments=...]` (in the background). The issue is open and ready again, for the same person.
+     `issue verify N --result=failed --body-file=... [--attachments=...]` (in the background). The issue is ready again, for the same person. It was open all
+     along (`reopened: false`); only one that an older version had closed is reopened.
    - A different problem than the one described: that is a new bug; report it and mention the old number.
 
-`not_waiting_for_verification`: say what state the issue is in. A bug closed long ago that is back is a new bug that mentions the old one.
+`not_waiting_for_verification`: say what state the issue is in. With `open_pull_requests`: these pull requests for the bug are still open and hold it back; it
+waits once they are merged, or closed when they are not needed any more. Name them; this plugin never merges or closes one. A bug closed long ago that is back is a
+new bug that mentions the old one.

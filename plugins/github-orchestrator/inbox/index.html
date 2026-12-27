@@ -57,7 +57,7 @@ a { color: var(--link); text-underline-offset: 0.1875rem; }
 }
 [data-kind="question"] { --kind: #1d5fb4; }
 [data-kind="report"] { --kind: #0c6a72; }
-[data-kind="done"] { --kind: var(--go); --on-kind: var(--on-go); }
+[data-kind="done"], [data-kind="verify"] { --kind: var(--go); --on-kind: var(--on-go); }
 [data-kind="over"] { --kind: #56656f; }
 
 html, body { height: 100%; }
@@ -337,6 +337,20 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 .buttons { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1.25rem; }
 .buttons .button { min-height: 3rem; }
 
+/* fixed bugs that wait for the user who reported them: one line per bug, its button at the end */
+.verify-head { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; justify-content: space-between; padding: 0.75rem 1rem 0; }
+.verify-notes { padding: 0 1rem; }
+.verify-notes li { max-width: 44rem; margin-top: 0.625rem; padding-left: 0.875rem; border-left: 0.25rem solid var(--rule); }
+.verify-list { margin-top: 0.75rem; }
+.verify-row { display: grid; gap: 0.25rem 1.25rem; padding: 0.75rem 1rem; border-top: 0.0625rem solid var(--rule); }
+.verify-what { font-weight: 600; }
+.verify-what .held { margin-left: 0.25rem; white-space: nowrap; }
+.verify-row .button { justify-self: start; margin-top: 0.375rem; font-weight: 600; }
+.verify-row .button:is(:disabled, [aria-disabled="true"]) { border-style: dashed; color: var(--muted); font-weight: 400; }
+.verify-row .button:is(:disabled, [aria-disabled="true"]):hover { border-color: var(--control); }
+.verify-foot { padding: 0.75rem 1rem 1rem; border-top: 0.0625rem solid var(--rule); }
+.verify-foot p + p { margin-top: 0.375rem; }
+
 /* the send button is the head of the line it sets free */
 .actions { margin-top: 0.75rem; padding: 0.75rem 0 1rem; background: var(--sheet); }
 .messages > * { margin-top: 0.5rem; }
@@ -445,6 +459,10 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
   .ask-body { margin-left: calc(var(--edge) + var(--stop)); padding: 0 1.75rem 0.5rem 0.875rem; }
   .closed-note { margin-inline: 1.25rem; }
   .asks-end { padding-inline: 1.25rem; }
+  .verify-head, .verify-notes, .verify-row, .verify-foot { padding-inline: 1.25rem; }
+  .verify-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .verify-row > :not(.button) { grid-column: 1; }
+  .verify-row .button { grid-area: 1 / 2 / span 3; margin-top: 0; }
   .team { --edge: 1.25rem; }
   .team-list { grid-template-columns: var(--stop) fit-content(14rem) minmax(0, 1fr); column-gap: 0.875rem; }
   .worker { grid-column: 1 / -1; grid-template-columns: subgrid; }
@@ -591,6 +609,16 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
         <div id="forms"></div>
         <p id="report-wait" class="card-body hint">Đang chuẩn bị phiếu mới…</p>
       </article>
+      <article id="verify" class="card" data-kind="verify" aria-labelledby="verify-title" hidden>
+        <header class="band"><span class="pictogram"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></span>
+          <h2 id="verify-title" class="band-text" tabindex="-1"><strong id="verify-project"></strong> <span>Chờ bạn kiểm tra</span></h2><p id="verify-count" class="band-count"></p></header>
+        <p id="verify-closed" class="closed-note" hidden></p>
+        <div class="verify-head"><p id="verify-checked" class="hint"></p><button id="verify-refresh" class="button" type="button">Xem lại</button></div>
+        <ul id="verify-notes" class="verify-notes" aria-label="Bug vừa rời danh sách"></ul>
+        <ol id="verify-list" class="verify-list" aria-labelledby="verify-title"></ol>
+        <p id="verify-empty" class="asks-end">Không có bug nào đang chờ bạn kiểm tra.</p>
+        <div id="verify-foot" class="verify-foot hint"><p id="verify-more"></p><p id="verify-help"></p></div>
+      </article>
       <div id="elsewhere" class="elsewhere"><p id="elsewhere-text"></p><button id="elsewhere-go" class="button" type="button"></button></div>
       <p class="safety hint">Đừng nhập mật khẩu hay token vào trang này.</p>
     </div>
@@ -651,8 +679,10 @@ const MAX_NEXT = 3;      // so many issues that wait for a worker are named
 const MAX_ISSUE_TITLE = 90;
 const NARROW = matchMedia("(max-width: 63.99rem)");
 const OTHER = "other";
-const DESK = "desk";     // the two parts of a project: what its orchestrator asks, and its bug form
+const DESK = "desk";     // the parts of a project: what its orchestrator asks, its bug form,
 const REPORT = "report";
+const VERIFY = "verify"; // and, where fixed bugs wait for whoever reported them, those of this user
+const STOP_LOOKS = { [DESK]: "question", [REPORT]: "report", [VERIFY]: "check" }; // the pictogram of each part
 const THEMES = ["light", "dark", "auto"];
 
 const CONNECTION_TEXT = {
@@ -691,6 +721,9 @@ const OUTCOMES = {
 };
 const REPORT_OUTCOMES = { sent: "Đã gửi cho điều phối", elsewhere: "Phiếu này đã được gửi ở nơi khác",
   closed: "Phiếu này chưa được gửi, vì dự án đã đóng" };
+const SEVERITY_TEXT = { critical: "Nghiêm trọng", major: "Lớn", minor: "Nhỏ" };
+/** Why the list of bugs to verify is old. */
+const VERIFY_STALE = { offline: "không kết nối được GitHub", login: "máy này chưa đăng nhập GitHub", failed: "GitHub báo lỗi" };
 
 /** What the mark of a worker holds besides its shape; the words beside it say the same. */
 const WORKER_ICONS = { working: "forward", review: "search", gone: "minus" };
@@ -707,12 +740,18 @@ const settled = new Set(); // keys of questions that are over, although the stat
 let token = "";
 let connection = "connecting";
 let snapshot = null;       // last state received from the server
-let place = null;          // { project: id, part: DESK or REPORT }: what the right side shows
+let place = null;          // { project: id, part: DESK, REPORT or VERIFY }: what the right side shows
 let arrivalKey = "";       // the last card that came in without being looked at
 let projectOrder = [];     // ids as they are listed; nothing moves while the page is open, except that closed ones go last
 let settledVersion = 0;    // history_version that `settle` has looked at
 let unsavedTheme = null;   // chosen here, not yet known to the server
 let shownFavicon = "";
+/** The buttons "Đã kiểm tra": what this page knows before the server's state says it. Keys are project/number. */
+const pressing = {
+  sent: new Map(),     // key -> the id the server gave the press, or null on the way there: until a state has seen that press
+  refused: new Map(),  // key -> why the server did not take the press
+  told: new Set(),     // what was read out already: every outcome is said once
+};
 
 const isOffline = () => connection in BANNERS;
 
@@ -988,6 +1027,7 @@ async function stayConnected() {
 function setConnection(state) {
   if (connection === state) return;
   connection = state;
+  if (state !== "connected") pressing.sent.clear(); // the next server knows nothing of them
   render();
   if (state === "connected") {
     for (const entry of waitingFiles) entry.attempts = 0;
@@ -2025,9 +2065,9 @@ function show(project, part, { card, focus = true } = {}) {
 
 /** The open question, so that its number keys work at once; the form; or the name of the place. */
 function focusPlace() {
-  const card = place.part === REPORT ? formOf(place.project) : openRows(place.project).find((row) => row.isExpanded);
+  const card = place.part === VERIFY ? null : place.part === REPORT ? formOf(place.project) : openRows(place.project).find((row) => row.isExpanded);
   if (card) focusCard(card);
-  else $(place.part === REPORT ? "report-title" : "desk-title").focus({ preventScroll: true });
+  else $(place.part + "-title").focus({ preventScroll: true });
 }
 
 function focusCard(card) {
@@ -2041,7 +2081,7 @@ function restorePlace() {
   try {
     const saved = JSON.parse(storage.get(PLACE_KEY));
     if (!saved || !projectOf(saved.project)) return;
-    place = { project: saved.project, part: saved.part === REPORT ? REPORT : DESK };
+    place = { project: saved.project, part: [REPORT, VERIFY].includes(saved.part) ? saved.part : DESK };
     for (const card of cards.values()) if (!card.isReport && isOpen(card) && saved.expanded.includes(card.key)) expand(card, true);
   } catch { /* saved by a page of another version */ }
 }
@@ -2055,14 +2095,14 @@ function showList(open) {
 
 /** `hint`: how things are there; `side`: a number or a time. */
 function createStop(project, part, name, hint, badge, side) {
-  const button = el("button", { type: "button", className: "stop" }, el("span", { className: "pictogram" }, icon(part === DESK ? "question" : "report")),
+  const button = el("button", { type: "button", className: "stop" }, el("span", { className: "pictogram" }, icon(STOP_LOOKS[part])),
     el("span", { className: "stop-text" }, el("span", { className: "stop-line" }, el("span", { className: "stop-name", textContent: name }), badge),
       el("span", { className: "stop-line" }, el("span", { className: "hint", textContent: hint }), side)));
   if (place.project === project.id && place.part === part) button.setAttribute("aria-current", "true");
   button.addEventListener("click", () => show(project.id, part));
   button.dataset.key = project.id + "/" + part;
   const node = el("li", { className: "stop-item" }, button);
-  node.dataset.kind = part === DESK ? "question" : "report";
+  node.dataset.kind = part === VERIFY ? VERIFY : STOP_LOOKS[part];
   return node;
 }
 
@@ -2084,10 +2124,21 @@ function createReportStop(project) {
   return createStop(project, REPORT, "Báo lỗi", !isStarted ? "Gửi lỗi cho dự án này" : isOnPage(project) ? "Đang viết dở" : "Viết dở, chưa gửi");
 }
 
+/** Its number is its own: the tab of the browser and the icon of the page count only what an orchestrator waits for. */
+function createVerifyStop(project) {
+  const rows = project.verify.issues;
+  const count = rows.length && !isOffline() ? el("span", { className: "badge", textContent: rows.length }) : null;
+  const longest = rows.find((row) => row.since);
+  const stop = createStop(project, VERIFY, "Chờ bạn kiểm tra", rows.length ? `${rows.length} bug đã sửa xong` : "Không có bug nào chờ", count,
+    longest ? waitTime(longest) : null);
+  if (count) stop.querySelector(".hint").prepend(needDot(), " ");
+  return stop;
+}
+
 function createProjectList(project) {
   const heading = el("h3", { id: "project-" + project.id, textContent: projectLabel(project) });
   const [state, lamp] = isOffline() ? ["không rõ", null] : project.ended ? ["đã đóng phiên", "lamp is-off"] : ["đang chạy", "lamp"];
-  const list = el("ol", {}, createDeskStop(project), createReportStop(project));
+  const list = el("ol", {}, createDeskStop(project), createReportStop(project), project.verify && createVerifyStop(project));
   list.setAttribute("aria-labelledby", heading.id);
   return el("section", { className: "project" + (project.ended ? " is-ended" : "") },
     el("div", { className: "project-head" }, heading,
@@ -2112,7 +2163,7 @@ function showQueue() {
   const others = waiting.filter((card) => !isInPlace(card)).length;
   $("queue-toggle").querySelector(".need").hidden = !others || isOffline();
   $("queue-toggle-text").textContent = others ? (others === waiting.length ? `${others} việc đang chờ bạn` : `Còn ${others} việc khác đang chờ bạn`)
-    : severalProjects() ? "Xem các dự án" : "Xem Điều phối, Báo lỗi";
+    : severalProjects() ? "Xem các dự án" : projects[0]?.verify ? "Xem Điều phối, Báo lỗi, Chờ bạn kiểm tra" : "Xem Điều phối, Báo lỗi";
 
   const arrival = cards.get(arrivalKey);
   $("arrival").hidden = !arrival || !arrival.isNew || !isWaiting(arrival);
@@ -2149,6 +2200,7 @@ function render() {
   if (snapshot) {
     sweep();
     if (!place || !projectOf(place.project)) goToFirstPlace();
+    if (place && place.part === VERIFY && !projectOf(place.project).verify) place.part = DESK; // the project verifies nothing any more
     for (const card of cards.values()) {
       if (!card.root.isConnected) $(card.isReport ? "forms" : "asks").append(card.root);
       card.root.hidden = card.isReport ? !isInView(card) : !isInPlace(card) || !isListed(card);
@@ -2190,13 +2242,15 @@ function goToFirstPlace() {
 function showPlace() {
   $("desk").hidden = !place || place.part !== DESK;
   $("report").hidden = !place || place.part !== REPORT;
+  $("verify").hidden = !place || place.part !== VERIFY;
   $("elsewhere").hidden = true;
   if (!place) return;
   storage.set(PLACE_KEY, JSON.stringify({ ...place, expanded: [...cards.values()].filter((card) => card.isExpanded).map((card) => card.key) }));
   const project = projectOf(place.project);
   $(place.part + "-project").textContent = projectLabel(project);
   if (place.part === DESK) showDesk(project);
-  else showReport(project);
+  else if (place.part === REPORT) showReport(project);
+  else showVerify(project);
   for (const card of cards.values()) {
     card.refresh();
     if (isOpen(card) && isInView(card)) card.open();
@@ -2317,6 +2371,175 @@ function showReport(project) {
   $("report-closed").classList.toggle("is-warning", !isOnPage(project));
 }
 
+/* ---------- fixed bugs that wait for this user ---------- */
+
+const pressKey = (project, number) => project + "/" + number;
+const clockTime = (seconds) => new Date(seconds * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+
+/** "10:00 hôm nay", "10:00 hôm qua", "10:00 ngày 24/12/2026" */
+function momentText(seconds) {
+  const day = dayName(seconds);
+  return clockTime(seconds) + " " + (day === "Hôm nay" || day === "Hôm qua" ? day.toLowerCase()
+    : "ngày " + new Date(seconds * 1000).toLocaleDateString("vi-VN", { day: "numeric", month: "numeric", year: "numeric" }));
+}
+
+/** Why a bug is still in the list after its button was pressed. asked: what became of the newer list that was asked for,
+    see `verify.asked`; nobody is looking at GitHub when no session of the project took it. */
+function pressProblem(row, asked) {
+  const number = "#" + row.number;
+  return {
+    failed: `Chưa đóng được ${number}${row.detail ? ": " + row.detail.replace(/[.\s]+$/, "") : ""}. Bấm lại sau.`,
+    no_session: `Chưa đóng được ${number}: Claude của dự án đang bận hoặc đã tắt. Bấm lại, hoặc nhắn Claude: bug ${number} đạt rồi.`,
+    unknown: asked === "no_session"
+      ? `Chưa rõ ${number} đã đóng chưa. Claude của dự án đang bận hoặc đã tắt nên chưa xem lại được trên GitHub; hãy nhắn Claude: xem lại bug ${number}.`
+      : `Chưa rõ ${number} đã đóng chưa, đang xem lại trên GitHub.`,
+    half_done: `Đã đóng ${number} trên GitHub, nhưng chưa gỡ được nhãn chờ kiểm tra. Bấm lại để hoàn tất.`,
+    no_write: "Tài khoản này cần quyền Write trên repo để đóng bug.",
+  }[row.problem] || "";
+}
+
+/** Why a bug left the list. */
+function leftText(note) {
+  const number = "#" + note.number;
+  if (note.code === "closed") return `Đã đóng bug ${number}.`;
+  if (note.code === "not_reporter") return `${number} không phải bug do bạn báo.`;
+  return `${number} không còn chờ kiểm tra: ${note.state === "closed" ? "đã đóng" : "đang mở"}${note.status ? ", status:" + note.status : ""}.`;
+}
+
+/** One press. The server makes one of two that come from two tabs, and tells every tab what became of it. */
+async function press(project, number) {
+  const key = pressKey(project, number);
+  if (pressing.sent.has(key) || isOffline()) return;
+  pressing.sent.set(key, null);
+  pressing.refused.delete(key);
+  render();
+  try {
+    const { id } = await post("verify", { project, number });
+    if (pressing.sent.has(key)) pressing.sent.set(key, id);
+    settlePresses();
+  } catch (reason) {
+    const text = reason.code ? reason.message : "Chưa gửi được. Hãy kiểm tra kết nối rồi bấm lại.";
+    pressing.sent.delete(key);
+    pressing.refused.set(key, text);
+    announce(text);
+  }
+  render();
+}
+
+/** "Đang đóng…" is this page's own word until a state has seen the press: the state may come before the reply to the press
+    or after it, and it may already say what became of the press. Every line names the press it saw last. */
+function settlePresses() {
+  const rows = new Map(snapshot.projects.flatMap((project) =>
+    (project.verify ? project.verify.issues : []).map((row) => [pressKey(project.id, row.number), row])));
+  for (const [key, id] of pressing.sent) {
+    if (id !== null && !(rows.get(key)?.pressed < id)) pressing.sent.delete(key);
+  }
+}
+
+function createVerifyRow(project, row, look) {
+  const { repository } = project;
+  const name = look.isBusy ? "Đang đóng…" : row.closed ? "Đã kiểm tra" : "Đã kiểm tra, đóng bug";
+  const button = el("button", { type: "button", className: "button", textContent: name, disabled: look.isOff && !look.isBusy });
+  button.setAttribute("aria-label", `${name} #${row.number}`);
+  // Not `disabled` while it runs: the focus has to stay where it is.
+  if (look.isBusy) button.setAttribute("aria-disabled", "true");
+  button.addEventListener("click", () => {
+    if (!button.hasAttribute("aria-disabled")) press(project.id, row.number);
+  });
+  const facts = [row.severity && "Mức độ: " + SEVERITY_TEXT[row.severity], row.fixed_by.length && "Sửa bởi " + row.fixed_by.join(", "),
+    row.since && "Chờ từ " + momentText(row.since)].filter(Boolean);
+  return [
+    el("p", { className: "verify-what" }, issueNumber(repository, row.number), " ", el("span", { textContent: row.title }),
+      row.closed && " ", row.closed && el("span", { className: "held", textContent: "đã đóng" })),
+    el("p", { className: "hint", textContent: facts.join(" · ") }),
+    el("p", { className: "error", textContent: look.message }),
+    button];
+}
+
+/** Changes only the lines that say something else now. When the line with the focus leaves, the focus goes to the button of
+    the line that follows, or to the name of the list when it was the last one. */
+function showVerify(project) {
+  const { verify } = project;
+  const offline = isOffline();
+  const rows = verify.issues;
+  const note = project.ended ? "Mở Claude Code ở dự án này để dùng nút."
+    : !verify.can_press ? "Tài khoản này cần quyền Write trên repo để đóng bug." : "";
+  $("verify-count").textContent = rows.length && !offline ? `${rows.length} bug chờ bạn` : "";
+  $("verify-closed").hidden = !note;
+  $("verify-closed").textContent = note;
+  // Whether somebody is reading a newer list is what the server says, never what this page hopes after a click.
+  const nobody = verify.asked === "no_session" && !project.ended;
+  $("verify-checked").textContent = "Cập nhật lúc " + momentText(verify.checked_at)
+    + (verify.stale ? `, chưa xem lại được: ${VERIFY_STALE[verify.problem] || VERIFY_STALE.failed}`
+      : nobody ? ", chưa xem lại được: Claude của dự án đang bận hoặc đã tắt" : "")
+    + (verify.asked === "reading" ? ". Đang xem lại trên GitHub…" : "");
+  $("verify-refresh").hidden = project.ended;
+  $("verify-refresh").disabled = offline;
+  $("verify-notes").replaceChildren(...verify.notes.filter((left) => left.code !== "closed").map((left) => el("li", { textContent: leftText(left) })));
+  $("verify-empty").hidden = Boolean(rows.length);
+  $("verify-foot").hidden = !rows.length && !verify.truncated;
+  $("verify-more").textContent = verify.truncated ? "Repo có nhiều issue: chỉ xem được 200 issue mới cập nhật nhất, nên có thể còn bug chờ bạn chưa hiện ở đây." : "";
+  $("verify-help").textContent = rows.length ? `Chưa hết lỗi? Nhắn Claude: bug #${rows[0].number} chưa hết, kèm ảnh hoặc video nếu có.` : "";
+
+  const list = $("verify-list");
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  const spot = focused && { key: focused.closest("li").dataset.key, index: [...list.children].indexOf(focused.closest("li")), isLink: focused.tagName === "A" };
+  const known = new Map([...list.children].map((node) => [node.dataset.key, node]));
+  const nodes = rows.map((row) => {
+    const key = pressKey(project.id, row.number);
+    const isSending = pressing.sent.has(key); // what the last press came to is no longer true
+    const look = { isBusy: Boolean(row.press) || isSending, isOff: offline || project.ended || !verify.can_press || row.problem === "unknown",
+      message: pressing.refused.get(key) || (isSending ? "" : pressProblem(row, verify.asked)) };
+    const content = JSON.stringify([row, look, project.repository]);
+    const node = known.get(key) || el("li", { className: "verify-row" });
+    if (node.dataset.content !== content) {
+      Object.assign(node.dataset, { key, content });
+      node.replaceChildren(...createVerifyRow(project, row, look));
+    }
+    return node;
+  });
+  if (nodes.length !== list.children.length || nodes.some((node, index) => node !== list.children[index])) list.replaceChildren(...nodes);
+  list.hidden = !nodes.length;
+  if (!focused || document.activeElement === focused) return;
+  const same = nodes.find((node) => node.dataset.key === spot.key);
+  const next = same || nodes[Math.min(spot.index, nodes.length - 1)];
+  (next ? next.querySelector(same && spot.isLink ? "a" : "button") || next.querySelector("button") : $("verify-title")).focus({ preventScroll: true });
+}
+
+/** Reads out what became of the presses, once each and in every tab. Nothing is read out when the page has just been loaded. */
+function tellPresses(state, isFirst) {
+  const now = new Set();
+  const news = [];
+  const tell = (key, text) => {
+    now.add(key);
+    if (!pressing.told.has(key)) news.push(text);
+  };
+  for (const project of state.projects) {
+    const { notes = [], issues = [], asked = null } = project.verify || {};
+    for (const left of notes) tell([project.id, left.number, left.code, left.at].join("/"), leftText(left));
+    for (const row of issues) {
+      const text = row.problem ? pressProblem(row, asked) : "";
+      if (text) tell([project.id, row.number, text].join("/"), text);
+    }
+    const listed = new Set(issues.map((row) => pressKey(project.id, row.number)));
+    for (const key of pressing.refused.keys()) if (key.startsWith(project.id + "/") && !listed.has(key)) pressing.refused.delete(key);
+  }
+  pressing.told = now;
+  settlePresses();
+  if (news.length && !isFirst) announce(news.join(" "));
+}
+
+$("verify-refresh").addEventListener("click", async () => {
+  const project = projectOf(place.project);
+  try {
+    const { scheduled } = await post("verify/refresh", { project: project.id });
+    announce(scheduled ? "Đang xem lại danh sách trên GitHub." : "Vừa yêu cầu xem lại rồi. Chờ ít giây rồi bấm lại.");
+  } catch (reason) {
+    announce(reason.code ? reason.message : "Chưa gửi được. Hãy kiểm tra kết nối rồi bấm lại.");
+  }
+  render();
+});
+
 function showCount(total) {
   const offline = isOffline();
   const projects = snapshot ? snapshot.projects : [];
@@ -2377,6 +2600,7 @@ function applyState(state) {
   snapshot = state;
   if (!unsavedTheme) showTheme(state.theme);
   for (const key of settled) if (!items.has(key)) settled.delete(key);
+  tellPresses(state, isFirst);
   for (const card of cards.values()) card.project = state.projects.find((project) => project.id === card.project.id) || card.project;
 
   if (isFirst) {
@@ -2612,7 +2836,8 @@ function createPast(entry, content, startOpen) {
   const details = el("div", { id: "past-" + keyOf(entry), className: "past-details", hidden: true });
   const button = el("button", { type: "button", className: "past-row", ariaExpanded: "false" },
     el("time", { dateTime: when.toISOString(), textContent: when.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) }),
-    el("span", { className: "past-project", textContent: pastProject(entry) }), el("span", { className: "past-question", textContent: entry.text }),
+    el("span", { className: "past-project", textContent: pastProject(entry) }),
+    el("span", { className: "past-question", textContent: entry.kind === VERIFY ? `#${entry.issue} ${entry.text}` : entry.text }),
     el("span", { className: "past-answer" + (line ? "" : " is-none"), textContent: line || status }), icon("down"));
   button.setAttribute("aria-controls", details.id);
 
@@ -2632,12 +2857,13 @@ function createPast(entry, content, startOpen) {
 }
 
 function pastDetails(entry, status, answer, gallery) {
-  const source = el("p", { className: "hint" }, entry.kind === "report" ? "Phiếu báo lỗi" : "Điều phối hỏi");
+  const source = el("p", { className: "hint" }, { report: "Phiếu báo lỗi", [VERIFY]: "Bạn đã kiểm tra" }[entry.kind] || "Điều phối hỏi");
   const detail = describeSource(entry, entry.repository);
   if (detail.length) source.append(", ", ...detail);
   return [
     el("div", {}, source, entry.context ? el("p", { className: "context keep-lines", textContent: entry.context }) : null),
-    el("div", {}, el("p", { className: "hint", textContent: status || (entry.delivered ? "Điều phối đã nhận" : "Đang chờ điều phối nhận") }),
+    el("div", {}, el("p", { className: "hint", textContent: status || (entry.kind === VERIFY ? "Bug đã được đóng trên GitHub"
+      : entry.delivered ? "Điều phối đã nhận" : "Đang chờ điều phối nhận") }),
       answer ? el("p", { className: "past-full keep-lines", textContent: answer }) : null, gallery && gallery.root),
   ];
 }

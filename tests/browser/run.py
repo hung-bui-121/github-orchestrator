@@ -37,6 +37,19 @@ ROWS = "[...document.querySelectorAll('.past-row')].map((node) => node.innerText
 SEND = VIEW + ".querySelector('form').requestSubmit()"
 SENT = "Đã gửi câu trả lời"
 WORKERS = "[...document.querySelectorAll('.worker')].map((row) => row.innerText.trim().replace(/\\s+/g, ' '))"
+BUGS = "[...document.querySelectorAll('#verify-list > li')].map((row) => row.innerText.trim().replace(/\\s+/g, ' '))"
+BUG_BUTTON = "document.querySelectorAll('#verify-list button')[%d]"
+SAID = "$('announcer').textContent"
+# The page gets something else than the server says about the bugs that wait, in this state and all later ones.
+WITH_CHANGES = """(() => {
+  const real = applyState;
+  window.change = () => ({});
+  window.told = snapshot;  // what the server said last
+  applyState = (state) => {
+    told = state;
+    return real({ ...state, projects: state.projects.map((project) => ({ ...project, ...change(project) })) });
+  };
+})()"""
 # The page gets teams (by project name) and what a worker's permission reminder carries, in this state and all later ones.
 WITH_TEAMS = """(() => {
   const real = applyState;
@@ -60,6 +73,11 @@ MEDIA = """(async () => {
   await new Promise((resolve) => { recorder.onstop = resolve; recorder.stop(); });
   return [png, await text(new Blob(parts))];
 })()"""
+
+
+def bug(number, title, **more):
+    """A fixed bug that waits for the user, as a session tells it to the server."""
+    return dict({"number": number, "title": title, "severity": None, "fixed_by": [], "since": None, "closed": False}, **more)
 
 
 def worker(name, state, issue=None, minutes=0, **more):
@@ -1082,6 +1100,245 @@ class PageCase(CommandCase):
             return found
         wait_until(asked)
         return found[0]["url"]
+
+    # --- fixed bugs that wait for the user ---
+
+    def listed(self, *bugs, root=None, **values):
+        """What a session read from GitHub."""
+        report = dict({"enabled": True, "login": "an", "can_write": True, "truncated": False, "issues": list(bugs)}, **values)
+        client.connect(self.inbox_of(root or self.root)).call("verify/list", report)
+
+    def carry(self, outcome, **values):
+        """What an `inbox wait` does with the press that waits: it takes it, and says what became of it. Returns its number."""
+        inbox = client.connect(self.state)
+        press = inbox.call("verify/next", {"watcher": "w"})["press"]
+        inbox.call("verify/result", dict({"id": press["id"], "outcome": outcome, "state": "closed" if outcome == "closed" else "open"},
+                                         **values))
+        return press["number"]
+
+    def verify_page(self, *bugs, **values):
+        """A page that shows "Chờ bạn kiểm tra" of the project shop."""
+        page = self.open_page()
+        self.listed(*bugs, **values)
+        page.wait("document.querySelectorAll('.stop').length === 3")
+        self.show(page, 2)
+        page.wait("!$('verify').hidden")
+        return page
+
+    def test_bugs_that_wait_have_an_entry_of_their_own(self):
+        page = self.open_page()
+        game = self.second()
+        self.orc("start", **game)
+        page.wait("document.querySelectorAll('.stop').length === 4")
+        self.listed(bug(7, SCRIPT, severity="major", fixed_by=["minh", "lan"], since=time.time() - 3 * 3600), bug(9, "Điểm sai", closed=True))
+        page.wait("document.querySelectorAll('.stop').length === 5")
+        self.assertRegex(page.run(STOPS)[2], r"^Chờ bạn kiểm tra 2 2 bug đã sửa xong 3 giờ")
+        self.assertEqual(page.run("[document.title, $('badge').hidden, document.querySelectorAll('[data-kind=verify] .stop .need').length]"),
+                         ["Câu hỏi từ Claude", True, 1])  # its number is its own: nothing waits for an answer
+        self.show(page, 2)
+        page.wait("!$('verify').hidden")
+        self.assertEqual(page.run("[$('verify-project').textContent, $('verify-count').textContent, $('desk').hidden, $('report').hidden]"),
+                         ["shop", "2 bug chờ bạn", True, True])
+        first, second = page.run(BUGS)
+        self.assertRegex(first, r"^#7 <img src=x .*<b>đậm</b> Mức độ: .* · Sửa bởi minh, lan · Chờ từ \d\d:\d\d hôm (nay|qua) Đã kiểm tra, đóng bug$")
+        self.assertEqual(second, "#9 Điểm sai đã đóng Đã kiểm tra")
+        self.assertFalse(page.run("Boolean(document.querySelector('#verify :is(img, b)'))"))
+        self.assertEqual(page.run("(({ href, target, rel }) => [href, target, rel])(document.querySelector('#verify-list a'))"),
+                         ["https://github.com/acme/shop/issues/7", "_blank", "noopener noreferrer"])
+        self.assertEqual(page.run("[...document.querySelectorAll('#verify-list button')].map((node) => node.getAttribute('aria-label'))"),
+                         ["Đã kiểm tra, đóng bug #7", "Đã kiểm tra #9"])
+        self.assertIn("Nhắn Claude: bug #7 chưa hết", page.run("$('verify-help').textContent"))
+        self.assertRegex(page.run("$('verify-checked').textContent"), r"^Cập nhật lúc \d\d:\d\d hôm nay$")
+        page.run("window.old = true; location.reload()")  # the page comes back to where the user was
+        page.wait("!window.old && document.documentElement.dataset.view === 'page' && !$('verify').hidden")
+        self.assertEqual(len(page.run(BUGS)), 2)
+
+        self.listed()
+        page.wait("!$('verify-empty').checkVisibility || $('verify-empty').checkVisibility()")
+        self.assertEqual(page.run("[$('verify-empty').textContent, $('verify-list').hidden, $('verify-foot').hidden, $('verify-count').textContent]"),
+                         ["Không có bug nào đang chờ bạn kiểm tra.", True, True, ""])
+        self.assertIn("Chờ bạn kiểm tra Không có bug nào chờ", page.run(STOPS))  # the page was loaded again: the projects changed places
+        self.listed(bug(7, "Lỗi"), truncated=True)
+        page.wait(BUGS + ".length === 1")
+        self.assertIn("chỉ xem được 200 issue", page.run("$('verify-more').textContent"))
+        self.listed(enabled=False)  # the project verifies nothing any more
+        page.wait("document.querySelectorAll('.stop').length === 4")
+        self.assertEqual(page.run("[$('verify').hidden, $('desk').hidden, $('desk-project').textContent]"), [True, False, "shop"])
+
+    def test_a_press_closes_the_bug_and_the_focus_goes_on(self):
+        page = self.verify_page(bug(7, "Nút lưu"), bug(9, "Điểm sai"), bug(11, "Âm thanh"))
+        page.run("document.querySelector('#verify-list a').focus()")
+        page.key("Tab")
+        self.assertEqual(page.run("document.activeElement === " + BUG_BUTTON % 0), True)
+        page.key("Enter")
+        page.wait(BUG_BUTTON % 0 + ".textContent === 'Đang đóng…'")
+        self.assertEqual(page.run("(({ disabled, ariaDisabled }) => [disabled, ariaDisabled, document.activeElement === %s])(%s)"
+                                  % (BUG_BUTTON % 0, BUG_BUTTON % 0)), [False, "true", True])
+        page.key("Enter")  # once more changes nothing
+        project = self.page_state()["projects"][0]
+        self.assertEqual([item["press"] for item in project["verify"]["issues"]], ["queued", None, None])
+        self.assertEqual(self.carry("closed"), 7)
+        page.wait(BUGS + ".length === 2")
+        self.assertEqual(page.run("[%s, document.activeElement === %s, $('verify-notes').children.length]" % (SAID, BUG_BUTTON % 0)),
+                         ["Đã đóng bug #7.", True, 0])
+        self.assertEqual(page.run(BUGS)[0], "#9 Điểm sai Đã kiểm tra, đóng bug")
+        self.assertRegex(page.run(STOPS)[2], "^Chờ bạn kiểm tra 2 2 bug")
+        page.key("Tab")  # the next line: its number, then its button
+        page.key("Tab")
+        self.assertEqual(page.run("document.activeElement === " + BUG_BUTTON % 1), True)
+        page.key(" ")
+        page.wait(BUG_BUTTON % 1 + ".textContent === 'Đang đóng…'")
+        self.assertEqual(self.carry("closed"), 11)
+        page.wait(BUGS + ".length === 1")
+        self.assertEqual(page.run("document.activeElement === " + BUG_BUTTON % 0), True)  # the last line left: the one before
+        page.key("Enter")
+        page.wait(BUG_BUTTON % 0 + ".textContent === 'Đang đóng…'")
+        self.carry("closed")
+        page.wait(BUGS + ".length === 0")
+        self.assertEqual(page.run("[document.activeElement.id, $('verify-empty').hidden, %s]" % SAID), ["verify-title", False, "Đã đóng bug #9."])
+        self.assertEqual(page.run("[document.title, $('badge').hidden]"), ["Câu hỏi từ Claude · shop", True])
+
+        page.run("$('tab-done').click()")
+        page.wait(ROWS + ".length === 3")
+        self.assertRegex(page.run(ROWS)[0], r"^\d\d:\d\d #9 Điểm sai Đã kiểm tra, đóng bug")
+        page.run("$('done-text').value = '#11'; loadHistory('search')")
+        page.wait(ROWS + ".length === 1 && %s[0].includes('Âm thanh')" % ROWS)
+        page.run("document.querySelector('.past-row').click()")
+        details = page.run("document.querySelector('.past-details').innerText")
+        for text in ("Bạn đã kiểm tra, issue #11", "Bug đã được đóng trên GitHub"):
+            self.assertIn(text, details)
+        self.assertEqual(page.run("document.querySelector('.past-details a').href"), "https://github.com/acme/shop/issues/11")
+
+    def test_a_press_that_closed_nothing_says_why(self):
+        page = self.verify_page(bug(7, "Nút lưu"), bug(9, "Điểm sai"), bug(11, "Âm thanh"), bug(13, "Màn hình thua"))
+
+        def press(position):
+            page.run(BUG_BUTTON % position + ".click()")
+            page.wait(BUG_BUTTON % position + ".textContent === 'Đang đóng…'")
+        press(0)
+        self.carry("failed", cause="gh_failed", message="GitHub từ chối hoặc báo lỗi khi thực hiện lệnh.")
+        failed = "Chưa đóng được #7: GitHub từ chối hoặc báo lỗi khi thực hiện lệnh. Bấm lại sau."
+        page.wait(SAID + " === %s" % json.dumps(failed))
+        self.assertEqual(page.run(BUGS)[0], "#7 Nút lưu %s Đã kiểm tra, đóng bug" % failed)
+        self.assertEqual(page.run("[%s.disabled, %s.ariaDisabled]" % (BUG_BUTTON % 0, BUG_BUTTON % 0)), [False, None])
+        press(0)  # the line of the last attempt goes when the next one begins
+        self.assertEqual(page.run(BUGS)[0], "#7 Nút lưu Đang đóng…")
+        self.carry("changed", status="ready")
+        page.wait(BUGS + ".length === 3")
+        gone = "#7 không còn chờ kiểm tra: đang mở, status:ready."
+        self.assertEqual(page.run("[%s, $('verify-notes').innerText.trim()]" % SAID), [gone, gone])
+        press(0)
+        self.carry("not_reporter", status="needs-verify")
+        page.wait(BUGS + ".length === 2")
+        self.assertEqual(page.run("[%s, $('verify-notes').children.length]" % SAID), ["#9 không phải bug do bạn báo.", 2])
+        page.run("press(place.project, 99)")  # a line that another tab still shows
+        page.wait(SAID + " === 'Bug #99 không còn trong danh sách chờ kiểm tra.'")
+        press(1)
+        self.carry("no_write", cause="no_write_permission", message="Account không có quyền ghi.")
+        need = "Tài khoản này cần quyền Write trên repo để đóng bug."
+        page.wait("!$('verify-closed').hidden")
+        self.assertEqual(page.run("[$('verify-closed').textContent, %s, %s]" % (SAID, BUGS)),
+                         [need, need, ["#11 Âm thanh Đã kiểm tra, đóng bug", "#13 Màn hình thua %s Đã kiểm tra, đóng bug" % need]])
+        self.assertEqual(page.run("[...document.querySelectorAll('#verify-list button')].map((node) => node.disabled)"), [True, True])
+        self.listed(bug(11, "Âm thanh"), bug(13, "Màn hình thua"))  # the account may write again
+        page.wait("$('verify-closed').hidden && !%s.disabled" % (BUG_BUTTON % 1))
+
+        page.run(WITH_CHANGES)
+
+        def shown(change):
+            page.run("change = (project) => project.verify ? (%s) : ({}); applyState(told)" % change)
+            return page.run(BUGS)
+        with_problem = "{ verify: { ...project.verify, issues: project.verify.issues.map((row, index) => index ? row : { ...row, problem: '%s' }) } }"
+        nobody = "Chưa đóng được #11: Claude của dự án đang bận hoặc đã tắt. Bấm lại, hoặc nhắn Claude: bug #11 đạt rồi."
+        self.assertEqual(shown(with_problem % "no_session")[0], "#11 Âm thanh %s Đã kiểm tra, đóng bug" % nobody)
+        self.assertEqual(page.run("[%s, %s.disabled]" % (SAID, BUG_BUTTON % 0)), [nobody, False])
+        unknown = "Chưa rõ #11 đã đóng chưa, đang xem lại trên GitHub."
+        self.assertEqual(shown(with_problem % "unknown")[0], "#11 Âm thanh %s Đã kiểm tra, đóng bug" % unknown)
+        self.assertEqual(page.run("[%s, %s.disabled, %s.disabled]" % (SAID, BUG_BUTTON % 0, BUG_BUTTON % 1)), [unknown, True, False])
+        shown("{ verify: { ...project.verify, stale: true, problem: 'offline' } }")
+        self.assertRegex(page.run("$('verify-checked').textContent"), r"^Cập nhật lúc \d\d:\d\d hôm nay, chưa xem lại được: không kết nối được GitHub$")
+        self.assertFalse(page.run(BUG_BUTTON % 0 + ".disabled"))  # old, not wrong: GitHub is asked before anything is closed
+        shown("{ ended: true }")
+        self.assertEqual(page.run("[$('verify-closed').textContent, $('verify-refresh').hidden, %s.disabled]" % (BUG_BUTTON % 0)),
+                         ["Mở Claude Code ở dự án này để dùng nút.", True, True])
+
+    def test_nobody_is_said_to_look_at_github_when_nobody_does(self):
+        page = self.verify_page(bug(7, "Nút lưu"), bug(9, "Điểm sai"))
+        checked = "$('verify-checked').textContent"
+        page.run("$('verify-refresh').click()")
+        page.wait(checked + ".endsWith('. Đang xem lại trên GitHub…')")  # the server says so: a session may take it any moment
+        self.assertEqual(page.run(SAID), "Đang xem lại danh sách trên GitHub.")
+        page.run("$('verify-refresh').click()")  # too soon: nothing more is read for it
+        page.wait(SAID + " === 'Vừa yêu cầu xem lại rồi. Chờ ít giây rồi bấm lại.'")
+        page.run(WITH_CHANGES)
+
+        def shown(change):
+            page.run("change = (project) => project.verify ? ({ verify: { ...project.verify, %s } }) : ({}); applyState(told)" % change)
+            return page.run(BUGS)
+        first = "issues: project.verify.issues.map((row, index) => index ? row : { ...row, %s })"
+        shown("asked: 'no_session'")  # what the server says when no session took it in time
+        self.assertRegex(page.run(checked), r"^Cập nhật lúc \d\d:\d\d hôm nay, chưa xem lại được: Claude của dự án đang bận hoặc đã tắt$")
+        nobody = ("Chưa rõ #7 đã đóng chưa. Claude của dự án đang bận hoặc đã tắt nên chưa xem lại được trên GitHub; hãy nhắn Claude: "
+                  "xem lại bug #7.")
+        self.assertEqual(shown("asked: 'no_session', " + first % "problem: 'unknown'")[0], "#7 Nút lưu %s Đã kiểm tra, đóng bug" % nobody)
+        self.assertEqual(page.run(SAID), nobody)
+        looking = "Chưa rõ #7 đã đóng chưa, đang xem lại trên GitHub."
+        self.assertEqual(shown("asked: 'reading', " + first % "problem: 'unknown'")[0], "#7 Nút lưu %s Đã kiểm tra, đóng bug" % looking)
+        self.assertEqual(page.run("[%s, %s.endsWith('. Đang xem lại trên GitHub…')]" % (SAID, checked)), [looking, True])
+        shown("asked: null")
+        self.assertRegex(page.run(checked), r"^Cập nhật lúc \d\d:\d\d hôm nay$")
+        shown("asked: 'no_session', stale: true, problem: 'offline'")  # one reason is enough
+        self.assertRegex(page.run(checked), r"^Cập nhật lúc \d\d:\d\d hôm nay, chưa xem lại được: không kết nối được GitHub$")
+        half = "Đã đóng #7 trên GitHub, nhưng chưa gỡ được nhãn chờ kiểm tra. Bấm lại để hoàn tất."
+        self.assertEqual(shown(first % "problem: 'half_done', closed: true")[0].count(half), 1)
+        self.assertEqual(page.run("[%s, %s.disabled]" % (SAID, BUG_BUTTON % 0)), [half, False])
+
+    def test_two_tabs_make_one_press(self):
+        url = self.address()
+        page = self.open_page(url)
+        self.listed(bug(7, "Nút lưu"), bug(9, "Điểm sai"))
+        other = self.browser.page(self.browser_origin(url))
+        other.wait("document.readyState === 'complete'")
+        other.run("sessionStorage.setItem('token', %s); location.reload()" % json.dumps(page.run("sessionStorage.getItem('token')")))
+        for tab in (page, other):
+            tab.wait("document.querySelectorAll('.stop').length === 3")
+            self.show(tab, 2)
+            tab.wait(BUGS + ".length === 2")
+        page.run(BUG_BUTTON % 0 + ".click()")
+        other.wait(BUG_BUTTON % 0 + ".textContent === 'Đang đóng…'")
+        other.run(BUG_BUTTON % 0 + ".click(); press(place.project, 7)")  # whatever the other tab does
+        self.assertEqual(self.carry("closed"), 7)
+        for tab in (page, other):
+            tab.wait(BUGS + ".length === 1")
+            self.assertEqual(tab.run(SAID), "Đã đóng bug #7.")
+        verify = self.page_state()["projects"][0]["verify"]
+        self.assertEqual(([item["press"] for item in verify["issues"]], [note["number"] for note in verify["notes"]]), ([None], [7]))
+        other.run("$('verify-refresh').click()")
+        other.wait("$('verify-checked').textContent.endsWith('Đang xem lại trên GitHub…')")
+        self.assertEqual(client.connect(self.state).call("verify/next", {"watcher": "w"}), {"refresh": True, "press": None})
+        self.listed(bug(9, "Điểm sai"), bug(15, "Mới sửa"))
+        other.wait(BUGS + ".length === 2 && !$('verify-checked').textContent.includes('Đang xem lại')")
+        page.wait(BUGS + ".length === 2")
+
+    def test_the_bugs_fit_on_a_narrow_dark_page(self):
+        page = self.verify_page(bug(7, "Lưutiếntrình" * 9, severity="critical", fixed_by=["nguoi-sua-ten-rat-dai"] * 6, since=time.time() - 86400 * 3),
+                                bug(9, "Tên ngắn", closed=True), truncated=True)
+        page.run(BUG_BUTTON % 1 + ".click()")
+        page.wait(BUG_BUTTON % 1 + ".textContent === 'Đang đóng…'")
+        self.carry("failed", message="Lỗi dài " * 30)
+        page.wait(BUGS + "[1].includes('Chưa đóng được #9')")
+        light = page.run("getComputedStyle($('verify-title')).color")
+        for width in (320, 767, 768, 1023, 1280, 1920):
+            page.size(width, 800, dark=True)
+            self.assertEqual(page.run("[...document.querySelectorAll('#verify, #verify *, [data-kind=verify] *')].filter((node) => { "
+                                      "const box = node.getBoundingClientRect(); return box.right > innerWidth + 0.5 || box.width > innerWidth; })"
+                                      ".map((node) => node.className || node.id)"), [], width)
+            self.assertTrue(page.run("document.documentElement.scrollWidth <= innerWidth"), width)
+        self.assertNotEqual(page.run("getComputedStyle($('verify-title')).color"), light)
+        page.size(380, 800, dark=True)
+        self.assertEqual(page.run("[$('queue-toggle').checkVisibility(), $('queue-toggle-text').textContent]"),
+                         [True, "Xem Điều phối, Báo lỗi, Chờ bạn kiểm tra"])
+        self.assertRegex(page.run("$('verify-list').innerText"), r"Chờ từ \d\d:\d\d ngày \d+/\d+/\d{4}")
 
     def test_only_a_real_repository_becomes_a_link(self):
         page = self.open_page()

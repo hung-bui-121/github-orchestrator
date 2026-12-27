@@ -34,7 +34,7 @@ for folder in (SCRIPTS_DIR, TESTS_DIR):
         sys.path.insert(0, folder)
 
 import fake_gh  # noqa: E402
-from orclib import account, cli, clonestate, ghtool, gitrepo, text  # noqa: E402
+from orclib import account, cli, clonestate, ghtool, gitrepo, text, verification  # noqa: E402
 
 REPOSITORY = "acme/demo"
 ORIGIN_URL = "https://github.com/%s.git" % REPOSITORY
@@ -154,6 +154,24 @@ class FakeGitHub(object):
     def issue(self, number):
         return self.state()["repos"][REPOSITORY]["issues"][str(number)]
 
+    def merge_pull(self, head, closes=None):
+        """What the merge button of GitHub does to the pull request of the branch `head`; the code is not moved. closes: the
+        issue that GitHub closes with it, as it does for a pull request or a commit that says so."""
+        with self.edit() as state:
+            repo = state["repos"][REPOSITORY]
+            pull = next(item for item in repo["pulls"] if item["headRefName"] == head and item["state"] == "OPEN")
+            pull.update(state="MERGED", mergedAt=fake_gh.tick(state))
+            if closes:
+                repo["issues"][str(closes)].update(state="CLOSED", stateReason="COMPLETED", closedAt=fake_gh.tick(state))
+        return pull["number"]
+
+    def reopen(self, number):
+        """Somebody presses "Reopen" on github.com. Returns when."""
+        with self.edit() as state:
+            moment = fake_gh.tick(state)
+            fake_gh.reopen(state["repos"][REPOSITORY]["issues"][str(number)], moment)
+        return moment
+
     def labels_of(self, number):
         return [label["name"] for label in self.issue(number)["labels"]]
 
@@ -170,6 +188,11 @@ class FakeGitHub(object):
     def works_again(self):
         with self.edit() as state:
             state["failures"] = []
+
+    def slow(self, command, seconds):
+        """gh calls that start with `command` take this long from now on."""
+        with self.edit() as state:
+            state.setdefault("slow", []).append({"command": command, "seconds": seconds})
 
     def calls(self, command=""):
         """[{"args", "login", "stdin"}] of the gh calls made so far that start with `command`."""
@@ -408,6 +431,12 @@ class RepoTestCase(unittest.TestCase):
         files: {path: content, or None to delete it, or (mode, object id)}. `self.other` does not know the commit."""
         return commit_directly(self.remote, branch, files, message)
 
+    def note_rule(self):
+        """The clone as `env check` leaves it in a project that has its bugs verified: without this mark a clone that has no
+        copy of the settings (as the one of a test, which does not know its default branch) takes the project for one that
+        verifies nothing."""
+        self.git("config", "--local", verification.RULE_KEY, verification.RULE)
+
     def write(self, path, content):
         write_file(self.repo, path, content)
 
@@ -425,6 +454,7 @@ class RepoTestCase(unittest.TestCase):
         """(exit code, printed JSON) of one command. Fails when a token is printed."""
         account.forget()
         clonestate.forget()
+        verification.forget()
         stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
         with mock.patch.object(sys, "stdout", stdout):
             try:

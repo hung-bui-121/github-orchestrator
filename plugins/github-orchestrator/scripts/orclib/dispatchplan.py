@@ -20,7 +20,7 @@ def plan(args):
     team = teamstate.read(gitrepo.shared_dir(main))
     ready, skipped = [], []
     for number, issue, problem in _candidates(main, args.issue, warnings):
-        problem = problem or _queued(team, number) or refusal(main, issue, state)
+        problem = problem or _queued(team, number) or refusal(main, issue, state, settings["issue"]["verify"])
         if problem:
             skipped.append(dict({"number": number, "title": issue and issue["title"], "reason": problem.code,
                                  "message": problem.message}, **{key: value for key, value in problem.details.items()
@@ -130,25 +130,25 @@ def _candidates(main, numbers, warnings):
     return candidates
 
 
-def refusal(main, issue, state):
-    """The OrcError that keeps an issue from being given to a worker, or None."""
+def refusal(main, issue, state, verify_kinds):
+    """The OrcError that keeps an issue from being given to a worker, or None. verify_kinds: `issue.verify` of the project."""
     entry = state.entries.get(issue["number"])
     if entry and not entry["given_up"]:
         return OrcError("already_dispatched", "Issue #%d đã được giao trên máy này." % issue["number"], worker=entry["worker"],
                         folder=worktrees.folder_of(main, issue["number"]))
     try:
-        ensure_ready(main, issue)
+        ensure_ready(main, issue, verify_kinds)
     except OrcError as exc:
         return exc
 
 
-def ensure_ready(root, issue):
+def ensure_ready(root, issue, verify_kinds):
     number = issue["number"]
-    work.ensure_claimable(root, issue)
+    work.ensure_claimable(root, issue, verify_kinds=verify_kinds)
     if issue["status"] != READY:
         raise OrcError("issue_not_ready", "Issue #%d chưa được đánh dấu sẵn sàng để làm (status:ready)." % number, number=number,
                        status=issue["status"])
-    waiting = [item for item in issue["sub_issues"] if item["state"] == "open"]
+    waiting = work.still_open(root, issue["sub_issues"], verify_kinds)
     if waiting:
         raise OrcError("sub_issues_open", "Issue #%d có issue con chưa xong: %s. Hãy giao các issue con trước."
                        % (number, ", ".join("#%d" % item["number"] for item in waiting)), number=number, sub_issues=waiting)

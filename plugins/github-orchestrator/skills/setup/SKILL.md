@@ -26,8 +26,9 @@ sang bản đầy đủ'."
      very small team that has test commands.
    - The test commands (`checks`). Explain that with `direct` they are the main protection.
    - The base branch, only when it is not the default branch.
-   - Whether a tester checks fixed bugs again (`--verify bug`): a bug then closes as usual and waits with `status:needs-verify`. Recommend it only when
-     the team has a tester.
+   - Whether fixed bugs are checked again (`--verify bug`): a bug that a person reported then stays open when its fix has landed and waits for that person
+     (`status:needs-verify`); they close it with one button on the question page. A bug that Claude finds by itself closes with its fix. Recommend it only when
+     the people who report bugs also check them.
    - The workers that write the code. Say first how it works: Claude sessions of their own, each in a folder of its own; **every issue marked as ready is given to one without asking again**, and with `direct` and `--auto-merge`
      its work reaches the main branch without a person seeing it. "Ready" is the permission.
      - How many (`--workers`, 1 to 5, recommend 1, or 2 when issues often have nothing to do with each other). Each needs a full copy of the project.

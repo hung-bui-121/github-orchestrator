@@ -48,6 +48,7 @@ One line to the user per issue: who does it, who waits for whom and why. On the 
 | `worker_gone`, `worker_unknown` | `team status`; `team restart NAME`, or another worker. |
 | `worker_folder_not_free` | Files (`files`) or a branch lie in the folder that belong to no known issue: a declared worker's own, or ours after its notes were damaged (`unclear` in `dispatch plan`). Show them. The user has to save them; give the issue to somebody else until then. |
 | `issue_taken`, `issue_assigned_to_others`, `issue_blocked`, `issue_closed`, `sub_issues_open` | Leave it out and tell the user. |
+| `issue_waits_for_verification` | Its fix has landed and its reporter checks it. Leave it out. An issue that only waits like this holds no other issue back. |
 | `issue_not_ready` | Look at its status (`issue get N`). None: if the user named the issue, ask whether it is ready, then `issue status N --to=ready` and take it again. `in-progress`, `in-review` or `blocked`: somebody is on it or something is missing; ask, never overwrite the label on your own. |
 | `held_by_other_session`, `team_held_by_other_session` | Another Claude window works on it. Leave it. |
 | `issue_branch_on_github`, `branch_in_other_worktree` | Work for this issue exists already. Name the branch or folder; the user goes on with it through the start skill, or leaves the issue out. |
@@ -115,7 +116,7 @@ Workers run side by side, this step does not: finish one issue before you start 
    - Mode `direct` with `auto_merge`, or mode `pr`: `submit commit --auto --files-from=<commit_files>`, then `submit deliver --auto` in the background.
      `auto_not_allowed`: nothing was committed or published. What to do depends on `reasons`:
      `files_left_over`, `checks_changed_files`, `code_findings`, `secret_found`: back to the worker, counts as a round. `review_not_current`, `review_rules_changed`, `review_incomplete`: bundle and
-     review again. `issue_closed`, `issue_taken_over`, `issue_blocked`: stop and tell the user. `ignored_files_in_use`: a program still has files of the folder open; ask the worker to stop what it
+     review again. `issue_closed`, `issue_taken_over`, `issue_blocked`, `issue_waits_for_verification`: stop and tell the user. `ignored_files_in_use`: a program still has files of the folder open; ask the worker to stop what it
      started, then try again. Anything else, for example `protected_files`, `unseen_files`, `checks_missing`: ask as below, with every reason in plain
      words in the context. Never drop `--auto` without that answer.
      The folder is released for the next issue by the landing, or by the open pull request.
@@ -123,7 +124,9 @@ Workers run side by side, this step does not: finish one issue before you start 
    `worker_still_busy`: somebody has sent the worker a message, so what lies there is not its last word. Nothing was committed or published. Wait for `reported`, then start over at 1.
    Errors: tables in the submit skill. `checks_failed` goes back to the worker and counts as a round; with `set_aside` tell it that the checks run without these ignored files, so
    either the change needs one of them in git or the check depends on leftovers. `review_required`: only bundle, review and commit again (without `--files-from` when nothing is left to commit).
-4. One line to the user: issue, result, link, minor remarks, the warnings `files_without_code_review`, `review_findings_left_out` and `issue_status_changed`, and the worker's `NOTES` when they matter. Offer an issue for something it found elsewhere.
+4. One line to the user: issue, result, link, minor remarks, the warnings `files_without_code_review`, `review_findings_left_out` and `issue_status_changed`, and the worker's `NOTES` when they matter. `waits_for` names a person: say that the bug stays open until that person has checked it. Offer an issue for something the
+   worker found elsewhere. A defect that a worker's `NOTES` or your own review brought up, and that no person reported, is created with `issue create --kind=bug --origin=agent`
+   (issue skill), and your line says "bug do Claude tự phát hiện"; it closes with its fix. The rule is who saw the defect: when the user or a tester saw it, or in doubt, no `--origin`.
 5. The worker is free: give it what waits in its queue, then step 2 for the rest; `dispatch plan` also names what is no longer blocked.
 
 A permission given on the page counts for this session and the shown content only.
@@ -137,9 +140,9 @@ A permission given on the page counts for this session and the shown content onl
 | `needs_info` | The questions are in `question_ids`; use unread answers, or ask again. |
 | `reported` | Step 5 |
 | `reviewed`, `committed` | Step 5 from the bundle on; permission for landing without `--auto` must be asked again. |
-| `delivered` | `dispatch clean N`. Bugs may wait for a tester (`status:needs-verify`). |
+| `delivered` | `dispatch clean N`. A bug that a person reported stays open and waits for its reporter (`status:needs-verify`); nothing is left to do for a worker. |
 | `failed` | Ask as under `FAILED`. `parked`: unfinished files are saved and come back with the next `take`. |
-| `gone` | Somebody closed or took over the issue. Show the changes that are left; the user decides. `dispatch give-up N` frees the worker. |
+| `gone` | Somebody closed or took over the issue, or its fix landed from elsewhere and it waits for its reporter. Show the changes that are left; the user decides. `dispatch give-up N` frees the worker. |
 
 ## 7. Nothing left to do
 

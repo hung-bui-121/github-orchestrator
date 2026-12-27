@@ -42,7 +42,8 @@ def relations(raw):
 def _details(raw):
     result = dict(summary(raw), **relations(raw))
     result.update({
-        "body": raw["body"], "author": raw["author"]["login"], "created_at": raw["createdAt"], "closed_at": raw["closedAt"],
+        "body": raw["body"], "author": (raw["author"] or {}).get("login"),  # none: the account was deleted
+        "created_at": raw["createdAt"], "closed_at": raw["closedAt"],
         "comments": [{"author": item["author"]["login"], "association": item["authorAssociation"],
                       "created_at": item["createdAt"], "body": item["body"], "url": item["url"]}
                      for item in raw["comments"]],

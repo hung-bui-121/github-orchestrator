@@ -173,6 +173,17 @@ def last_known(root):
     return dict(with_defaults(data, base), base_branch=base)
 
 
+def seen_verify_kinds(root, base):
+    """`issue.verify` as this computer saw it last on the base branch, without asking GitHub: for the wording of a commit, which
+    must not cost a call. Nothing for a file that cannot be read; whoever has to be sure uses `load`."""
+    try:
+        data = _seen_on(root, base)
+        validate(data)
+    except OrcError:
+        return []
+    return with_defaults(data, base)["issue"]["verify"]
+
+
 def _seen_on(root, branch):
     text = git(["show", "%s:%s" % (origin_ref(branch), CONFIG_PATH)], root, check=False)
     return parse_object(text.out.lstrip("\ufeff")) if text.code == 0 else {}

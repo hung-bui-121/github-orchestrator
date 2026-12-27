@@ -13,8 +13,11 @@ description: >-
 
 **In a lite clone** (common.md, step 1b) no team is started: do steps 2 and 3 of common.md, but neither `team start` nor `dispatch status` nor `dispatch plan`. Tell the
 user in two or three short sentences that this is a lite clone, that bugs can be reported under "Báo lỗi" on the page at any time, and that work on code needs "chuyển
-sang bản đầy đủ". `config.issue.verify` contains `bug`: list right away the bugs that wait to be checked again (`issue list --status=needs-verify`). Keep `inbox wait`
-running in the background and end your turn.
+sang bản đầy đủ". `config.issue.verify` contains `bug`: list right away the bugs that wait for this user (`issue list --status=needs-verify --reported-by-me`), and say
+that they are on the page under "Chờ bạn kiểm tra", each with a button. Keep `inbox wait` running in the background and end your turn.
+
+Warning `verify_rule_changed` of `env check` (once per folder, also in a lite clone; once more when a project that had stopped verifying begins again): retell it to the user in one or two sentences. A bug that your own review brings
+up and that no person reported is created with `--origin=agent`, see step 5 of the dispatch skill.
 
 A worker is a Claude session of its own with a folder of its own. It stays from issue to issue and remembers what it did. One Claude window holds the team of a project on this computer: this one, from now on.
 

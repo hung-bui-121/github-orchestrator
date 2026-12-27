@@ -52,6 +52,20 @@ class ResolveTest(helpers.RepoTestCase):
         self.assertEqual(self.github.calls("label list")[0]["login"], "bob")
         self.assertNotIn("switch", [call["args"][1] for call in self.github.calls("auth")])
 
+    def test_what_another_thread_forgets_meanwhile_is_still_answered(self):
+        """The carrier of an `inbox wait` drops these tables before each of its jobs, whatever another thread is doing."""
+        class ForgottenAtOnce(dict):
+            def __setitem__(self, key, value):
+                pass
+
+        with mock.patch.object(account, "_accounts", ForgottenAtOnce()), mock.patch.object(account, "_repositories", ForgottenAtOnce()):
+            self.assertEqual(account.resolve(self.repo).login, "alice")
+            self.assertEqual(account.repository(self.repo)["permission"], "WRITE")
+            self.assertEqual(account.require_write(self.repo), "WRITE")
+            with self.github.edit() as state:
+                state["accounts"]["alice"]["token"] = "gho_secret_renewed"
+            account.gh(self.repo, ["label", "list", "--json", "name"])  # the renewed token is asked for and used
+
     def test_bound_account_that_logged_out(self):
         account.bind_account(self.repo, "carol")
         self.assertEqual(self.assert_error("account_not_logged_in").details, {"login": "carol"})

@@ -1,7 +1,7 @@
 """The form for reporting a bug that every project always has open on the page, and the people a bug can be assigned to."""
 import copy
-import re
 
+from .validation import LOGIN as _LOGIN
 from .validation import MAX_FIELD_OPTIONS, REPORT, SELECT, validate_questions
 
 ASSIGNEE = "assignee"
@@ -9,7 +9,6 @@ MAX_PERSON_NAME = 180  # together with the login it still fits into a label
 PEOPLE_PAGES = 5  # of 100, as many as are kept: some organisations have thousands
 PEOPLE_SECONDS = 24 * 60 * 60  # how long the names from GitHub are good enough
 PEOPLE_RETRY_SECONDS = 10 * 60
-_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 
 _FORM, = validate_questions([{
     "text": "Báo lỗi", "submit": "Gửi cho điều phối",

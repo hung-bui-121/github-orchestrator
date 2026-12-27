@@ -2,7 +2,7 @@
 
 import re
 
-from . import account, changes, earlierwork, gitrepo, reviewstate, text, treesync
+from . import account, changes, earlierwork, gitrepo, reviewstate, text, treesync, verification
 from .core import OrcError
 
 COMMITS_SHOWN = 10
@@ -10,11 +10,11 @@ COMMITS_SHOWN = 10
 STASH_STEPS = ["git stash push --include-untracked", "work begin", "git stash pop"]
 
 
-def switch(root, base, kind, title, issue, args):
+def switch(root, base, kind, title, issue, args, verify_kinds=()):
     """Put the folder on the branch for this work. Returns {"branch", "action", "carried_files", "now_ignored",
-    "earlier_branches", "unlanded"}: of a reopened issue, the branches that have landed and are left alone, and the commits of
-    those that have more than what landed."""
-    branch, remote, earlier, unlanded = _branch_for(root, base, kind, title, issue, args)
+    "earlier_branches", "unlanded"}: of an issue that was fixed before, the branches that have landed and are left alone, and
+    the commits of those that have more than what landed. verify_kinds: `issue.verify` of the project."""
+    branch, remote, earlier, unlanded = _branch_for(root, base, kind, title, issue, args, verify_kinds)
     current = gitrepo.current_branch(root)
     changed = gitrepo.status(root)["paths"]
     exists = gitrepo.branch_exists(root, branch)
@@ -78,7 +78,7 @@ def _keep_source_not_possible(branch, files):
                     files=files, branch=branch, steps=STASH_STEPS)
 
 
-def _branch_for(root, base, kind, title, issue, args):
+def _branch_for(root, base, kind, title, issue, args, verify_kinds):
     """(branch name, its commit on GitHub to go on from, branches of earlier rounds, {branch: commits} that have not
     landed with the rest). The commit is only looked up when it matters."""
     name = text.branch_name(kind, args.issue, title)
@@ -87,7 +87,7 @@ def _branch_for(root, base, kind, title, issue, args):
     known, found, earlier, unlanded = gitrepo.branches_of_issue(root, args.issue), None, [], {}
     if gitrepo.branch_exists(root, name) and name not in known:
         known.append(name)
-    if issue["state_reason"] == "reopened":
+    if verification.had_earlier_round(issue, verify_kinds):  # also one that stayed open for its reporter and was sent back
         found = _branches_on_github(root, args.issue)
         earlier, unlanded = earlierwork.sort_out(root, issue, base, known, found)
         known, found = ([item for item in names if item not in earlier] for names in (known, found))

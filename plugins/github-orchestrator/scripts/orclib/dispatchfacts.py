@@ -4,7 +4,7 @@ them knows comes from `dispatchstate`."""
 import collections
 import hashlib
 
-from . import account, changes, earlierwork, gitrepo, issues, reviewstate, worktrees
+from . import account, changes, earlierwork, gitrepo, issues, reviewstate, text, worktrees
 from .core import OrcError
 from .dispatchstate import (COMMITTED, DELIVERED, FAILED, GONE_ISSUE, NEEDS_INFO, PREPARING, REPORTED, REVIEWED, WORKING)
 
@@ -83,7 +83,7 @@ def _phase_without_folder(main, entry):
 def _phase_on_github(phase, entry, issue, login):
     if phase == DELIVERED:
         return phase
-    if issue["state"] == "closed":
+    if is_finished(issue):
         landed = any(earlierwork.LANDED.search(item["body"]) for item in issue["comments"])
         return DELIVERED if landed and phase == COMMITTED else GONE_ISSUE
     if is_others(issue, login):
@@ -105,5 +105,10 @@ def is_others(issue, login):
     return bool(issue["assignees"]) and not issues.is_mine(issue, login)
 
 
+def is_finished(issue):
+    """Nothing is left to do for a worker: the issue is closed, or its fix has landed and it only waits for its reporter."""
+    return issue["state"] == "closed" or issue["status"] == text.NEEDS_VERIFY
+
+
 def is_gone(issue, login):
-    return issue["state"] == "closed" or is_others(issue, login)
+    return is_finished(issue) or is_others(issue, login)

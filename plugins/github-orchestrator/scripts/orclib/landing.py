@@ -73,7 +73,7 @@ def _base_protected(job, details=None, rules_readable=True):
 
 def push_squash(job, ready):
     """Land one squash commit. Returns its record, or None when somebody else was faster: sync again."""
-    message = ready.subject + ("\n\nCloses #%d\n" % job.issue["number"] if job.issue else "\n")
+    message = ready.subject + ("\n\n%s\n" % text.issue_line(job.issue["number"], not waits(job)) if job.issue else "\n")
     commit = replay.create_commit(job.root, replay.tree_of(job.root, ready.head), [ready.base_commit], message)
     state = reviewstate.load_branch(job.root, job.branch)
     found = secretgate.in_change(job.root, ready.base_commit, commit) + secretgate.in_message(message)
@@ -97,8 +97,18 @@ def push_squash(job, ready):
     raise error
 
 
+def waits(job):
+    """Whether the issue stays open after the landing, for its reporter to verify."""
+    return job.final_status == text.NEEDS_VERIFY
+
+
 def _comment(job, commit, report):
-    return "%s\nĐã đưa vào nhánh `%s` trong commit %s.\n\n%s" % (COMMENT_MARKER % commit, job.base, commit, report)
+    note = ""
+    if waits(job):
+        note = " Issue vẫn mở, chờ người báo kiểm tra lại."
+    elif job.issue and job.issue["kind"] in job.verify_kinds:  # and so somebody may wonder why this one does not wait
+        note = " Bug do agent tự phát hiện nên đóng luôn."
+    return "%s\nĐã đưa vào nhánh `%s` trong commit %s.%s\n\n%s" % (COMMENT_MARKER % commit, job.base, commit, note, report)
 
 
 def _is_on_base(job, commit):
@@ -126,7 +136,8 @@ def find_landed(job):
 
 
 def finish(job, landed):
-    """Comment on and close the issue, then leave and delete the branch. Can be repeated; every problem is a warning."""
+    """Comment on the issue and close it, or leave it open for its reporter, then leave and delete the branch. Can be repeated;
+    every problem is a warning."""
     result = {"mode": "direct", "commit": landed["commit"], "base": job.base, "branch": job.branch,
               "issue": job.issue["number"] if job.issue else None, "issue_closed": None, "issue_status": None,
               "comment_url": None,
@@ -147,7 +158,8 @@ def finish(job, landed):
 
 
 def _finish_issue(job, landed, result):
-    """Comment, close, set the final status. Returns False when something is left to do."""
+    """Comment, close unless the issue waits for its reporter, set the final status. Returns False when something is left to
+    do."""
     number = job.issue["number"]
     try:
         issue = issues.fetch_issue(job.root, number)
@@ -158,9 +170,11 @@ def _finish_issue(job, landed, result):
             return True
         result["comment_url"] = earlier or account.gh(job.root, ["issue", "comment", str(number), "--body-file", "-"],
                                                       input=landed["comment"]).out.strip()
-        if issue["state"] == "open":  # GitHub closes it by itself only on the default branch, and a moment later
+        closed = issue["state"] == "closed"  # one that waits and was closed all the same stays closed
+        if not closed and not waits(job):  # GitHub closes it by itself only on the default branch, and a moment later
             account.gh(job.root, ["issue", "close", str(number), "--reason", "completed"])
-        result["issue_closed"] = True
+            closed = True
+        result["issue_closed"] = closed
         result["issue_status"] = _set_final_status(job, issue, result["warnings"])
         return True
     except OrcError as exc:

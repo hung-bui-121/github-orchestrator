@@ -4,7 +4,9 @@ Plugin Claude Code giúp team nhỏ quản lý issue và source code trên GitHu
 
 - **Issue:** tạo (có tìm trùng), phân loại, chia nhỏ, xem việc cần làm.
 - **Báo lỗi cho QC:** mỗi dự án có sẵn phiếu "Báo lỗi" trên trang, QC tự gửi lúc nào cũng được, kéo thả hoặc dán ảnh, video; chọn mức độ và giao cho
-  một người. Sửa xong thì QC kiểm tra lại.
+  một người.
+- **Kiểm tra lại bug đã sửa:** dự án bật tính năng này thì bug do ai báo, sửa xong sẽ chờ chính người đó kiểm tra. Trang câu hỏi có mục "Chờ bạn kiểm tra",
+  mỗi bug một nút để xác nhận và đóng. Bug Claude tự thấy trong lúc làm việc thì sửa xong là đóng luôn.
 - **Bắt đầu từ thư mục trống:** mở Claude Code ở một thư mục trống, nêu repo, chọn tải bản đầy đủ hay bản lite. Plugin tải dự án về chính thư mục đó.
 - **Bản lite cho người báo lỗi:** không tải source về máy nên repo lớn hay nhỏ đều như nhau. Báo lỗi và quản lý issue như thường; khi cần làm code thì chuyển
   thành bản đầy đủ ngay tại chỗ.
@@ -54,7 +56,9 @@ Mở project trong Claude Code, hoặc mở một thư mục trống, rồi nói
 | "cài đặt plugin cho dự án" | Chọn account, cách đưa code lên, lệnh test, label (làm một lần cho mỗi repo) |
 | "tạo issue: nút đăng nhập không bấm được" | Tìm trùng, soạn issue, hỏi lại rồi tạo |
 | "báo bug", hoặc gửi phiếu "Báo lỗi" trên trang | Soạn issue kèm ảnh, video, hỏi lại rồi tạo và giao người |
-| "có bug nào cần kiểm tra lại?" | Liệt kê bug đã sửa; chưa đạt thì mở lại kèm bằng chứng mới |
+| "có bug nào cần kiểm tra lại?" | Liệt kê bug đã sửa đang chờ bạn kiểm tra |
+| "bug 20 đạt rồi", hoặc nút "Đã kiểm tra, đóng bug" trên trang | Đóng bug |
+| "bug 20 chưa hết", kèm ảnh hoặc video | Ghi bằng chứng mới vào issue và đưa bug về hàng chờ sửa |
 | "còn việc gì làm được?" | Liệt kê issue sẵn sàng |
 | "khởi động orchestrator" | Mở trang câu hỏi, bật đội worker, làm tiếp việc dở, giao các issue sẵn sàng. Ở bản lite: chỉ mở trang và chờ phiếu báo lỗi, không bật worker |
 | "giao worker làm issue 12 và 15" | Chọn worker cho từng issue, review rồi đưa lên lần lượt |
@@ -91,7 +95,7 @@ thẳng từ GitHub mỗi lần cần, nên luôn là bản mới nhất.
 - Phiếu "Báo lỗi" có sẵn trên trang, kèm ảnh, video và mức độ.
 - Danh sách người để giao bug.
 - Tìm bug trùng trước khi tạo.
-- Kiểm tra lại bug đã sửa.
+- Kiểm tra lại bug đã sửa, kể cả mục "Chờ bạn kiểm tra" trên trang và nút của nó.
 - Tạo, xem, bình luận, phân loại, đóng issue.
 
 **Bản lite không làm việc về code.** Tạo nhánh, review, đưa code lên, giao việc cho worker, bật đội worker, đăng ký làm worker và cài đặt dự án đều bị từ chối
@@ -104,6 +108,13 @@ và nêu tên, bạn đổi tên hoặc chuyển file đi rồi nói lại. Bị
 file mà máy không chứa được (đường dẫn quá dài, hoặc tên file máy không cho đặt) thì plugin dừng, nêu tên các file đó và nói cách xử lý; bản lite vẫn dùng
 được. Không có chiều ngược lại: bản đầy đủ không trở lại thành bản lite.
 
+Hai điều cần biết khi chuyển:
+
+- Thứ bạn đã `git add` mà chưa commit trong thư mục bản lite thì sau khi chuyển không còn ở trạng thái đã add. File trên đĩa không bị đụng tới; `git add`
+  lại là được.
+- Thư mục bản lite đã có commit của riêng bạn, không nối với source của dự án: plugin dừng, không đổi gì, và nhờ bạn lấy bản đầy đủ ở một thư mục trống. Bản
+  lite và file của bạn còn nguyên.
+
 **Thư mục đã có file mà chưa có git:** plugin không tải dự án vào đó. Hãy tạo một thư mục trống rồi mở Claude Code ở đó. Thư mục chỉ có `.claude` vẫn tính là
 trống.
 
@@ -111,10 +122,60 @@ trống.
 
 Repo đã clone đầy đủ từ trước thì dùng y như cũ.
 
-**Đã chạy thử đến đâu.** Trên Windows, với một repo sandbox private trên GitHub thật và một account GitHub có quyền admin, hai kịch bản đã chạy đạt (trước lượt
-sửa lỗi cuối của bản 0.7): bản lite từ thư mục trống (báo một bug kèm ảnh và người nhận, việc về code bị từ chối, cấu hình mới được đọc từ GitHub, chuyển sang bản
-đầy đủ tại chỗ, rồi làm việc với issue trong chính thư mục đó), và bản đầy đủ từ thư mục trống (rồi đưa code thẳng vào nhánh chính trong thư mục đó). Chưa được
-chạy thử: macOS, repo rất lớn, máy chủ Git LFS thật, account thứ hai, và một phiên Claude Code thật đi qua hai lượt hỏi trong chat.
+**Đã chạy thử đến đâu.** Trên Windows, bộ test máy và bộ test trình duyệt đều đạt. Trên một repo sandbox private của GitHub thật, với một account GitHub có
+quyền admin, hai kịch bản đã chạy đạt, kể cả sau các lượt sửa lỗi của bản lite: bản lite từ thư mục trống (báo một bug kèm ảnh và người nhận, việc về code bị
+từ chối, cấu hình mới được đọc từ GitHub, chuyển sang bản đầy đủ tại chỗ, rồi làm việc với issue trong chính thư mục đó), và bản đầy đủ từ thư mục trống (rồi
+đưa code thẳng vào nhánh chính trong thư mục đó). Chưa được chạy thử: macOS, repo rất lớn, máy chủ Git LFS thật, account thứ hai, máy có nhiều account trên
+GitHub thật, và một phiên Claude Code thật đi qua hai lượt hỏi trong chat.
+
+## Kiểm tra lại bug đã sửa
+
+Chỉ có khi dự án bật `issue.verify` trong cấu hình, ví dụ `"issue": { "verify": ["bug"] }`; lúc cài đặt plugin cho dự án, Claude có hỏi. **Dự án không bật
+thì không có gì thay đổi:** bug sửa xong là đóng, commit vẫn viết `fix: #20 …`, trang không có mục mới.
+
+Khi đã bật, ai thấy lỗi thì người đó xác nhận lỗi đã hết:
+
+- **Bug Claude tự thấy** trong lúc làm việc (Claude hỏi, bạn đồng ý cho tạo) mang label `origin:agent`. Sửa xong là đóng luôn, không ai phải kiểm tra.
+- **Bug do người báo** sửa xong vẫn **mở** và chờ chính người báo, tức người đã tạo issue. Đó là mọi bug còn lại: phiếu "Báo lỗi", lỗi bạn kể trong chat,
+  issue tạo trên github.com, bug có từ trước bản 0.7.
+
+**Mục "Chờ bạn kiểm tra" trên trang câu hỏi.** Mỗi dự án có thêm mục này. Nó liệt kê bug do chính bạn báo đã sửa xong, bug chờ lâu nhất đứng đầu. Mục có số
+riêng; số trên thẻ trình duyệt vẫn chỉ đếm câu Claude đang hỏi bạn.
+
+- Mỗi bug có một nút **"Đã kiểm tra, đóng bug"**. Bấm là bug được đóng trên GitHub, và tab "Đã xong" có thêm một dòng.
+- Nút cần một phiên Claude Code của dự án đang mở và đang chờ bạn trên trang, ví dụ sau "khởi động orchestrator": chính phiên đó thay bạn đóng bug trên
+  GitHub.
+- Khi chưa làm được, trang nói rõ vì sao và bug vẫn ở trong danh sách để bấm lại. Ví dụ: "Chưa đóng được #20: Claude của dự án đang bận hoặc đã tắt. Bấm
+  lại, hoặc nhắn Claude: bug #20 đạt rồi." Mất mạng hoặc GitHub lỗi cũng được báo như vậy. Một lần bấm không có phiên nào nhận trong 60 giây thì bị bỏ,
+  không bao giờ được làm muộn mà bạn không biết.
+- Account chưa có quyền ghi lên repo thì trang nói "Tài khoản này cần quyền Write trên repo để đóng bug." và các nút của dự án tắt.
+- Không còn phiên Claude Code nào của dự án: danh sách giữ nguyên, nút tắt, kèm câu "Mở Claude Code ở dự án này để dùng nút."
+- **"Xem lại":** danh sách được đọc lại từ GitHub 5 phút một lần, và trang ghi "Cập nhật lúc …". Bấm "Xem lại" để đọc ngay.
+- **Chưa hết lỗi** thì không có nút. Nhắn Claude, ví dụ "bug 20 chưa hết", kèm ảnh hoặc video. Claude ghi bằng chứng vào issue và đưa bug về hàng chờ sửa.
+- Bạn cũng có thể xác nhận trong chat: "bug 20 đạt rồi".
+
+**Commit và pull request.** Ở dự án bật kiểm tra lại, tiêu đề commit và pull request của bug là `fix: issue #20 Sửa nút Lưu`, thay cho `fix: #20 Sửa nút Lưu`.
+Lý do: GitHub tự đóng issue khi thấy `fix: #20` trên nhánh chính, mà bug do người báo phải ở lại mở cho tới khi người đó kiểm tra. Dự án không bật vẫn viết
+`fix: #20 …`.
+
+**Khi dùng pull request.** Bug vào danh sách chờ lúc pull request của nó được merge. Nếu sau đó có thêm một pull request nữa đang mở cho cùng bug, bug tạm rời
+danh sách cho tới khi pull request đó được merge hoặc đóng.
+
+**Bug bị mở lại.** Bug đã xác nhận xong mà lỗi quay lại thì mở lại issue trên GitHub. Bug đó coi như bị trả về: nó không nằm trong danh sách chờ trong lúc
+được sửa lại, và vào lại danh sách khi bản sửa mới vào nhánh chính. Một bug đang chờ sau khi pull request được merge mà bị đóng nhầm rồi mở lại cũng rời danh sách; nhắn Claude "đưa bug 20 về chờ
+kiểm tra" (label `status:needs-verify`) để nó hiện lại.
+
+**Bug cũ.** Bug mà bản 0.6 đã đóng kèm nhãn chờ kiểm tra vẫn hiện trong danh sách. Nút khi đó ghi "Đã kiểm tra" và chỉ còn việc gỡ nhãn.
+
+**Bản lite** làm được tất cả những việc trên, trừ một việc: không tạo được bug mang dấu "Claude tự thấy". Ở bản lite, mọi bug đều là bug do người báo. Ở
+phiên đầu tiên của một thư mục bản lite, mục "Chờ bạn kiểm tra" hiện sau khoảng một phút.
+
+**Lần đầu sau khi lên 0.7,** ở mỗi bản clone của dự án đang bật kiểm tra lại, plugin nhắc một lần về các thay đổi này.
+
+**Đã chạy thử đến đâu.** Trên Windows, bộ test máy và bộ test trình duyệt đều đạt. Trên một repo sandbox private của GitHub thật, các kịch bản sau đã chạy
+đạt: đưa code thẳng vào nhánh chính, mở pull request, bug do Claude tạo, và bản lite kể cả một lần bấm nút. Chưa được chạy thử: account GitHub thứ hai (thành
+viên chỉ thấy bug do mình báo, và việc xác nhận thay người khác), máy có nhiều account trên GitHub thật, macOS, repo lớn, trường hợp một bug có pull request
+thứ hai trên GitHub thật, và việc mở lại issue bằng nút "Reopen" trên github.com (mới thử bằng lệnh `gh`).
 
 ## Đội worker
 
@@ -161,6 +222,8 @@ chuyện với bạn. Mỗi máy chỉ một cửa sổ điều phối một d�
   không nằm trong file này.
 - `delivery.auto_merge`: mặc định tắt. Bật cùng `direct` thì code của worker tự vào nhánh chính khi review và `checks` đều đạt, không có người xem
   trước. Chỉ nên bật khi `checks` bao được những phần quan trọng.
+- `issue.verify`: các loại issue sửa xong phải được kiểm tra lại, ví dụ `"issue": { "verify": ["bug"] }`. Mặc định không có loại nào. Xem "Kiểm tra lại bug
+  đã sửa".
 - Quy tắc review riêng của dự án: `.github/review-rules.md`. Chỉ quy tắc mức `blocker` mới chặn commit.
 
 **Nhiều account GitHub:** mỗi repo ghi nhớ một account, plugin tự dùng đúng account đó và không tự đổi account đang chọn của máy.
@@ -169,7 +232,8 @@ Muốn dùng PAT thì đặt biến môi trường `GH_TOKEN`; nếu token này 
 
 ## Quy ước
 
-Nhánh `feature/12-dang-nhap-google`, commit `feat: #12 Đăng nhập Google`. Nhánh chính không bao giờ bị force push.
+Nhánh `feature/12-dang-nhap-google`, commit `feat: #12 Đăng nhập Google`. Ở dự án bật `issue.verify`, commit sửa bug viết `fix: issue #20 Sửa nút Lưu`.
+Nhánh chính không bao giờ bị force push.
 
 ## Phát triển
 

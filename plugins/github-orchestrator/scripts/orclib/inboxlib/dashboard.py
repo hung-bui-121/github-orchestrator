@@ -97,10 +97,12 @@ class Dashboard:
             hub = self._still_open(project)
             with contextlib.nullcontext(hub) if hub else self._loaded(project, details["directory"]) as hub:
                 result = hub.register(session, pid, appear)
-        wanted = open_page and bool(details["repository"]) and hub.wants_people()
+        on_github = open_page and bool(details["repository"])
+        wanted, verify_wanted = on_github and hub.wants_people(), on_github and hub.verify_wanted()
         with self.changed:
             if open_page:  # `inbox start`: the only command that passes these on, the damaged store once
-                result.update(page_ticket=self._claim_page(), recovered_from=hub.store.recovered_from, people_wanted=wanted)
+                result.update(page_ticket=self._claim_page(), recovered_from=hub.store.recovered_from, people_wanted=wanted,
+                              verify_wanted=verify_wanted)
                 hub.store.recovered_from = None
             return dict(result, project=project)
 

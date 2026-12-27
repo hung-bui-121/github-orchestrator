@@ -53,6 +53,36 @@ class NamesTest(unittest.TestCase):
             self.assertLessEqual(len(description), 100)
 
 
+class ClosingTest(unittest.TestCase):
+    """In a project that has a kind verified, only one line of the message may decide whether GitHub closes the issue."""
+
+    def test_subject_that_closes_nothing(self):
+        self.assertEqual(text.subject("bug", 3, " Sửa\n nút ", closes=False), "fix: issue #3 Sửa nút")
+        self.assertEqual(text.subject("bug", 3, "Sửa, fixes #3", closes=False), "fix: issue #3 Sửa, fixes issue #3")
+        self.assertEqual(text.subject("chore", 3, "Dọn", "refactor", closes=False), "refactor: #3 Dọn")  # closes nothing as it is
+        self.assertEqual(text.subject("bug", None, "Sửa", closes=False), "fix: Sửa")
+        for title in ("Sửa", "closes #3", "Resolved: #3", "fix GH-3", "x\nfixes acme/demo#3"):
+            self.assertFalse(text.closes_issue(text.subject("bug", 3, title, closes=False), 3), title)
+            self.assertTrue(text.closes_issue(text.subject("bug", 3, title), 3), title)
+
+    def test_the_line_that_decides(self):
+        self.assertEqual((text.issue_line(3, True), text.issue_line(3, False)), ("Closes #3", "Refs #3"))
+        self.assertTrue(text.closes_issue("fix: issue #3 Sửa\n\nCloses #3\n", 3))
+        self.assertFalse(text.closes_issue("fix: issue #3 Sửa\n\nRefs #3\n", 3))
+
+    def test_messages_that_close_an_issue(self):
+        for message in ("fix: #3 Sửa", "Fixes: #3", "resolved acme/demo#3", "close GH-3", "x\n\ncloses #1, and FIXED #3",
+                        "fixed https://github.com/acme/demo/issues/3"):
+            self.assertTrue(text.closes_issue(message, 3), message)
+        for message in ("fix: issue #3 Sửa", "closes #30", "fix #1, #3", "prefix #3", "Sửa như #3", "fix 3 lỗi", "Refs #3", ""):
+            self.assertFalse(text.closes_issue(message, 3), message)
+
+    def test_origin_from_labels(self):
+        self.assertEqual(text.origin_of(["bug", "Origin:Agent"]), "agent")
+        self.assertEqual(text.origin_of(["bug", "origin:person", "agent"]), "person")
+        self.assertNotIn(text.ORIGIN_AGENT_LABEL, text.required_labels())
+
+
 class AttributionTest(unittest.TestCase):
     def test_ai_lines_are_removed(self):
         body = ("Nội dung\n\nCloses #1\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n"

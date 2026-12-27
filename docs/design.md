@@ -20,16 +20,19 @@ từ `mps-git-flow` (GitLab + Jira).
 | 9 | Luôn rebase nhánh làm việc lên source mới nhất trước khi commit và trước khi vào `main`. Được force push nhánh làm việc khi cần. |
 | 10 | Câu hỏi cho người dùng hiện trên một trang HTML local có badge số, trả lời ngay tại đó. |
 | 11 | Repo plugin là public. Đăng nhập GitHub trên máy là để làm việc với repo của dự án. |
-| 12 | Commit message có id issue: `feat: #12 {message}`, `fix: #12 {message}`...; không có chữ ký agent. |
+| 12 | Commit message có id issue: `feat: #12 {message}`, `fix: #12 {message}`...; không có chữ ký agent. Ở dự án bật kiểm tra lại, commit sửa bug viết `fix: issue #12 {message}` (quyết định 23). |
 | 13 | Dùng `gh`, mỗi repo gắn cố định một account GitHub. PAT chỉ là đường dự phòng qua biến `GH_TOKEN`. |
 | 14 | QC báo lỗi kèm ảnh, video qua form trên trang câu hỏi. QC có quyền ghi vào repo. |
 | 15 | Bug có mức độ nghiêm trọng: `severity:critical`, `severity:major`, `severity:minor`. |
-| 16 | Bug sửa xong chờ QC kiểm tra lại: đạt thì gỡ `status:needs-verify`, chưa đạt thì mở lại kèm bằng chứng mới. |
+| 16 | Bug sửa xong chờ kiểm tra lại: đạt thì đóng bug và gỡ nhãn chờ, chưa đạt thì trả về `status:ready` kèm bằng chứng mới. Từ 0.7, ai kiểm tra và bug mở hay đóng trong lúc chờ: quyết định 22 đến 24. |
 | 17 | QC giao được bug cho một người cụ thể trong team ngay khi báo lỗi. |
 | 18 | Mở Claude Code ở thư mục trống thì plugin hỏi repo nào và tải bản đầy đủ hay bản lite. Repo được nêu bằng cách dán `owner/repo` hoặc bất kỳ địa chỉ github.com nào của nó; không có danh sách để chọn. Thư mục có file mà chưa có git: không tải vào đó, người dùng mở Claude Code ở một thư mục trống. |
 | 19 | Bản lite không có source: làm được mọi việc về issue (báo lỗi kèm ảnh, giao người, tìm trùng, kiểm tra lại, bình luận, phân loại, đóng); việc về code bị plugin từ chối. Chuyển sang bản đầy đủ tại chỗ được; không có chiều ngược lại. |
 | 20 | Bản lite là một thư mục git rỗng, không chứa file nào của dự án. Ở đó plugin không đọc repo bằng git: cấu hình và mẫu issue lấy thẳng từ GitHub bằng account của repo. |
 | 21 | Câu hỏi "repo nào, lite hay đầy đủ" được hỏi trong chat, vì chưa có dự án thì chưa có trang. Đây là ngoại lệ của quyết định 10. |
+| 22 | Bug có nguồn gốc. Bug Claude tự thấy trong lúc làm việc, kể cả khi người dùng bấm đồng ý cho tạo, là bug của agent và mang label `origin:agent`. Mọi bug khác là bug do người báo, và người kiểm tra là người đã báo, tức tác giả issue; bug tạo trên github.com hoặc có từ trước 0.7 cũng vậy. Bản lite không tạo bug mang dấu agent. |
+| 23 | Ở dự án bật kiểm tra lại (`issue.verify`): bug của agent sửa xong thì đóng luôn; bug do người báo sửa xong vẫn **mở** và chờ người báo. Cái giá được chấp nhận: commit và pull request của loại issue được kiểm tra không còn dùng cách viết khiến GitHub tự đóng issue, tiêu đề là `fix: issue #20 Sửa nút Lưu`; đóng hay không do một dòng trong thân quyết định. Dự án không bật vẫn `fix: #20 …` và không đổi gì. |
+| 24 | Trang câu hỏi có mục "Chờ bạn kiểm tra": mỗi thành viên chỉ thấy bug do chính mình báo đang chờ. Mỗi bug một nút duy nhất, việc của nó là đóng issue. Mục có số riêng, không cộng vào số trên thẻ trình duyệt. "Chưa hết lỗi" vẫn nói trong chat kèm bằng chứng. |
 
 ## 2. Vai trò
 
@@ -51,11 +54,11 @@ từ `mps-git-flow` (GitLab + Jira).
 |---|---|---|
 | `setup` | Lần đầu trong một repo: kiểm tra quyền, tạo cấu hình, label, issue template, file rule | Không chạy. Nói: cài đặt dự án cần bản đầy đủ; nhờ lead chạy cài đặt từ một bản đầy đủ, hoặc nói "chuyển sang bản đầy đủ" |
 | `issue` | Tạo (có tìm trùng), xem, phân loại, chia thành issue con, đặt quan hệ chặn | Như thường, trừ việc xem code để làm rõ issue: nói rõ bản lite không có source. Không giao worker |
-| `bug` (0.2) | QC báo lỗi kèm ảnh, video (mục 13) | Như thường, cả báo lỗi lẫn kiểm tra lại |
+| `bug` (0.2) | QC báo lỗi kèm ảnh, video (mục 13); kiểm tra lại bug đã sửa (mục 18) | Như thường, cả báo lỗi lẫn kiểm tra lại |
 | `start` | Người dùng tự làm một issue: tạo nhánh từ issue | Không chạy. Nói câu từ chối của bản lite (17.4) |
 | `submit` | Đưa thay đổi lên: review, xác nhận, commit, rồi PR hoặc merge thẳng | Không chạy. Nói câu từ chối của bản lite |
 | `dispatch` | Giao một hoặc nhiều issue cho worker, theo dõi, rồi đưa từng kết quả qua `submit` | Không chạy. Nói câu từ chối của bản lite |
-| `orchestrate` (0.6) | Cửa sổ này thành điều phối: mở trang câu hỏi, bật đội worker, làm tiếp việc dở, giao các issue sẵn sàng; dừng, bật lại, gỡ worker (mục 16) | Mở trang và chờ phiếu báo lỗi, không bật worker. Dự án có bật kiểm tra lại bug thì liệt kê luôn bug đang chờ |
+| `orchestrate` (0.6) | Cửa sổ này thành điều phối: mở trang câu hỏi, bật đội worker, làm tiếp việc dở, giao các issue sẵn sàng; dừng, bật lại, gỡ worker (mục 16) | Mở trang và chờ phiếu báo lỗi, không bật worker. Dự án có bật kiểm tra lại bug thì liệt kê luôn bug đang chờ người dùng này |
 | `worker` (0.6) | Cửa sổ do người dùng tự mở vào đội làm worker, hoặc rời đội (mục 16) | Không chạy. Nói câu từ chối của bản lite |
 
 Từ bản 0.7, skill đầu tiên chạy trong phiên xem thư mục đang mở là gì trước khi làm việc khác (17.1). Riêng `worker` không làm bước này và không tải gì về:
@@ -76,9 +79,12 @@ issue (status:ready)
      delivery.mode = "pr":     cập nhật lần nữa, push nhánh, tạo PR có "Closes #12"
 ```
 
+Ở dự án bật kiểm tra lại, bug do người báo không đóng ở bước cuối: nó ở lại mở và chờ người báo (mục 18).
+
 ### 4.1 Dispatch
 
-1. **Chọn issue:** có `status:ready`, đang mở, không bị issue đang mở khác chặn, chưa có người khác nhận.
+1. **Chọn issue:** có `status:ready`, đang mở, không bị issue đang mở khác chặn, chưa có người khác nhận. Issue đã sửa xong, chỉ còn chờ người báo kiểm tra
+   (mục 18) thì không chặn issue khác.
 2. **Lập kế hoạch:** issue có vẻ sửa cùng khu vực thì xếp nối tiếp. Đây chỉ là dự đoán; bước merge ở mục 5 mới là chốt
    chặn thật. Người dùng duyệt danh sách một lần trước khi chạy.
 3. **Nhận việc:** gán người dùng vào issue, đổi sang `status:in-progress`, đọc lại để chắc không ai vừa nhận. GitHub
@@ -123,7 +129,8 @@ thiếu mã commit: đã thử, ngay sau khi fetch thì dạng thiếu mã vẫn
 
 1. Cập nhật lần nữa theo 5.1. Nếu `main` đã thay đổi từ lúc review thì chạy lại `checks`. Nếu phần mới chạm cùng file,
    hoặc phải xử lý xung đột, thì review lại.
-2. Tạo một commit squash có cha là `origin/main`: tiêu đề `feat: #12 {message}`, nội dung `Closes #12`.
+2. Tạo một commit squash có cha là `origin/main`: tiêu đề `feat: #12 {message}`, nội dung `Closes #12`. Bug chờ người báo kiểm tra: tiêu đề
+   `fix: issue #12 {message}`, nội dung `Refs #12`, và issue không bị đóng (18.2).
 3. Push commit đó vào `main`, **không bao giờ force `main`**. Có người vừa push trước thì GitHub từ chối, quay lại bước 1, tối đa
    3 lần.
 4. Ghi kết quả review, kết quả `checks` và mã commit vào issue, vì không có PR để lưu.
@@ -170,6 +177,7 @@ worker <--SendMessage-- điều phối <--orc wait kết thúc-- server local <-
 - **Badge số câu chưa trả lời** trên tiêu đề tab `(2) ...`, trên favicon và trong trang. Có thêm thông báo desktop nếu
   người dùng bấm cho phép.
 - Lịch sử câu đã trả lời, và trạng thái mất kết nối nếu phiên Claude đã đóng.
+- Từ 0.7, dự án bật kiểm tra lại có thêm mục "Chờ bạn kiểm tra" (mục 18). Mục này có số riêng, không tính vào badge.
 - Trong chat chỉ có một dòng "có 2 câu hỏi mới trên trang". Trả lời trong chat vẫn được, câu đó sẽ được đóng trên trang.
 
 ### 6.3 Giới hạn
@@ -212,6 +220,8 @@ nội dung file này, theo cùng quy tắc về nhánh.
 
 - `delivery.mode`: `pr` (mặc định của plugin) hoặc `direct`. `setup` hỏi khi tạo file.
 - `delivery.auto_merge`: chỉ có tác dụng với `direct`, theo điều kiện ở 5.3. Đặt `false` để luôn hỏi trước khi merge.
+- `issue.verify`: các loại issue sửa xong phải được kiểm tra lại, ví dụ `["bug"]`. Mặc định `[]`: không kiểm tra, mọi thứ như khi chưa có tính năng này.
+  `setup` hỏi khi tạo file. Xem 13.2 và mục 18.
 - `workers.by_label`: dùng agent chuyên môn có sẵn thay cho worker mặc định. Agent không có trên máy thì dùng mặc định.
 - Rule review: `.github/review-rules.md`, cùng định dạng với `.mps/review.md`. Chỉ `blocker` của dự án mới chặn commit.
 
@@ -225,7 +235,11 @@ nội dung file này, theo cùng quy tắc về nhánh.
 | Việc khác | `chore` | `chore/12-slug` | `chore: #12 {message}`, `refactor: ...`, `test: ...` |
 
 - `{message}` lấy từ tiêu đề issue, người dùng sửa được khi duyệt danh sách dispatch hoặc khi `submit`.
-- Label trạng thái: `status:ready`, `status:in-progress`, `status:in-review`, `status:blocked`.
+- Label trạng thái: `status:ready`, `status:in-progress`, `status:in-review`, `status:blocked`, `status:needs-verify` (đã sửa xong, chờ kiểm tra lại).
+- Label nguồn gốc: `origin:agent` cho bug Claude tự thấy (mục 18). Bug không có label này là bug do người báo.
+- Ở dự án bật kiểm tra lại (`issue.verify`), tiêu đề commit và PR của loại issue được kiểm tra không được tự đóng issue: `fix: issue #12 {message}`. GitHub
+  đóng issue khi thấy `fix: #12` trên nhánh mặc định, kể cả khi thân chỉ ghi `Refs #12`; chữ `issue` ở giữa giữ link mà không đóng. Việc đóng do một dòng
+  trong thân quyết định: `Closes #12` hoặc `Refs #12` (18.2). Tiêu đề không tự đóng gì, như `feat: #12 …`, giữ nguyên.
 - Id đặt ngay sau loại commit để luôn nhìn thấy khi tiêu đề dài bị cắt, và không lẫn với số PR `(#45)` mà GitHub thêm ở
   cuối khi squash PR. GitHub tự biến `#12` thành link tới issue.
 - Tiêu đề PR giống tiêu đề commit.
@@ -295,7 +309,7 @@ Danh sách module đầy đủ và việc của từng module: `docs/architectur
 | 0.4 | Một trang câu hỏi chung cho mọi dự án, giao diện mới (mục 14) | Theo dõi nhiều điều phối ở một chỗ, trang dễ dùng và đẹp hơn |
 | 0.5 | Mỗi dự án một mục Điều phối và một phiếu Báo lỗi có sẵn (mục 15) | QC tự báo lỗi lúc nào cũng được |
 | 0.6 | Đội worker cố định, chọn được thư mục làm việc, giao việc theo mạch công việc (mục 16) | Kiểm soát được ổ đĩa, tải máy và token |
-| 0.7 | Tải dự án từ thư mục trống, bản lite cho người báo lỗi, chuyển bản lite thành bản đầy đủ tại chỗ (mục 17) | Báo lỗi và quản lý issue mà không cần source trên máy |
+| 0.7 | Tải dự án từ thư mục trống, bản lite cho người báo lỗi, chuyển bản lite thành bản đầy đủ tại chỗ (mục 17). Kiểm tra lại bug theo người báo, mục "Chờ bạn kiểm tra" trên trang (mục 18) | Báo lỗi và quản lý issue mà không cần source trên máy; người báo bug tự xác nhận bug đã hết bằng một nút |
 
 ## 12. Cài đặt
 
@@ -328,11 +342,15 @@ trong ảnh cũng là dữ liệu không tin cậy như chữ trong issue.
 
 - **Giao cho một người:** GitHub tự báo cho người đó. Người khác, và `dispatch` chạy trên máy người khác, không nhận issue này. Để trống
   thì bug chờ người nhận.
-- **Kiểm tra lại** (bật bằng `issue.verify: ["bug"]`, `setup` có hỏi): code vào `main` thì bug đóng và mang `status:needs-verify`. QC hỏi
-  "có bug nào cần kiểm tra lại" để xem danh sách.
-  - Đạt: gỡ label.
-  - Chưa đạt: ghi bằng chứng mới vào issue, mở lại, đặt `status:ready`, giữ nguyên người được giao.
-- Merge PR bằng nút trên GitHub thì plugin không chạy, nên bug đã đóng mà còn `status:in-review` cũng được tính là chờ kiểm tra lại.
+- **Kiểm tra lại** (bật bằng `issue.verify: ["bug"]`, `setup` có hỏi). Từ 0.7 theo mục 18: bug do người báo, code vào `main` rồi vẫn **mở**, mang
+  `status:needs-verify` và chờ chính người báo; bug Claude tự thấy thì đóng luôn. Người báo hỏi "có bug nào cần kiểm tra lại" để xem danh sách, hoặc
+  mở mục "Chờ bạn kiểm tra" trên trang.
+  - Đạt: đóng bug, gỡ label. Trên trang là một nút; trong chat là một câu.
+  - Chưa đạt: nói trong chat. Claude ghi bằng chứng mới vào issue, đặt `status:ready`, giữ nguyên người được giao. Bug vốn đang mở nên không có gì để mở
+    lại; chỉ bug đã bị đóng (dạng cũ của 0.6, hoặc ai đó đóng tay) mới được mở lại.
+- Merge PR bằng nút trên GitHub thì plugin không chạy, nên trạng thái chờ ở chế độ PR được suy ra từ GitHub: bug có pull request của plugin đã merge
+  là đang chờ, dù label lúc đó là gì (18.3).
+- Bug 0.6 để lại ở dạng cũ, đã đóng mà còn `status:needs-verify` hoặc `status:in-review`, vẫn được tính là chờ kiểm tra lại và vẫn xác nhận được.
 
 ### 13.3 Giới hạn của GitHub
 
@@ -380,7 +398,8 @@ Câu hỏi của mỗi dự án vẫn lưu trong `.git` của dự án đó. Tra
 
 ## 15. Mỗi dự án: một điều phối, một phiếu báo lỗi (bản 0.5)
 
-Yêu cầu của người dùng sau khi xem trang thật (2026-12-24). Cột trái của mỗi dự án luôn có đúng hai mục, theo thứ tự này:
+Yêu cầu của người dùng sau khi xem trang thật (2026-12-24). Cột trái của mỗi dự án luôn có đúng hai mục, theo thứ tự này (từ 0.7, dự án bật kiểm tra lại có
+thêm mục thứ ba "Chờ bạn kiểm tra", mục 18.5):
 
 1. **Điều phối:** liệt kê **tất cả** câu hỏi và lời nhắc quyền đang chờ người dùng của dự án đó. Chấm đỏ kèm số khi có việc chờ. Bấm vào thì bên phải
    hiện danh sách đánh số: mỗi câu một dòng (nội dung, từ worker nào, chờ bao lâu, đang giữ việc gì), mở ra trả lời ngay tại chỗ và có nút gửi riêng. Câu chờ lâu nhất mở
@@ -492,7 +511,8 @@ repo dạng `https://github.com/<owner>/<repo>.git`, không kèm tên hay mật 
 - Bị ngắt giữa bốn việc: chạy lại là xong, việc nào làm rồi thì bỏ qua. Ngắt ngay sau việc thứ nhất thì thư mục chỉ có một `.git` trắng và vẫn được coi là
   trống (17.1). Ngắt sau đó thì lệnh làm tiếp trên thư mục của chính nó: có dấu bản lite, chưa có commit, và chưa có địa chỉ repo hoặc địa chỉ đúng là repo
   đang nêu. Thư mục đã là dự án khác thì từ chối.
-- Lần chạy lại dùng tiếp account mà lần trước đã ghi cho thư mục, và nói một dòng cho người dùng biết; muốn account khác thì nêu tên account đó.
+- Lần chạy lại, kể cả bước hỏi GitHub trước khi tải (`clone check`), dùng tiếp account mà lần trước đã ghi cho thư mục và nói một dòng cho người dùng
+  biết; muốn account khác thì nêu tên account đó. Chỉ dùng lại khi lần này nêu đúng repo của lần trước.
 - Còn một trường hợp không làm tiếp được: tiến trình bị tắt ngay trong lúc git đang tạo `.git`. Git không nhận ra `.git` làm dở đó, plugin không phân biệt
   được nó với một repo hỏng (17.1), nên không tải vào thư mục này nữa.
 
@@ -516,7 +536,7 @@ thật, xem 17.8).
 | Tìm bug trùng | Như bản đầy đủ |
 | Soạn nháp theo mẫu issue | Mẫu của dự án lấy từ nhánh mặc định trên GitHub (lệnh `issue templates`). Không lấy được trong 20 giây, hoặc dự án không có mẫu: dùng mẫu của plugin. Mẫu nào bị bỏ vì quá lớn hoặc quá nhiều thì được nêu tên một lần. Không bao giờ chặn việc báo lỗi |
 | Tạo issue kèm mức độ, người nhận, ảnh và video | Như bản đầy đủ |
-| "Có bug nào cần kiểm tra lại", kiểm tra lại, bình luận, phân loại, đổi trạng thái, đóng issue | Như bản đầy đủ |
+| "Có bug nào cần kiểm tra lại", kiểm tra lại (cả mục "Chờ bạn kiểm tra" và nút của nó, mục 18), bình luận, phân loại, đổi trạng thái, đóng issue | Như bản đầy đủ. Riêng việc tạo bug mang dấu agent thì bản lite từ chối (18.7) |
 | Cấu hình của dự án | Đọc thẳng từ GitHub mỗi lần cần, cùng quy tắc nhánh như mục 7. Lead đổi cấu hình trên nhánh gốc thì lệnh kế tiếp của tester thấy ngay |
 
 Khác bản đầy đủ ở ba chỗ khi kiểm tra máy (`env check`):
@@ -550,22 +570,34 @@ Với bản clone nhẹ tự làm, câu thứ hai là: "Bản này không do plu
 Người dùng nói "chuyển sang bản đầy đủ" (`clone convert`, chạy nền). Nguyên tắc như mọi chỗ khác của plugin: tính, kiểm, rồi mới đổi.
 
 1. Kiểm trước, chưa đổi gì: đây là bản lite do plugin tạo; account dùng được; repo có commit; ổ đĩa đủ chỗ. Chỗ cần là hai lần dung lượng GitHub báo, cộng 2 GB
-   để trống. GitHub không cho biết dung lượng thì không kiểm. Người dùng bảo cứ làm thì bỏ qua phép kiểm này; nó cũng được bỏ qua khi lịch sử đã ở trên máy
-   (lần chạy tiếp ở bước chép file, hoặc thư mục đã có commit).
+   để trống. GitHub không cho biết dung lượng thì không kiểm. Người dùng bảo cứ làm thì bỏ qua phép kiểm này; nó cũng được bỏ qua khi lịch sử của dự án đã ở
+   trên máy (lần chạy tiếp ở bước chép file, hoặc thư mục đã có commit và đã có thứ tải về từ GitHub).
 2. Tải toàn bộ bằng account của repo, qua đúng đường đăng nhập của plugin (mục 12). Không có hộp thoại nào.
 3. So tên file của dự án với những gì đang có trong thư mục. Bị vướng (file trùng tên, file nằm đúng chỗ cần một thư mục, thư mục nằm đúng chỗ cần một file):
-   dừng, nêu số lượng và tên (nhiều nhất 20), không ghi gì ra thư mục.
-4. Đặt nhánh trên máy vào commit mới nhất của nhánh mặc định. Dự án dùng Git LFS và máy đã cài Git LFS: tải các file LFS một lượt. Rồi chép file ra thư mục
-   bằng cách **không bao giờ ghi đè file có sẵn**.
-5. Kiểm không còn file nào của dự án bị thiếu. File nào trong thư mục khác với bản của dự án (ghi dở ở lần trước, hoặc ai đó vừa đặt vào) được nêu tên trong
-   một cảnh báo; plugin không tự sửa chúng.
+   dừng, nêu số lượng và tên (nhiều nhất 20), không ghi gì ra thư mục. Rồi kiểm tên file của dự án có đặt được trên máy này không; không được thì dừng ngay
+   ở đây, khi chưa chọn commit nào, nên sau khi dự án đổi tên các file đó thì lần chạy sau lấy luôn bản mới.
+4. Đặt nhánh trên máy vào commit mới nhất của nhánh mặc định. Dự án dùng Git LFS và máy đã cài Git LFS: tải các file LFS một lượt, trừ khi người dùng đã
+   bảo Git LFS đừng tải (`git lfs install --skip-smudge` hoặc biến `GIT_LFS_SKIP_SMUDGE`). Rồi chép file ra thư mục bằng cách **không bao giờ ghi đè file có
+   sẵn**.
+5. Kiểm không còn file nào của dự án bị thiếu. File nào trong thư mục khác với bản của dự án được nêu tên trong một cảnh báo; plugin không tự sửa chúng. Đó
+   là file ghi dở ở lần trước (câu cảnh báo chỉ nhắc tới lần bị ngắt khi đây là lần chạy tiếp), file ai đó vừa đặt vào, hoặc file mà cài đặt xuống dòng của
+   chính dự án làm git coi là đã đổi, như sau một lần `git clone`.
 6. Đặt `origin/HEAD` và cho nhánh đang đứng theo dõi nhánh mặc định. Cuối cùng mới gỡ dấu bản lite.
 
 Giữ nguyên: câu hỏi, câu trả lời, phiếu đang chờ, file đã tải lên trang (tất cả trong `.git/orc`), `.claude/`, account của repo. Sau đó `env check` báo bản đầy
 đủ và mọi lệnh về code chạy được. Chạy lại trên một bản đã đầy đủ thì không làm gì.
 
-**Thư mục đã có commit mà không phải do plugin chép ra** (người dùng tự lấy source bằng git, và dấu bản lite còn sót): thư mục làm việc là của người dùng.
-Plugin chỉ tải, đặt `origin/HEAD` rồi gỡ dấu; không so tên, không chép file, nên file người dùng cố ý xóa không bị ghi lại.
+Một ngoại lệ của "giữ nguyên": thứ người dùng đã `git add` mà chưa commit trong thư mục bản lite thì sau khi chuyển không còn ở trạng thái đã add nữa. File
+trên đĩa không bị đụng tới; người dùng `git add` lại là được.
+
+**Thư mục đã có commit mà không phải do plugin chép ra** (dấu bản lite còn sót): thư mục làm việc là của người dùng.
+
+- Commit đó thuộc lịch sử của dự án (người dùng tự lấy source bằng git): plugin chỉ tải, đặt `origin/HEAD` rồi gỡ dấu; không so tên, không chép file, không
+  đặt nhánh theo dõi, nên file người dùng cố ý xóa không bị ghi lại.
+- Commit đó là của riêng người dùng, không nối với source của dự án: plugin dừng với lỗi và không đổi gì, vì nếu gọi thư mục này là bản đầy đủ thì trong đó
+  vẫn không có file nào của dự án. Lối ra: lấy bản đầy đủ ở một thư mục trống. Bản lite và file của người dùng còn nguyên.
+- Lịch sử trong thư mục mới được tải một phần (shallow) nên không ai biết chỗ nối có nằm ở phần chưa tải không: vẫn lỗi đó, câu báo nói rõ là chưa chắc và
+  chỉ cách kiểm (`git fetch --unshallow origin` rồi thử lại).
 
 Bị ngắt giữa chừng thì thư mục vẫn là bản lite, vì dấu bản lite được gỡ sau cùng. Không gỡ được dấu thì lệnh báo lỗi và thư mục vẫn là bản lite.
 
@@ -574,10 +606,12 @@ Bị ngắt giữa chừng thì thư mục vẫn là bản lite, vì dấu bản
 | Đang tải (bước 2) | Bản lite, chưa có file nào của dự án | Tải lại |
 | Vướng file (bước 3) | Bản lite, đã tải xong, chưa có file nào được ghi | Người dùng đổi tên hoặc chuyển file đi rồi nói lại |
 | Đang chép file (bước 4) | Bản lite, có một phần file của dự án | Hỏi GitHub lần nữa, rồi chép nốt các file còn thiếu, không so tên lần nữa. File đã có không bị ghi đè |
-| Chép xong mà vẫn thiếu file | Bản lite | Đường dẫn dài hơn mức máy cho phép: nêu tên, và chỉ cách làm (trên Windows: `git config core.longpaths true` trong thư mục rồi nói lại, hoặc dùng một thư mục có đường dẫn ngắn hơn). Tên file mà máy không cho đặt: nêu tên; dự án phải đổi tên các file đó, bản lite vẫn dùng được. Còn lại: báo số file thiếu và nhờ nói lại lần nữa |
+| Tên file của dự án không đặt được trên máy này (bước 3) | Bản lite, đã tải xong, chưa có file nào được ghi | Nêu tên các file. Dự án phải đổi tên chúng; sau đó nói lại là được. Bản lite vẫn dùng được |
+| Chép xong mà vẫn thiếu file | Bản lite | Đường dẫn dài hơn mức máy cho phép: nêu tên, và chỉ cách làm (trên Windows: `git config core.longpaths true` trong thư mục rồi nói lại, hoặc dùng một thư mục có đường dẫn ngắn hơn). Còn lại: báo số file thiếu và nhờ nói lại lần nữa |
 
-Việc chép file không giữ khóa của git, nên một lần chạy bị tắt giữa chừng không chặn lần sau. Nếu trong `.git` còn khóa `index.lock` do một chương trình git
-khác bỏ lại, file vẫn được chép đủ; kết quả kèm một cảnh báo nêu đường dẫn file khóa để người dùng xóa khi không còn chương trình git nào chạy.
+Việc chép file chạy trên một bản index riêng của plugin, xong mới đặt vào chỗ index thật. Index thật không bao giờ bị khóa, nên một lần chạy bị tắt giữa
+chừng không chặn lần sau. Nếu trong `.git` còn khóa `index.lock` do một chương trình git khác bỏ lại, file vẫn được chép đủ; kết quả kèm một cảnh báo nêu
+đường dẫn file khóa để người dùng xóa khi không còn chương trình git nào chạy. Lời git nói trong các lỗi của bước chuyển đổi được cắt còn 2000 ký tự.
 
 - **Bản clone nhẹ tự làm** không được plugin chuyển đổi: nó có hình dạng khác (shallow, tải thiếu, sparse). Lối ra: mở Claude Code ở một thư mục trống rồi chọn
   bản đầy đủ; hoặc, nếu người dùng làm code trong chính bản đó, `git config orc.clone full`.
@@ -589,6 +623,7 @@ khác bỏ lại, file vẫn được chép đủ; kết quả kèm một cảnh
 - Không tải vào thư mục đã có file, và không tự tạo thư mục con để tải vào.
 - Dung lượng GitHub báo chỉ là ước lượng và chưa tính file Git LFS; phép kiểm chỗ trống dựa trên con số đó.
 - Lần tải bị ngắt phải tải lại; chỉ việc chép file là làm tiếp được từ chỗ dở.
+- Chuyển sang bản đầy đủ không ghi đè và không xóa file nào, nhưng thứ đã `git add` mà chưa commit trong thư mục bản lite thì phải `git add` lại (17.5).
 - Không có thanh tiến độ khi tải lâu: lệnh chạy nền, skill chỉ báo trước là có thể mất nhiều phút.
 - Mẫu issue ở bản lite: nhiều nhất 10 file, mỗi file không quá 100 KB, chờ GitHub nhiều nhất 20 giây.
 - Một bí mật ngắn (dưới 40 ký tự, chỉ gồm chữ, số, `-`, `_`) đặt ở chỗ tên người trong địa chỉ thì không được nhận ra là bí mật, vì nó trông như tên một
@@ -608,8 +643,8 @@ Yêu cầu cứng: repo đã clone đầy đủ chạy y như 0.6. Những chỗ
 
 ### 17.8 Đã chạy thử đến đâu
 
-Trên Windows, với repo sandbox private trên GitHub thật và một account GitHub có quyền admin, hai kịch bản sandbox mới đã chạy đạt. Lần chạy này là trước
-lượt sửa lỗi cuối của bản 0.7:
+Trên Windows, bộ test máy và bộ test trình duyệt đều đạt. Trên một repo sandbox private của GitHub thật, với một account GitHub có quyền admin, hai kịch bản
+của phần này đã chạy đạt, kể cả sau các lượt sửa lỗi của bản lite:
 
 - `lite`: bản lite từ thư mục trống; báo một bug kèm ảnh và người nhận; việc về code bị từ chối; cấu hình vừa đổi trên GitHub được đọc ngay; chuyển sang bản
   đầy đủ tại chỗ; rồi kịch bản về issue có sẵn chạy trong chính thư mục đó.
@@ -622,4 +657,245 @@ Chưa thử:
 - Git LFS với một máy chủ LFS thật và đăng nhập của nó.
 - Account thứ hai: account chỉ có quyền ghi thường trên cả đường báo lỗi, kể cả đính kèm ảnh, video; máy có nhiều account trên GitHub thật.
 - Một phiên Claude Code thật đi qua hai lượt hỏi trong chat.
-- Tắt hẳn tiến trình giữa lúc chép file của một repo lớn rồi nói lại.
+- Tắt cả tiến trình của plugin giữa lúc chép file của một repo lớn rồi nói lại.
+
+## 18. Kiểm tra lại theo người báo (bản 0.7)
+
+Quyết định 22 đến 24. Ai thấy lỗi thì người đó xác nhận lỗi đã hết: bug Claude tự thấy không cần ai kiểm tra; bug do người báo chờ chính người báo, và người
+đó xác nhận bằng một nút trên trang câu hỏi.
+
+Tất cả mục này chỉ áp dụng cho loại issue nằm trong `issue.verify` (mục 7). Dự án không bật `issue.verify` chạy y như 0.6: cùng cách viết commit, cùng lúc
+đóng issue, không thêm lần gọi GitHub nào, trang không có mục mới.
+
+Từ dùng: **người báo** là tác giả issue trên GitHub. **Đang chờ** nghĩa là code sửa đã vào nhánh gốc và người báo chưa nói gì. **Lượt sửa** là một lần sửa
+từ lúc issue sẵn sàng tới lúc code vào nhánh gốc; bị báo "chưa đạt", hoặc bị mở lại, thì sang lượt mới.
+
+### 18.1 Nguồn gốc và người báo
+
+- **Bug của agent** mang label `origin:agent`, nhìn thấy được trên GitHub. Chỉ có một cách gắn qua plugin: tạo bug với `issue create --kind=bug --origin=agent`,
+  dùng khi Claude (worker hoặc điều phối) tự thấy lỗi trong lúc làm việc, kể cả khi người dùng bấm đồng ý cho tạo. Repo chưa có label thì lệnh tự tạo label
+  rồi mới tạo issue; `setup` cũng tạo label này cho dự án bật kiểm tra lại.
+- **Bug do người báo** là mọi bug còn lại: phiếu "Báo lỗi", lỗi người dùng kể trong chat, issue tạo trên github.com, issue có từ trước 0.7. Không có dấu
+  nào ghi thêm; người kiểm tra là tác giả issue.
+- Luật cho Claude: tính theo **ai nhìn thấy lỗi**. Người dùng hoặc tester thấy, hoặc còn ngờ, thì là bug do người báo. Sai về phía này chỉ thừa một lần kiểm
+  tra, không bao giờ bỏ sót.
+- Chỗ duy nhất tin lời Claude là `--origin=agent` lúc tạo. Vì vậy: bản lite từ chối tham số này (18.7); kết quả lệnh tạo nêu rõ `origin` và skill báo một
+  dòng cho người dùng, "bug do Claude tự phát hiện"; label hiện trên issue.
+- Sửa khi khai nhầm: `issue edit 25 --origin=person` gỡ label, hoặc gỡ trên github.com. Plugin không có lệnh nào gắn label sau lúc tạo. Ai đó gắn hoặc gỡ
+  label bằng tay trên GitHub thì bug đổi loại theo; việc đó hiện trong lịch sử của issue.
+- `issue get` trả thêm `origin` và `reporter`.
+
+Ví dụ: worker đang làm #12 thì thấy nút Lưu ở trang khác bị lệch; điều phối hỏi, anh Minh đồng ý, #25 được tạo với `origin:agent`. Chị Lan gửi phiếu "Báo
+lỗi", #20 được tạo, không có label nguồn gốc.
+
+### 18.2 Sau khi code sửa đã vào nhánh gốc
+
+| Bug | Giao thẳng (`direct`, tay hoặc tự merge) | Mở pull request | Pull request được merge bằng nút GitHub |
+|---|---|---|---|
+| Do **người** báo (#20) | Issue **mở**, `status:needs-verify`. Comment "Đã đưa vào nhánh…" có thêm câu "Issue vẫn mở, chờ người báo kiểm tra lại." | `status:in-review`, thân PR ghi `Refs #20` | Issue vẫn **mở**. Plugin tính nó là đang chờ từ giờ merge (18.3) |
+| Của **agent** (#25) | Issue **đóng**, không còn label trạng thái. Comment có thêm câu "Bug do agent tự phát hiện nên đóng luôn." | `status:in-review`, thân PR ghi `Closes #25` | GitHub đóng issue. Không ai chờ |
+
+- Plugin không tự merge pull request. Tự merge chỉ có ở `direct` và cho cùng kết quả như giao tay.
+- **Cách viết**, cho mọi issue thuộc loại được kiểm tra, của người hay của agent: tiêu đề commit và tiêu đề PR là `fix: issue #20 Sửa nút Lưu` (0.6:
+  `fix: #20 Sửa nút Lưu`). Đóng hay không chỉ còn do **một dòng** trong thân: `Closes #25` hoặc `Refs #20`.
+  - Vì sao phải đổi tiêu đề: đã thử trên GitHub thật, commit `fix: #20 …` vào nhánh mặc định là issue bị đóng, kể cả khi thân chỉ ghi `Refs #20`. Với
+    `fix: issue #20 …` thì issue vẫn mở và vẫn có link về commit, ở cả ba kiểu merge của GitHub.
+  - Vì sao bug của agent cũng đổi: lúc commit, script chưa đọc lại issue. Một cách viết cho cả dự án thì không có chuyện label vừa bị gỡ mà commit cũ vẫn đóng
+    một bug đáng lẽ phải chờ, và không tốn thêm lần hỏi GitHub nào.
+  - Dòng `Closes` hoặc `Refs` do script viết lúc giao, sau khi đọc lại issue. Các lệnh kiểm tra của dự án có thể chạy lâu, nên issue được đọc lại lần nữa sau
+    khi chúng chạy xong: ai vừa sửa nguồn gốc của bug (`issue edit --origin`) thì dòng này theo trạng thái mới.
+- **Nhánh làm dở theo cách viết cũ:** không viết lại commit. Giao thẳng thì commit gộp được tạo lúc giao, đã theo cách mới. Qua PR, nếu nhánh còn commit
+  `fix: #20` thì GitHub sẽ đóng #20 khi merge; lệnh giao báo trước điều này. #20 khi đó ở dạng "đã đóng, còn nhãn trạng thái" (18.3), vẫn nằm trong danh
+  sách chờ, và nút chỉ còn việc gỡ label.
+- Plugin không dùng cách "để GitHub đóng rồi mở lại": GitHub đóng chậm vài giây nên dễ hụt, người theo dõi nhận hai thông báo, issue bị ghi là "mở lại" (chữ
+  plugin đang dùng để hiểu là "bị trả về"), và khi PR được merge bằng nút thì không có code nào của plugin chạy.
+- Ai đó đóng tay một bug đang chờ: plugin không mở lại. Bug nằm ở dạng "đã đóng, còn nhãn chờ" cho tới khi người báo xác nhận.
+- Lệnh giao trả thêm `waits_for`: tên người báo khi issue ở lại chờ, không có gì khi issue đóng. Skill nói rõ với người dùng bug còn mở tới khi người đó
+  kiểm tra xong.
+
+### 18.3 Thế nào là đang chờ
+
+Không có label hay dấu mới nào: trạng thái chờ được đọc ra từ GitHub, ở một chỗ duy nhất trong script. Bug đang chờ khi rơi vào một dòng của bảng:
+
+| Dạng | Issue | Từ đâu ra |
+|---|---|---|
+| Mở, có `status:needs-verify` | Mở | Giao thẳng. Bug mang label này luôn được tính là chờ, kể cả bug của agent |
+| Mở, pull request đã merge | Mở, `status:in-review`, `status:in-progress` hoặc `status:blocked` | Giao qua PR, rồi có người bấm merge. Luật ở dưới |
+| Đã đóng, còn `status:needs-verify` | Đóng | Bản 0.6, hoặc ai đó đóng tay |
+| Đã đóng (hoàn thành), còn `status:in-review` | Đóng | PR merge ở bản 0.6, hoặc nhánh còn commit viết kiểu cũ. Chỉ xét label |
+| Đã đóng (hoàn thành), còn `status:in-progress` hoặc `status:blocked`, và có pull request của lượt đã merge | Đóng | Một lần bấm nút đóng được issue mà chưa gỡ được label; hoặc GitHub đóng issue vì nhánh còn commit viết kiểu cũ. Luật ở dưới |
+
+Dòng thứ hai, thứ tư và thứ năm chỉ tính cho loại nằm trong `issue.verify` và bug không mang `origin:agent`. Label `status:needs-verify` luôn thắng: bug
+mang nó là đang chờ, không xét pull request, không xét đã bị mở lại hay chưa.
+
+**Dạng "pull request đã merge".** Merge xảy ra trên GitHub, nơi plugin không chạy, nên không thể dựa vào label lúc đó. Bug đang chờ khi đủ cả:
+
+- Issue mở, label là `status:in-review`, `status:in-progress` hoặc `status:blocked`.
+- Có pull request của plugin cho issue này đã merge **trong lượt sửa hiện tại**: merge sau mốc bắt đầu lượt. Mốc đó là lần gần nhất issue được đặt
+  `status:ready` hoặc lần gần nhất issue được mở lại, lấy lần muộn hơn. Chưa có lần nào thì mọi pull request đã merge đều tính.
+- Không còn pull request nào của plugin cho issue này **đang mở**.
+
+"Pull request của plugin" là pull request trong cùng repo, từ nhánh mang tên plugin đặt cho issue đó (`bugfix/20-…`). "Chờ từ" là giờ merge muộn nhất trong lượt.
+
+- Một lượt sửa kết thúc khi issue được đặt lại `status:ready` hoặc được mở lại. "Chưa đạt" luôn đặt `status:ready`; ai đó đặt tay `status:ready`, hoặc mở
+  lại issue trên GitHub, cũng vậy.
+- Vì sao nhận cả `status:blocked`: bản sửa đã vào nhánh gốc thì label nói gì về việc đang làm cũng không đổi được điều đó. Ví dụ pull request của #20 được
+  merge lúc worker còn sửa theo góp ý, rồi điều phối cho worker bỏ việc và #20 thành `blocked`: #20 vẫn ở hàng chờ của chị Lan.
+- Vì sao nhận cả `status:in-progress`: anh Minh giao PR cho #20, rồi chạy lại "bắt đầu làm issue 20" để sửa theo góp ý, label thành `in-progress`. Đồng
+  nghiệp bấm merge. Nếu chỉ nhìn label thì #20 mở mãi mà không ai được hỏi. Theo luật trên, #20 hiện ở "Chờ bạn kiểm tra" của chị Lan, và "bắt đầu làm issue
+  20" bị từ chối, chỉ sang việc báo "chưa đạt".
+- Vì sao một pull request đang mở giữ bug lại: #20 đang chờ, anh Minh giao thêm một pull request nữa. Nếu chị Lan xác nhận lúc này thì chị xác nhận khi
+  phần sửa thêm chưa vào. #20 rời danh sách ở lần đọc kế (chị bấm nút với danh sách cũ thì nhận câu "#20 không còn chờ kiểm tra"). Pull request thứ hai
+  merge: #20 chờ lại, tính từ giờ merge mới. Pull request thứ hai bị đóng không merge: #20 chờ lại theo pull request đầu.
+- Sau "chưa đạt": lần `status:ready` mới hơn lần merge đầu, nên pull request đầu thuộc lượt cũ. Bug chỉ chờ lại khi pull request của lượt mới được merge.
+- Bug đã được xác nhận rồi bị mở lại bằng tay: #20 sửa xong, chị Lan bấm nút, issue đóng. Tuần sau lỗi quay lại, chị mở lại #20 trên github.com, anh Minh
+  bắt đầu làm lại. Pull request cũ merge trước lần mở lại nên thuộc lượt trước: #20 không nằm trong danh sách nào khi đang được sửa lại, vẫn chặn các issue
+  phụ thuộc nó, và một lần bấm từ danh sách cũ nhận câu "#20 không còn chờ kiểm tra", không đóng gì.
+- Bug đang chờ theo dạng pull request mà bị đóng tay rồi mở lại tay (đóng nhầm) cũng tính là bị trả về và rời danh sách. Đưa nó về hàng chờ bằng label
+  `status:needs-verify`: nói với Claude (`issue status 20 --to=needs-verify`), hoặc gắn label trên github.com.
+- Dòng thứ năm của bảng dùng cùng luật: issue đã đóng mà còn `in-progress` hoặc `blocked` chỉ tính là chờ khi có pull request của lượt đã merge. Issue đang làm dở bị
+  đóng tay thì không chờ ai.
+
+### 18.4 Issue đang mở nhưng đã sửa xong
+
+| Chỗ | Hành vi |
+|---|---|
+| "Bắt đầu làm issue 20" (`work begin`) | Từ chối: "Issue #20 đã sửa xong và đang chờ người báo kiểm tra lại. Nếu chưa hết lỗi, dùng issue verify 20 --result=failed." |
+| Chọn và nhận việc cho worker | Không nhận, cùng lý do như dòng trên |
+| Theo dõi, dọn và bỏ việc của worker | Issue mở mang `status:needs-verify` được coi như issue đã đóng: việc worker đã giao được tính là xong, và issue không bị trả về `status:ready` |
+| Tự merge | Không giao lần nữa một issue đang chờ kiểm tra |
+| Issue bị #20 chặn, issue cha của #20 | #20 đang chờ kiểm tra thì không còn chặn |
+| `issue get 20` | Trạng thái là `needs-verify` ở mọi dạng chờ |
+| "Chưa đạt" (`issue verify 20 --result=failed`) | Ghi comment bằng chứng, đặt `status:ready`, giữ người được giao. Issue đang mở sẵn nên không mở lại; dạng đã đóng thì mở lại như 0.6. Bị ngắt sau khi ghi comment: chạy lại lệnh là xong, không ghi comment lần hai |
+| "Đạt" hoặc "chưa đạt" khi issue chưa chờ vì còn pull request của plugin đang mở | Từ chối, nêu số các pull request đó: "Issue #20 chưa chờ kiểm tra lại được vì pull request #101 của issue này còn mở. Hãy merge, hoặc đóng nếu không dùng nữa, rồi chạy lại lệnh." |
+| Sửa lượt hai | Nhánh mới `…-2`, như với issue bị mở lại ở 0.6. Sửa xong lại về hàng chờ |
+| "Đạt" trong chat (`issue verify 20 --result=passed`) | Cùng một đường code với nút: đóng nếu đang mở, gỡ label. Bug do người khác báo: skill hỏi lại người dùng trước; lệnh vẫn làm, kèm cảnh báo nêu tên người báo |
+
+Nhánh `…-2` chỉ được chọn khi issue từng bị mở lại, hoặc issue thuộc loại được kiểm tra và có comment "chưa đạt" của plugin. Comment "Đã đưa vào nhánh…" một
+mình không tính: nó cũng có trên issue mà lần giao chưa làm xong phần issue, và lần đó phải ở lại nhánh cũ để làm nốt.
+
+Không thêm label trạng thái nào; một issue vẫn có nhiều nhất một label trạng thái.
+
+### 18.5 Mục "Chờ bạn kiểm tra" trên trang
+
+Mục thứ ba của mỗi dự án ở cột trái, sau "Điều phối" và "Báo lỗi". Chỉ có khi dự án bật `issue.verify` và danh sách đã được đọc ít nhất một lần.
+
+- **Gồm:** bug đang chờ (18.3) do chính account GitHub mà plugin dùng cho dự án trên máy này báo. Bug chờ lâu nhất đứng đầu.
+- **Mỗi dòng:** số issue (link mở GitHub ở thẻ mới), tiêu đề, mức độ, "Sửa bởi minh", "Chờ từ 10:00 hôm nay", chữ "đã đóng" cho dạng đã đóng, và nút.
+- **Số riêng:** mục có số và chấm khi có bug chờ. Số trên thẻ trình duyệt và biểu tượng trang không tính số này.
+- **Trống:** "Không có bug nào đang chờ bạn kiểm tra."
+- **Chưa hết lỗi** không có nút. Dưới danh sách có câu: "Chưa hết lỗi? Nhắn Claude: bug #20 chưa hết, kèm ảnh hoặc video nếu có."
+- **Đã xong:** mỗi lần bấm thành công thêm một dòng vào tab "Đã xong" (giờ, dự án, "#20 tiêu đề", "Đã kiểm tra, đóng bug"), tìm được theo số issue.
+- Repo có hơn 200 issue mang `status:needs-verify`, `status:in-review` hoặc `status:in-progress`, kể cả issue đã đóng: chỉ xem 200 issue mới cập nhật nhất,
+  và trang có câu báo là có thể còn bug chưa hiện.
+- Bàn phím: mục là nút; trong danh sách, Tab đi qua link rồi nút của từng dòng; dòng biến mất thì con trỏ sang nút của dòng kế, hoặc về tiêu đề danh sách
+  khi hết. Kết quả được đọc bằng vùng thông báo sẵn có. Sáng, tối và màn hẹp như phần còn lại của trang; chữ từ GitHub chỉ hiện dạng chữ thuần.
+
+**Ai hỏi GitHub.** Server của trang không bao giờ gọi GitHub. Tiến trình `inbox wait` của phiên Claude trong dự án đọc danh sách và làm việc của nút; với
+Claude không có gì thay đổi, `inbox wait` không kết thúc vì những việc này. Nhiều cửa sổ của cùng dự án: server giao mỗi việc cho một tiến trình.
+
+**Khi nào đọc danh sách:** lúc `inbox start`; 5 phút một lần; ngay sau một lần bấm làm bug rời danh sách; khi người dùng bấm "Xem lại" (nhiều nhất 15 giây
+một lần; bấm sớm hơn thì trang nói "Vừa yêu cầu xem lại rồi"). Mỗi lần đọc là một câu hỏi tới GitHub cho mỗi 50 issue.
+
+**Lần đầu trong một bản clone.** Câu hỏi "dự án này có bật kiểm tra lại không" được trả lời tại chỗ, không lên mạng, để dự án không bật không tốn gì:
+
+| Bản clone | Trả lời bằng | Mục hiện khi nào |
+|---|---|---|
+| Đầy đủ | Cấu hình trong bản sao nhánh gốc mà máy tải về lần cuối | Ngay ở `inbox start` đầu tiên. Dự án vừa bật mà máy chưa tải về: sau lệnh đầu tiên có tải, cộng lần đọc kế |
+| Lite, hoặc bản đầy đủ chưa biết nhánh mặc định | Một dấu trong git config của bản clone, do lần kiểm tra máy (`env check`) ghi khi thấy dự án bật | Phiên đầu tiên: khoảng một phút sau khi phiên bắt đầu, vì trang mở trước khi `env check` chạy; server hỏi lại sau 60 giây đúng một lần. Các phiên sau: ngay ở `inbox start` |
+
+Dự án tắt kiểm tra lại về sau: `env check` gỡ dấu, bản clone thôi hỏi GitHub.
+
+**Danh sách cũ.** Trang ghi "Cập nhật lúc 10:42". Không đọc lại được (mất mạng, hết đăng nhập, GitHub lỗi): giữ danh sách cũ, ghi "chưa xem lại được" kèm lý
+do, thử lại sau 60 giây. Người dùng bấm "Xem lại" mà không phiên nào nhận trong 10 giây: trang nói "Claude của dự án đang bận hoặc đã tắt". Không còn phiên
+Claude nào của dự án: danh sách giữ nguyên như lần cuối, nút tắt, có câu "Mở Claude Code ở dự án này để dùng nút."
+
+### 18.6 Nút
+
+Mỗi dòng một nút: **"Đã kiểm tra, đóng bug"** (dòng ở dạng đã đóng: **"Đã kiểm tra"**). Bấm nút không qua Claude.
+
+Một lần bấm làm trên GitHub: đọc lại issue (còn chờ không, account này có phải người báo không); đóng với lý do hoàn thành nếu đang mở; gỡ label trạng thái.
+Không ghi comment.
+
+Đường đi: trang gửi lần bấm cho server; server giữ nó và đổi dòng thành "Đang đóng…" ở mọi tab; tiến trình `inbox wait` đang chạy của dự án nhận ngay và
+thực hiện; kết quả về server; dòng biến mất và "Đã xong" có thêm một dòng.
+
+- **Không bao giờ hai lần:** hai tab cùng bấm chỉ sinh một lần bấm; một lần bấm chỉ giao cho một tiến trình; không việc nào tự thử lại.
+- **Không bao giờ muộn mà người dùng không biết:** lần bấm không có tiến trình nào nhận trong 60 giây thì bị bỏ, không để dành.
+- Tiến trình `inbox wait` sắp kết thúc (có câu trả lời về) thì chờ lần bấm đang làm dở tối đa 20 giây rồi mới thoát; lần bấm chưa bắt đầu thì trả lại.
+- `inbox wait` chạy rất lâu, nên trước mỗi việc nó hỏi lại account và quyền: không đóng gì dưới tên người đã đổi account.
+
+| Chuyện xảy ra | Trang nói | Dòng |
+|---|---|---|
+| Đóng được | "Đã đóng bug #20." (đọc cho trình đọc màn hình) | Biến mất; "Đã xong" có dòng mới |
+| Mất mạng, GitHub lỗi, hết đăng nhập | "Chưa đóng được #20: <lý do>. Bấm lại sau." | Còn, nút bật lại |
+| Issue đã đổi: người khác đã đóng, đã báo chưa đạt, đã bị mở lại, có pull request mới đang mở | "#20 không còn chờ kiểm tra: đang mở, status:ready." | Biến mất |
+| Account không phải người báo (danh sách cũ), hoặc người báo không còn tài khoản | "#20 không phải bug do bạn báo." | Biến mất |
+| Account chưa ghi được lên repo | "Tài khoản này cần quyền Write trên repo để đóng bug." | Còn; mọi nút của dự án tắt cho tới lần đọc danh sách thấy account ghi được |
+| 60 giây không có tiến trình nào nhận | "Chưa đóng được #20: Claude của dự án đang bận hoặc đã tắt. Bấm lại, hoặc nhắn Claude: bug #20 đạt rồi." | Còn, nút bật lại |
+| Tiến trình đã nhận nhưng 90 giây không báo về, hoặc mất lần bấm | "Chưa rõ #20 đã đóng chưa, đang xem lại trên GitHub." Danh sách được đọc lại ngay. Không phiên nào đọc được thì câu báo nói vậy và nhờ nhắn Claude xem lại | Còn, nút tắt tới khi có danh sách mới hơn |
+| Đã đóng issue nhưng chưa gỡ được label | "Đã đóng #20 trên GitHub, nhưng chưa gỡ được nhãn chờ kiểm tra. Bấm lại để hoàn tất." | Còn, ghi "đã đóng"; bấm lại là xong |
+
+### 18.7 Bản lite
+
+| Phần | Bản lite |
+|---|---|
+| Tạo bug (mặc định là bug do người báo) | Được |
+| `--origin=agent` | Từ chối, chưa tạo gì: "Bản lite không tạo bug mang dấu agent: ở đây mọi bug đều do người báo." |
+| `issue get`, `issue list`, lọc "do tôi báo" | Được |
+| "Đạt" và "chưa đạt" trong chat | Được |
+| Mục "Chờ bạn kiểm tra" và nút | Được. Phiên đầu của thư mục: mục hiện sau khoảng một phút (18.5) |
+| Giao code, cách viết commit, "bắt đầu làm issue" | Không thuộc bản lite (đã bị từ chối sẵn, 17.4) |
+
+Bản lite không làm code nên Claude ở đó không "tự thấy lỗi khi đang làm"; máy của tester vì thế không sinh ra bug bị bỏ qua kiểm tra. Điểm chặn của bản lite
+(17.4) không đổi.
+
+### 18.8 Dự án đã bật từ 0.6, và máy 0.6 dùng chung repo
+
+- Lần đầu kiểm tra máy ở mỗi bản clone của dự án đang bật, plugin báo **một lần**: "Từ bản 0.7: bug do người báo, sửa xong vẫn MỞ và chờ chính người báo kiểm
+  tra trên trang câu hỏi; bug do Claude tự phát hiện thì đóng luôn. Tiêu đề commit của bug viết `fix: issue #N …`." Dự án tắt rồi bật lại thì câu này hiện
+  thêm một lần.
+- Bug 0.6 để lại ở hai dạng đã đóng vẫn nằm trong danh sách và vẫn xác nhận được; nút khi đó chỉ gỡ label.
+- Máy 0.6 và máy 0.7 chung repo: máy 0.6 vẫn liệt kê và xác nhận được bug ở dạng "mở, `status:needs-verify`". Máy 0.6 không nhận ra dạng "mở, pull request
+  đã merge", và khi giao code vẫn đóng bug theo kiểu cũ. Máy 0.7 nhận mọi dạng cũ. Nên: máy nào giao code thì lên 0.7.
+- Trang: phiên 0.6 vẫn dùng được trang do bản 0.7 mở. `inbox wait` của 0.6 không bao giờ nhận lần bấm; lần bấm khi đó hết hạn sau 60 giây với câu báo ở 18.6.
+
+### 18.9 Giới hạn
+
+- Danh sách trên trang cũ tối đa 5 phút. Sau khi báo "chưa đạt" trong chat, dòng trên trang còn tới lần đọc kế; bấm "Xem lại" để đọc ngay.
+- Nút chỉ chạy khi có một phiên Claude Code của dự án đang mở và `inbox wait` đang chạy.
+- Pull request mở tay từ nhánh tên khác, có nhắc tới issue, không làm bug chờ và cũng không giữ bug lại.
+- Script chỉ đọc 40 sự kiện gần nhất của một issue. Pull request đã merge mà sau đó issue có hơn 40 lần gắn label hoặc được nhắc tới thì không được nhận
+  ra; pull request đang mở mà dòng nhắc tới đã trôi quá 40 sự kiện thì không giữ bug lại.
+- Pull request được merge lúc issue **không có label trạng thái** hoặc đang `status:ready`: bug mở, không ở danh sách nào, và không có gì tự báo. Hai ca
+  này chỉ có khi label bị sửa tay, hoặc khi cả hai lần đổi label của plugin cùng hỏng. Bug tự thành đang chờ ngay khi có người bắt đầu làm; muốn ngay thì
+  gắn `status:needs-verify` (`issue status N --to=needs-verify`, hoặc trên github.com).
+- Bug đang chờ theo dạng pull request bị đóng nhầm rồi mở lại: tính là bị trả về, rời danh sách (18.3). Cách đưa về như dòng trên.
+- Sau khi bị trả về, bug chỉ chờ lại qua một pull request mới được merge, một lần giao thẳng, hoặc label `status:needs-verify` gắn tay. Gắn tay
+  `status:in-review` không đưa nó về hàng chờ.
+- Người báo không còn tài khoản trên GitHub (tài khoản đã xóa, hoặc issue do một app tạo): hiện tại bug vẫn mở và chờ như mọi bug do người báo, nhưng không
+  hiện trên trang của ai và nút trả lời "không phải bug do bạn báo". Ai ghi được lên repo vẫn xác nhận được trong chat (`issue verify N --result=passed`),
+  kèm cảnh báo "Người báo bug #N không còn tài khoản trên GitHub. Bạn vừa xác nhận thay người đó."; `reporter` của bug đó là `null`. Bug như vậy có nên đóng
+  luôn cùng bản sửa hay không thì chưa được quyết.
+- Bản lite, hoặc bản đầy đủ chưa biết nhánh mặc định, mà `env check` chưa chạy lần nào: `issue get` và `issue verify` chưa nhận ra các dạng chờ dựa vào pull
+  request; dạng có `status:needs-verify` vẫn nhận ra. Bản đầy đủ mà bản sao cấu hình trên máy còn cũ (dự án vừa bật): `issue get` còn hiện `in-review` tới
+  lệnh đầu tiên có tải về.
+- GitHub đã đóng issue nhưng câu trả lời bị mất trên đường về: trang vẫn nói "Chưa đóng được" cho tới lần đọc danh sách kế.
+- Ai ghi được lên repo đều gắn hoặc gỡ được `origin:agent` và đều chạy được `issue verify` trong chat; cả hai đều để lại dấu trong lịch sử của issue.
+- Chưa có: nút "chưa hết lỗi", nhắc người báo, tự đóng bug chờ quá lâu, đổi người kiểm tra.
+
+### 18.10 Đã chạy thử đến đâu
+
+Trên Windows, bộ test máy và bộ test trình duyệt đều đạt. Trên một repo sandbox private của GitHub thật, với một account GitHub duy nhất, các kịch bản
+sau đã chạy đạt: giao thẳng (`direct`), giao qua pull request (`pull_request`), bug do agent tạo (`agent_bug`), và bản lite kể cả một lần bấm nút từ bản lite
+(`lite`).
+
+Chưa thử:
+
+- Account GitHub thứ hai: thành viên chỉ thấy bug do mình báo, và việc xác nhận thay người khác. Phần này mới chạy với GitHub giả.
+- Máy có nhiều account trên GitHub thật.
+- macOS.
+- Repo lớn: thời gian của lần đọc danh sách.
+- Một bug có pull request thứ hai (18.3) trên GitHub thật.
+- Mở lại issue bằng nút "Reopen" trên github.com: luật về lần mở lại mới được xác lập qua `gh issue reopen`.
+- Dạng thật của tác giả mà GitHub trả về cho issue có người báo đã xóa tài khoản.

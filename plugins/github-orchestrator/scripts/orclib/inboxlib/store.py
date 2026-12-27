@@ -9,7 +9,7 @@ import time
 from .. import media
 from ..core import OrcError, read_json, write_json
 from . import reportform, uploads
-from .validation import MAX_ANSWER, QUESTION, REPORT, validate_answer
+from .validation import LATEST_TIME, MAX_ANSWER, MAX_LABEL, QUESTION, REPORT, validate_answer
 
 FILE_NAME = "questions.json"
 BROKEN_MARK = ".broken-"  # between the name and a time: a damaged file that was set aside
@@ -21,7 +21,10 @@ KEEP_CLOSED = 200
 KEEP_FILES_SECONDS = 7 * 24 * 60 * 60
 KEEP_DRAFT_SECONDS = 30 * 24 * 60 * 60  # files in the form for bug reports, which nobody ever closes
 MAX_UPLOADS = 100  # for one question, including those a closed tab left behind
-LATEST_TIME = 10 ** 11  # seconds; browsers cannot show dates that are much later
+# A third kind beside question and report: the user said on the page that a fixed bug works. Nobody asked and nobody waits for
+# it, so it is only ever a closed entry of the history.
+VERIFY = "verify"
+VERIFIED_TEXT = "Đã kiểm tra, đóng bug"
 
 _NUMBER = (int, float)
 _TEXT_OR_NONE = (str, type(None))
@@ -333,6 +336,16 @@ class Store(Saved):
                 self._mark_read(self._find(data, question_id))
                 self._prune(data)
             self._commit(change)
+
+    def note_verified(self, issue, title):
+        """For the history: the user has verified this issue on the page. Claude has nothing to read here, so it counts as
+        delivered from the start and no `wait` ever returns it."""
+        def change(data):
+            entry = {"kind": VERIFY, "worker": None, "text": title[:MAX_LABEL] or "#%d" % issue, "context": "", "issue": issue,
+                     "options": [], "multi": False, "allow_text": False}
+            self._close(data, self._add(data, entry, ""), ANSWERED, {"choices": [], "text": VERIFIED_TEXT}, delivered=True)
+            self._prune(data)
+        self._commit(change)
 
     def _prune(self, data):
         with_files = {entry["question"] for entry in data["uploads"].values()}

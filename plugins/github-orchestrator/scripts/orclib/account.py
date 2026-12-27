@@ -53,8 +53,8 @@ def _token_was_renewed(root, args, result):
         return False
     if result.out.startswith(CREDENTIAL_URL):  # the address of what it created: never create that twice
         return False
-    _accounts[root] = current._replace(token=token_of(current.login))
-    return _accounts[root].token != current.token
+    renewed = _accounts[root] = current._replace(token=token_of(current.login))
+    return renewed.token != current.token
 
 
 def gh_json(root, args):
@@ -85,7 +85,8 @@ def bind_account(root, login):
 
 
 def forget():
-    """Drop what this process remembers about accounts and permissions."""
+    """Drop what this process remembers about accounts and permissions. Another thread may do that at any moment (see
+    inboxlib.verifywork): whoever fills one of these tables uses the value it has in its hand, never the table again."""
     _accounts.clear()
     _repositories.clear()
     _checked_remotes.clear()
@@ -93,9 +94,10 @@ def forget():
 
 def resolve(root):
     """The Account used for this repository (see "Accounts" in docs/architecture.md)."""
-    if root not in _accounts:
-        _accounts[root] = _resolve(root)
-    return _accounts[root]
+    found = _accounts.get(root)
+    if found is None:
+        found = _accounts[root] = _resolve(root)
+    return found
 
 
 def _resolve(root):
@@ -202,10 +204,11 @@ _REPOSITORY_FIELDS = "nameWithOwner,url,defaultBranchRef,viewerPermission,isPriv
 
 def repository(root):
     """{"name", "url", "default_branch" (None when empty), "permission", "private"} as seen by this repository's account."""
-    if root not in _repositories:
+    found = _repositories.get(root)
+    if found is None:
         args = ["repo", "view", repository_name(root), "--json", _REPOSITORY_FIELDS]
-        _repositories[root] = repository_info(gh_json(root, args))
-    return _repositories[root]
+        found = _repositories[root] = repository_info(gh_json(root, args))
+    return found
 
 
 def view_repository(name, token):

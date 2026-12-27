@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 import helpers
-from orclib import config, ghtool, gitrepo, project, text
+from orclib import config, ghtool, gitrepo, project, text, verification
 from orclib.core import OrcError
 
 TEMPLATES = [".github/ISSUE_TEMPLATE/%s.md" % name for name in ("bug", "chore", "feature")]
@@ -63,6 +63,35 @@ class EnvCheckTest(helpers.RepoTestCase):
         result = self.ok("env", "check")
         self.assertEqual((self.codes(result), result["identity"], result["ready"]),
                          (["git_identity_missing"], {"name": "", "email": ""}, False))
+
+
+class VerifyRuleTest(helpers.RepoTestCase):
+    """What changed with 0.7 is said once in every clone of a project that has something verified, and nowhere else."""
+
+    def mark(self):
+        return gitrepo.git(["config", "--local", "--get-all", verification.RULE_KEY], self.repo, check=False).out.strip()
+
+    def news(self):
+        return [item for item in self.ok("env", "check")["warnings"] if item["code"] == "verify_rule_changed"]
+
+    def test_said_once(self):
+        self.push_upstream({config.CONFIG_PATH: json.dumps({"version": 1, "issue": {"verify": ["bug"]}})})
+        said, = self.news()
+        self.assertIn("fix: issue #N", said["message"])
+        self.assertEqual((self.mark(), self.news()), (verification.RULE, []))
+
+    def test_never_in_a_project_that_verifies_nothing(self):
+        for data in (None, {"version": 1}, {"version": 1, "issue": {"verify": []}}):
+            if data:
+                self.push_upstream({config.CONFIG_PATH: json.dumps(data)})
+            self.assertEqual((self.news(), self.mark()), ([], ""))
+        self.assertNotIn(text.ORIGIN_AGENT_LABEL, self.ok("env", "check")["missing_labels"])
+
+    def test_said_next_time_when_it_cannot_be_noted_down(self):
+        self.push_upstream({config.CONFIG_PATH: json.dumps({"version": 1, "issue": {"verify": ["bug"]}})})
+        with mock.patch.object(verification, "note_rule", lambda root: False):
+            self.assertEqual(self.news(), [])
+        self.assertEqual(len(self.news()), 1)
 
 
 class AccountTest(helpers.RepoTestCase):
@@ -165,6 +194,12 @@ class SetupTest(helpers.RepoTestCase):
         self.assertEqual(self.ok("project", "setup", "--no-verify")["config"]["issue"]["verify"], [])
         self.fails("usage_error", "project", "setup", "--no-verify", "--verify", "bug")
         self.fails("usage_error", "project", "setup", "--verify", "lỗi")
+
+    def test_a_project_that_verifies_gets_the_label_for_bugs_of_an_agent(self):
+        self.assertNotIn(text.ORIGIN_AGENT_LABEL, self.ok("project", "setup")["labels_created"])
+        self.assertEqual(self.ok("project", "setup", "--verify", "bug")["labels_created"], [text.ORIGIN_AGENT_LABEL])
+        self.assertEqual(self.ok("project", "setup")["labels_created"], [])
+        self.assertEqual(self.ok("env", "check")["missing_labels"], [])
 
     def test_where_the_settings_take_effect(self):
         self.git("push", "--quiet", "origin", "main:develop")

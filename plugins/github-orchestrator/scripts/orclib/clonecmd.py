@@ -296,7 +296,11 @@ def _convert_in_steps(root, branch):
     account.git_network(root, ["fetch", "--quiet", "origin"])
     warnings = []
     if users_own:
-        _ensure_related(root, upstream)
+        try:
+            _ensure_related(root, upstream)
+        except OrcError:
+            clonestate.forget_step(root)  # of a run before their commit: this folder is never going on with it
+            raise
     else:
         if not files_begun:
             _ensure_no_collision(root, upstream)
@@ -319,12 +323,23 @@ def _convert_in_steps(root, branch):
 
 def _ensure_related(root, upstream):
     """Stop when the commit in the folder has nothing to do with the project: then the source is not here, whatever was
-    fetched, and calling the folder a full clone would leave it without a single file of the project."""
-    if gitrepo.git(["merge-base", "HEAD", upstream], root, check=False).code != 0:
-        raise OrcError("clone_history_unrelated", "Thư mục này có commit của riêng bạn, không nối với source của dự án trên "
-                       "GitHub, nên plugin không tự chuyển nó sang bản đầy đủ: sẽ không có file nào của dự án ở đây. Hãy mở "
-                       "Claude Code ở một thư mục trống và chọn bản đầy đủ. Bản lite này và các file của bạn vẫn còn nguyên.",
-                       branch=gitrepo.current_branch(root), commit=gitrepo.commit_id(root))
+    fetched, and calling the folder a full clone would leave it without a single file of the project. With a history that
+    was cut short (shallow) nobody can tell: the place where the two meet may be in the part that is not here."""
+    if gitrepo.git(["merge-base", "HEAD", upstream], root, check=False).code == 0:
+        return
+    shallow = gitrepo.git(["rev-parse", "--is-shallow-repository"], root, check=False).out.strip() == "true"
+    if shallow:
+        message = ("Thư mục này có commit mà plugin chưa nối được với source của dự án trên GitHub. Lịch sử ở đây mới được tải "
+                   "một phần (shallow), nên có thể commit đó vẫn thuộc dự án mà máy này chưa thấy chỗ nối. Plugin không tự "
+                   "chuyển thư mục sang bản đầy đủ khi chưa chắc. Nếu đây đúng là source của dự án, chạy `git fetch --unshallow "
+                   "origin` rồi thử lại; nếu không, hãy mở Claude Code ở một thư mục trống và chọn bản đầy đủ. Bản lite này và "
+                   "các file của bạn vẫn còn nguyên.")
+    else:
+        message = ("Thư mục này có commit của riêng bạn, không nối với source của dự án trên GitHub, nên plugin không tự chuyển "
+                   "nó sang bản đầy đủ: sẽ không có file nào của dự án ở đây. Hãy mở Claude Code ở một thư mục trống và chọn "
+                   "bản đầy đủ. Bản lite này và các file của bạn vẫn còn nguyên.")
+    raise OrcError("clone_history_unrelated", message, branch=gitrepo.current_branch(root), commit=gitrepo.commit_id(root),
+                   shallow=shallow)
 
 
 def _write_files(root, branch, upstream, resumed):

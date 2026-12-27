@@ -4,15 +4,17 @@ import collections
 import functools
 
 from . import (account, autoland, changes, checks, config, dispatchrelease, findings, gitrepo, issues, landing, pullrequest, reviewstate,
-               secretgate, setaside, text, work, worktrees)
+               secretgate, setaside, text, verification, work, worktrees)
 from .core import OrcError, warning
 from .secretscan import is_env_file
 
 MAX_ATTEMPTS = 3
 
 # What one run delivers. issue: `issues.fetch_issue` details, or None for work without an issue. final_status: of the issue
-# once its code has landed. mode: pr or direct. auto: nobody has looked at it, see `autoland`.
-Job = collections.namedtuple("Job", "root branch base default_branch issue meta confirmed final_status mode auto")
+# once its code has landed; `needs-verify` for one that stays open and waits for its reporter. Both are as the issue was read
+# last, see `_with_issue_as_it_is`. mode: pr or direct. auto: nobody has looked at it, see `autoland`. verify_kinds:
+# `issue.verify` of the project.
+Job = collections.namedtuple("Job", "root branch base default_branch issue meta confirmed final_status mode auto verify_kinds")
 # A branch that may be published: `head` sits on `base_commit`, all of `files` are reviewed, checks passed.
 # ignored: files of the worker that do not land because .gitignore hides them; only looked for with `auto`.
 Ready = collections.namedtuple("Ready", "head base_commit files subject report warnings checks ignored")
@@ -32,9 +34,9 @@ def deliver(args):
                        branch=branch)
     warnings = recovered + warnings + account.remote_warnings(root) + _base_warnings(meta["base"], settings["base_branch"])
     issue = issues.fetch_issue(root, meta["issue"]) if meta["issue"] else None
-    waits = bool(issue) and issue["kind"] in settings["issue"]["verify"]
+    verify_kinds = settings["issue"]["verify"]
     job = Job(root, branch, meta["base"], default_branch, issue, meta, args.confirm_secret,
-              text.NEEDS_VERIFY if waits else None, args.mode or settings["delivery"]["mode"], args.auto)
+              _final_status(issue, verify_kinds), args.mode or settings["delivery"]["mode"], args.auto, verify_kinds)
     auto_folder = job.auto and autoland.is_dispatched(meta)
 
     landed = landing.find_landed(job)
@@ -45,8 +47,9 @@ def deliver(args):
         dispatchrelease.ensure_replied(root, meta["issue"], job.auto)
         if job.auto:
             _refuse_early(job, settings)
-        result, ignored = _publish(job, prepare(job, settings)) if job.mode == "pr" else _land(job, settings)
+        job, result, ignored = _publish(job, settings) if job.mode == "pr" else _land(job, settings)
     result["warnings"] = warnings + result["warnings"]
+    result["waits_for"] = job.issue["author"] if landing.waits(job) else None
     if job.auto:
         result["ignored_files"] = ignored
     of_worker = autoland.is_dispatched(meta) and worktrees.worker_in(root, root) is not None
@@ -55,8 +58,14 @@ def deliver(args):
     return result
 
 
-def _publish(job, ready):
-    return pullrequest.publish(job, ready), ready.ignored
+def _final_status(issue, verify_kinds):
+    """Of an issue once its code has landed: one that waits for its reporter stays open with `needs-verify`."""
+    return text.NEEDS_VERIFY if issue and verification.waits_after_landing(issue, verify_kinds) else None
+
+
+def _publish(job, settings):
+    job, ready = prepare(job, settings)
+    return job, pullrequest.publish(job, ready), ready.ignored
 
 
 def _base_warnings(base, configured):
@@ -71,12 +80,12 @@ def _land(job, settings):
     for attempt in range(MAX_ATTEMPTS):
         if attempt:  # the base has moved, and with it maybe the checks
             settings = config.load(job.root)[0]
-        ready = prepare(_with_issue_as_it_is(job) if attempt else job, settings)
+        job, ready = prepare(_with_issue_as_it_is(job) if attempt else job, settings)
         landed = landing.push_squash(job, ready)
         if landed:
             result = landing.finish(job, landed)
             result["warnings"] = ready.warnings + result["warnings"]
-            return dict(result, checks=ready.checks), ready.ignored
+            return job, dict(result, checks=ready.checks), ready.ignored
     raise OrcError("base_keeps_moving", "Nhánh %s liên tục có thay đổi mới nên chưa đưa lên được sau %d lần thử. Hãy thử "
                    "lại sau ít phút." % (job.base, MAX_ATTEMPTS), base=job.base, attempts=MAX_ATTEMPTS)
 
@@ -98,13 +107,16 @@ def _refuse_early(job, settings):
 
 
 def _subject(job):
+    """Of a kind that is verified, the subject closes nothing: `landing` and `pullrequest` write the line that decides."""
     state = reviewstate.load_branch(job.root, job.branch)
     return work.subject_of(job.root, job.branch, job.meta, state["title"] or (job.issue or {}).get("title"),
-                           state["commit_type"])
+                           state["commit_type"], closes=job.meta["kind"] not in job.verify_kinds)
 
 
 def prepare(job, settings):
-    """Sync, make sure every file of the branch is reviewed as it is now, and run the checks."""
+    """Sync, make sure every file of the branch is reviewed as it is now, and run the checks. Returns (the job, what may be
+    published). The checks may run for long: where it decides whether the issue closes, the job has the issue as it is after
+    them."""
     root = job.root
     synced = work.bring_up_to_date(root, job.branch, gitrepo.branch_meta(root, job.branch))
     head, base_commit = gitrepo.head_commit(root), synced["new_base"]
@@ -120,17 +132,25 @@ def prepare(job, settings):
         autoland.ensure_delivery_allowed(job, settings, base_commit, head, _subject(job))
     warnings, passed, ignored = _run_checks(job, settings, head, leftovers)
     dispatchrelease.ensure_replied(root, job.meta["issue"], job.auto)  # they may have taken long, and somebody has written to him
+    if job.auto or job.verify_kinds:  # a project that verifies nothing asks GitHub no more than before 0.7
+        job = _with_issue_as_it_is(job)
     if job.auto:
-        autoland.ensure_issue_allowed(_with_issue_as_it_is(job))
+        autoland.ensure_issue_allowed(job)
     warnings = work.ignored_warning(synced["now_ignored"]) + warnings
     state = reviewstate.load_branch(root, job.branch)
     notes = autoland.review_notes(state["code"]) if job.auto else []
-    return Ready(head, base_commit, sorted(net), _subject(job), _report(state, sorted(net), passed, notes), warnings + notes,
-                 passed, ignored)
+    ready = Ready(head, base_commit, sorted(net), _subject(job), _report(state, sorted(net), passed, notes), warnings + notes,
+                  passed, ignored)
+    return job, ready
 
 
 def _with_issue_as_it_is(job):
-    return job._replace(issue=issues.fetch_issue(job.root, job.issue["number"])) if job.issue else job
+    """The job with its issue read anew, and with what becomes of that issue: who reported a bug may have been corrected
+    since the last look (`issue edit --origin`), and the line that closes it or not is written from this."""
+    if not job.issue:
+        return job
+    issue = issues.fetch_issue(job.root, job.issue["number"])
+    return job._replace(issue=issue, final_status=_final_status(issue, job.verify_kinds))
 
 
 def _ensure_reviewed(job, net, upstream_paths, base_commit):

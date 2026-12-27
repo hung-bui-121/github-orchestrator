@@ -97,14 +97,17 @@ A git folder without any source, made for testers: everything about issues and t
 | `index_locked` (warning) | The full copy is complete. Retell `message`: a file `path` that a broken-off git left has to be deleted once no git program runs any more. Do not delete it yourself without asking. |
 | `not_enough_space` | As above. |
 | `lite_not_convertible` | Somebody made this light clone with git itself. Retell `message`. |
-| `clone_history_unrelated` | The folder holds a commit of the user's own (`branch`, `commit`) that has nothing to do with the project, so the source cannot be put here. Nothing was changed. Retell `message`: the full copy goes into an empty folder. Still a lite clone that works; do not try again. |
+| `clone_history_unrelated` | The folder holds a commit of the user's own (`branch`, `commit`) that has nothing to do with the project, so the source cannot be put here. Nothing was changed. Retell `message`: the full copy goes into an empty folder. `shallow: true`: the history in the folder was cut short, so the plugin cannot tell whether the commit belongs to the project; `message` says how the user finds out. Still a lite clone that works; do not try again by yourself. |
 | a network or login error | Still a lite clone that works. Say so, and that "chuyển sang bản đầy đủ" goes on later. |
 | `files_differ_after_resume` (warning) | Name `files` (`count` of them): they differ from GitHub. Half written when the last download broke off (`message` says so only when there was one), put there while this one ran, or files whose line ends the project's own settings would change, which `git clone` shows as changed too. The plugin did not touch them; the user or a developer looks at them. |
 
 ## 2. Question page
 
 Run `inbox start` at the beginning (and again after `/clear` or a resume), then `inbox wait` as a BACKGROUND command, and keep one running for the
-whole session: testers send bug reports from the page whenever they want, and only a running `wait` tells you. `inbox start` opens a page in the
+whole session: testers send bug reports from the page whenever they want, and only a running `wait` tells you. In a project that has bugs verified the same
+`wait` also serves the entry "Chờ bạn kiểm tra" of the page: it reads the list of fixed bugs that wait for this user and closes one when its button is pressed. It
+does not end for that and you have nothing to do. In a full copy the entry is there from the first `inbox start`; in a lite clone it comes about a minute after the
+first session of the folder began (once `env check` has seen that the project verifies), and at once in every later session. `inbox start` opens a page in the
 browser; tell the user once that your questions appear there under "Điều phối", and that bugs can be reported there under "Báo lỗi" at any time. One page serves all projects on this computer: if it is open already for another project, no new tab opens, and
 this project appears on it. If the warning `browser_not_opened` appears, give the user its
 `url` (works once, for 10 minutes; `inbox start` gives a new one). If the page cannot be used at all, for example over SSH, ask in

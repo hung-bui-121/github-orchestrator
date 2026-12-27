@@ -1,6 +1,6 @@
 """Command group `work`: start a branch for an issue, bring it up to date, show where the folder stands."""
 
-from . import account, branching, changes, config, gitrepo, issues, options, resolving, reviewstate, text
+from . import account, branching, changes, config, gitrepo, issues, options, resolving, reviewstate, text, verification
 from .core import OrcError, warning
 
 
@@ -43,22 +43,22 @@ def begin(args):
     settings, warnings = config.load(root)
     issue = None
     if args.issue:
-        issue, issue_warnings = _claimable_issue(root, args.issue, args.take, args.ignore_blocked)
+        issue, issue_warnings = _claimable_issue(root, args.issue, args.take, args.ignore_blocked, settings["issue"]["verify"])
         kind, title = issue["kind"], issue["title"]
         warnings += issue_warnings
     else:
         kind, title = args.kind, _title_without_issue(args, settings)
 
-    result = put_on_branch(root, settings["base_branch"], kind, title, issue, args)
+    result = put_on_branch(root, settings["base_branch"], kind, title, issue, args, settings["issue"]["verify"])
     if issue:
         warnings += _claim(root, issue)
     return dict(result, warnings=warnings + result["warnings"])
 
 
-def put_on_branch(root, base, kind, title, issue, args):
+def put_on_branch(root, base, kind, title, issue, args, verify_kinds=()):
     """Put the folder on the branch for this work and record what the branch is for. Returns the result of `begin`; GitHub is
-    not changed. args: the options of `begin`."""
-    place = branching.switch(root, base, kind, title, issue, args)
+    not changed. args: the options of `begin`. verify_kinds: `issue.verify` of the project."""
+    place = branching.switch(root, base, kind, title, issue, args, verify_kinds)
     branch = place["branch"]
     gitrepo.set_branch_meta(root, branch, issue=args.issue, kind=kind)
     meta = gitrepo.branch_meta(root, branch)
@@ -91,29 +91,44 @@ def _title_without_issue(args, settings):
     return text.clean_title(options.title_of(args))
 
 
-def _claimable_issue(root, number, take, ignore_blocked):
+def _claimable_issue(root, number, take, ignore_blocked, verify_kinds):
     issue = issues.fetch_issue(root, number)
-    return issue, ensure_claimable(root, issue, take, ignore_blocked)
+    return issue, ensure_claimable(root, issue, take, ignore_blocked, verify_kinds)
 
 
-def ensure_claimable(root, issue, take=False, ignore_blocked=False):
-    """Warnings, or an error when the issue should not be worked on by this account."""
+def ensure_claimable(root, issue, take=False, ignore_blocked=False, verify_kinds=()):
+    """Warnings, or an error when the issue should not be worked on by this account. verify_kinds: `issue.verify` of the
+    project, from a caller that has read it; without it nothing counts as waiting for its reporter."""
     number = issue["number"]
     if issue["state"] != "open":
         raise OrcError("issue_closed", "Issue #%d đã đóng." % number, number=number, url=issue["url"])
+    if verification.waits_now(root, issue, verify_kinds):
+        raise OrcError("issue_waits_for_verification", "Issue #%d đã sửa xong và đang chờ người báo kiểm tra lại. Nếu chưa hết "
+                       "lỗi, dùng issue verify %d --result=failed." % (number, number), number=number, url=issue["url"],
+                       reporter=verification.reporter_of(issue))
     if issue["assignees"] and not issues.is_mine(issue, account.resolve(root).login) and not take:
         raise OrcError("issue_assigned_to_others", "Issue #%d đang do %s làm."
                        % (number, ", ".join(issue["assignees"])), number=number, assignees=issue["assignees"])
     if not issue["kind"]:
         raise OrcError("issue_kind_missing", "Issue #%d chưa được phân loại (tính năng, lỗi, tài liệu hay việc khác)."
                        % number, number=number, kinds={name: kind.label for name, kind in text.KINDS.items()})
-    blockers = [item for item in issue["blocked_by"] if item["state"] == "open"]
+    blockers = still_open(root, issue["blocked_by"], verify_kinds)
     if not blockers:
         return []
     message = "Issue #%d đang phải chờ issue khác xong: %s." % (number, ", ".join("#%d" % item["number"] for item in blockers))
     if not ignore_blocked:
         raise OrcError("issue_blocked", message, number=number, blocked_by=blockers)
     return [warning("issue_blocked", message, blocked_by=blockers)]
+
+
+def still_open(root, related, verify_kinds):
+    """Those of the issues an issue depends on that are not finished: open, and not just waiting for their reporter. GitHub is
+    only asked what waits when the project verifies anything and something is open."""
+    found = [item for item in related if item["state"] == "open"]
+    if not found or not verify_kinds:
+        return found
+    waiting = verification.waiting_urls(root, verify_kinds)
+    return [item for item in found if item["url"].lower() not in waiting]
 
 
 def _claim(root, issue):
@@ -142,13 +157,17 @@ def set_title(root, branch, title):
     gitrepo.git(["config", "--local", "branch.%s.description" % branch, title], root)
 
 
-def subject_of(root, branch, meta, title, commit_type):
-    """Commit subject and PR title. Without a chosen title: the issue's title, or the one given to `begin`."""
+def subject_of(root, branch, meta, title, commit_type, closes=None):
+    """Commit subject and PR title. Without a chosen title: the issue's title, or the one given to `begin`. closes: whether the
+    subject may close the issue by itself. In a project that verifies this kind it never does: there one line of the message
+    decides, written at delivery. Who does not say it gets what this computer last saw of the project's settings."""
     if not title and meta["issue"]:
         title = issues.fetch_issue(root, meta["issue"])["title"]
     elif not title:
         title = gitrepo.git(["config", "--local", "--get", "branch.%s.description" % branch], root, check=False).out
-    return text.strip_ai_attribution(text.subject(meta["kind"], meta["issue"], title, commit_type))[0]
+    if closes is None:
+        closes = meta["kind"] not in config.seen_verify_kinds(root, meta["base"])
+    return text.strip_ai_attribution(text.subject(meta["kind"], meta["issue"], title, commit_type, closes))[0]
 
 
 # --- sync and status --------------------------------------------------------------------------------------------------

@@ -32,7 +32,10 @@ says "chuyển sang bản đầy đủ".
      be checkable. For a bug: steps, expected, actual. Write only what the user said or what you verified; mark guesses.
 4. Confirm title, kind and body on the question page. Skip this only when the user already gave the exact text.
 5. Write the body to a file in `tmp_dir`, then `issue create --kind=... --title-file=... --body-file=... [--parent=N]
-   [--blocked-by N ...] [--milestone="..."] [--ready]`. Use `--ready` only when somebody could start without asking anything.
+   [--blocked-by N ...] [--milestone="..."] [--ready] [--origin=agent]`. Use `--ready` only when somebody could start without asking anything.
+   `--origin=agent`, only with `--kind=bug`: you noticed the bug yourself and no person reported it. Such a bug closes with its fix; every other bug waits for its
+   reporter to check the fix (bug skill, "Verify"). The rule is who saw the defect; in doubt leave the option out. `origin_agent_in_lite`: a lite clone has no such
+   bugs, leave the option out. `origin_label_failed`: nothing was created; the account may not create the label `origin:agent`, a maintainer runs the setup skill.
    `relations_failed`: the issue exists; set the relation with `issue edit`, never create it again. `creation_unclear` or any other failure:
    look for the same title with `issue list` before retrying. `secret_found`, `possible_secrets`: see the table in the bug skill.
    With `--ready`, and this session holds the team (`team status`: `own_team`): tell the user before step 4 that a worker starts on it right away, and assign it after creating, step 2 of the dispatch skill.
@@ -52,6 +55,7 @@ between them. After confirmation create them with `--parent=<N>` and `--blocked-
 
 `issue edit N` (also `--severity`, `--add-assignee LOGIN`; names: `issue people`), `issue status N --to=ready|in-progress|in-review|blocked|none`, `issue comment N --body-file=...`,
 `issue close N --reason=completed|not-planned`. Confirm before closing an issue, changing someone else's assignment or replacing a
-body. Work that was submitted closes its issue by itself.
+body. Work that was submitted closes its issue by itself, except a bug that waits for its reporter: that one stays open until the reporter has checked it (bug skill,
+"Verify"). `issue edit N --origin=person`: a bug marked as found by an agent was reported by a person after all; there is no way back.
 
 To have an issue done, use the dispatch skill; to work on it in this folder, the start skill.

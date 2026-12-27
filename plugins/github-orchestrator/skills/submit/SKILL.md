@@ -57,7 +57,7 @@ Decide with the results:
 ## 4. Confirm
 
 Ask ONE question on the question page. Its context contains: issue and title; where it goes ("pull request" or "thẳng vào
-<base>, không có người xem lại"); the commit message (`subject` from the bundle); files that will be committed; files that stay uncommitted; majors and
+<base>, không có người xem lại"); the commit message (`subject` from the bundle; in a project that has bugs verified it reads `fix: issue #N ...`, see step 6); files that will be committed; files that stay uncommitted; majors and
 minors in one line each; that the tests run next, or that the project has none; incomplete or truncated reviews. Options: submit
 (recommended only when there is no major), let me fix something first, stop.
 The answer covers exactly what was shown. If the files or the destination change, ask again.
@@ -85,6 +85,8 @@ into `--include-from`; never add one on your own. Use `--title-file` when the us
 
 Run `submit deliver` as a BACKGROUND command, because the project's tests may take long. `--mode=pr` when the user wants a pull
 request this time; switching the other way needs the setup skill.
+In a project that has a kind verified (`config.issue.verify`), the subject of such work closes nothing by itself (`fix: issue #N ...`): `submit deliver` writes the one
+line that decides, `Closes #N` or `Refs #N`. Never put `fix: #N`, `closes #N` or the like into a title, a commit made by hand or a pull request yourself.
 
 | error | What to do |
 |---|---|
@@ -101,10 +103,13 @@ request this time; switching the other way needs the setup skill.
 
 Warning `issue_status_changed`: somebody set another status meanwhile; it was left as it is, name it. Warnings `issue_update_failed` and `finish_later`: the code IS on the main branch, only the follow-up is missing; run
 `submit deliver` again. Tell the user about `no_checks`, `checks_saw_uncommitted_files` and `rules_bypassed` in plain words.
+Warning `closing_commits_on_branch`: a commit of the branch still says `fix: #N`, so GitHub will close the issue when the pull request is merged. It still counts as
+waiting for its reporter; say so.
 
 ## 7. Report
 
-What was delivered (link to the pull request or commit), the issue and whether it is closed (`issue_status: needs-verify`: a tester checks it
-again), test result, open review remarks,
-files still uncommitted, and what the user has to do next. With a pull request: somebody has to merge it, the issue closes
-then. This plugin never merges pull requests.
+What was delivered (link to the pull request or commit), the issue and whether it is closed, test result, open review remarks,
+files still uncommitted, and what the user has to do next. `waits_for` names a person: the issue stays OPEN (`issue_status: needs-verify`) until that person has
+checked the fix, on the question page under "Chờ bạn kiểm tra" or with the bug skill; name them. `waits_for: null`: it is closed, also a bug that Claude found by
+itself. With a pull request: somebody has to merge it; the issue closes then, or with `waits_for` it waits for its reporter from then on. A further pull request for
+a bug that already waits takes it off its reporter's list until that one is merged or closed; say so when you deliver one. This plugin never merges pull requests.
