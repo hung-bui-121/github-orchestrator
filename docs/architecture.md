@@ -110,6 +110,8 @@ def secrets_in(text) -> list                           # password or token in an
 3. Exactly one account logged in -> use it (`only`). Several -> `account_choice_required` with their logins. None ->
    `gh_not_logged_in`.
 
+A login is never empty: a token in `GH_TOKEN` for which GitHub names no account is `gh_not_logged_in` too, with a message of its own.
+
 HTTPS git network commands use a credential helper that asks `gh auth token --user <login>` itself, so the token is not in the
 environment of git and the project's hooks. Local git commands get no credentials, except where Git LFS must download. A remote
 URL with a password, a push URL that points to another repository, or a `.netrc` entry for github.com would make git use another
@@ -919,7 +921,7 @@ def closes_issue(message, number) -> bool        # would GitHub close this issue
 # verification
 OPEN, MERGED, CLOSED, CLOSED_MERGED = "open", "merged", "closed", "closed_merged"
 WITH_MERGE = ("in-review", "in-progress", "blocked")   # the labels with which a merged pull request makes an issue wait
-def waits_after_landing(issue, kinds) -> bool    # kind in kinds and not origin:agent
+def waits_after_landing(issue, kinds) -> bool    # kind in kinds, not origin:agent, and a reporter with an account
 def reporter_of(issue) -> "login | None"         # None: the account that reported it is gone
 def form_of(issue, kinds, facts=None)            # a form or None; facts decide wherever a merged pull request does
 def is_waiting(root, issue, lenient=False) -> bool
@@ -941,12 +943,19 @@ def of_issue(root, number) -> Facts
 
 ### Origin
 
-- Label `origin:agent` (color and description in `text.py`). `text.origin_of` is `agent` with the label, `person` without: nothing is stored for a person. The reporter is the author of the issue; `verification.reporter_of` is `None` when that account is gone (no author, an empty login, `ghost`, `app/`).
+- Label `origin:agent` (color and description in `text.py`). `text.origin_of` is `agent` with the label, `person` without: nothing is stored for a person. The reporter is the author of the issue; `verification.reporter_of` is `None` when that account is gone: no author (GraphQL), an empty login, `ghost` (REST), `app/` (what `gh issue view --json author` prints for a deleted account).
 - The label is not in `required_labels()`: no command needs it. `project setup` creates it when the config it writes has `issue.verify`; `issue create --origin=agent` creates it when GitHub says the
   label is missing (`gh label create`, then the issue once more). That failing: `origin_label_failed` (`label`, `details`), nothing created.
 - `issue create --origin agent|person`, default `person`. `agent` only with `--kind=bug` (`usage_error`) and never in a lite clone (`origin_agent_in_lite`, nothing created). The result has `origin`.
 - `issue edit N --origin person` removes the label. No command adds it after creation.
 - `issue get` adds `origin` and `reporter` (`null` without an account) to the issue.
+- A bug whose reporter has no account closes with its fix, as an agent's bug does: `waits_after_landing` is false for it, and everything that reads it follows (final status, `Closes`, automatic
+  landing, the recomputation after the checks, `issue_stays_open`). One that waited already when the account went away keeps waiting in the open forms and in the forms with `needs-verify`: it is on
+  nobody's page, the button answers `not_reporter`, and anybody who may write passes it with `issue verify`. In a `closed_merged` form it does not wait: it is closed, and cannot be told from one that
+  closed with its fix.
+- Limits of that: a pull request for such a bug into a base branch that is not the default one leaves it open on GitHub (`submit deliver` warns `issue_stays_open`); after the merge it counts as
+  waiting in the form `merged`, with `reporter: null`, until somebody passes it with `issue verify`. Between the merge of a pull request that says `Closes #N` and GitHub closing the issue it counts as
+  waiting for a moment as well.
 
 ### Waiting
 
@@ -955,9 +964,9 @@ def of_issue(root, number) -> Facts
 | Form | Issue | Counts when |
 |---|---|---|
 | `open` | open, `needs-verify` | always, also with `origin:agent` and also when `issue.verify` is empty |
-| `merged` | open, `in-review`, `in-progress` or `blocked` | kind in `issue.verify`, not `origin:agent`, and the pull-request rule below |
+| `merged` | open, `in-review`, `in-progress` or `blocked` | kind in `issue.verify`, not `origin:agent` (with or without a reporter's account), and the pull-request rule below |
 | `closed` | closed, `needs-verify` | always |
-| `closed_merged` | closed with `state_reason` `completed`, `in-review` | kind in `issue.verify`, not `origin:agent`; the label alone tells, as 0.6 left it |
+| `closed_merged` | closed with `state_reason` `completed`, `in-review` | kind in `issue.verify`, not `origin:agent`, a reporter with an account; the label alone tells, as 0.6 left it |
 | `closed_merged` | closed with `state_reason` `completed`, `in-progress` or `blocked` | the same, and the pull-request rule below: a verdict closed it and could not take the label away, or GitHub closed it for a commit |
 
 `status:needs-verify` always wins: no pull request and no reopening is looked at. A bug with that label that was closed and reopened by hand keeps waiting.
@@ -984,7 +993,7 @@ Reading. `waitingfacts.fetch`: GraphQL `repository.issues`, labels any of `statu
 request, at most 200 (then `truncated`); `filterBy.createdBy` only when a reporter is given; per issue the last 40 timeline items of the kinds `LABELED_EVENT`, `CROSS_REFERENCED_EVENT` and
 `REOPENED_EVENT`, told apart by `__typename`; `viewerPermission` in the same answer. `of_issue` reads the same for one issue. `_look(root, issue)` asks for facts only when they decide
 (`_needs_facts`): for an open issue with one of `WITH_MERGE`, and for a closed, completed one with `in-progress` or `blocked`; in both cases only when the kind is verified and the issue has no
-`origin:agent`. Never for `needs-verify`, and never for a closed issue with `in-review`.
+`origin:agent`, and for the closed one only with a reporter's account. Never for `needs-verify`, and never for a closed issue with `in-review`.
 
 Who gets which `issue.verify`:
 
@@ -1014,15 +1023,15 @@ Who gets which `issue.verify`:
 - `work.subject_of(..., closes=None)`: at delivery `closes = meta["kind"] not in job.verify_kinds`; before that (`submit commit`, the review) from `config.seen_verify_kinds`, without a call.
 - The line that decides is `text.issue_line(number, closes)`, written by `landing` (the squash commit: subject, blank line, the line) and `pullrequest` (first line of the plugin's part of the body).
   `Refs #N` when `job.final_status == "needs-verify"`, else `Closes #N`.
-- `final_status` is `needs-verify` when `waits_after_landing(issue, verify_kinds)`, computed when the job is made and again in `delivery.prepare` from the issue as it is after sync, review check and the
+- `final_status` is `needs-verify` when `waits_after_landing(issue, verify_kinds)` (verified kind, not an agent's, a reporter with an account), computed when the job is made and again in `delivery.prepare` from the issue as it is after sync, review check and the
   project's checks (`_with_issue_as_it_is`), when `job.auto or job.verify_kinds`. That is one more `gh issue view` per delivery in a project that verifies something, none otherwise. `prepare` returns
   `(job, ready)`; a direct landing that is repeated after a lost race reads the issue again as before.
 - Direct landing of an issue that waits: comment (with "Issue vẫn mở, chờ người báo kiểm tra lại."), no close, status `needs-verify`; one found closed stays closed. Result `issue_closed: false`,
   `issue_status: "needs-verify"`. An agent's bug of a verified kind: closed, no status, the comment says "Bug do agent tự phát hiện nên đóng luôn."
+  A person's bug whose reporter has no account: the same, with "Người báo bug không còn tài khoản trên GitHub nên đóng luôn."
 - Pull request of an issue that waits: `Refs #N`; the warning `closing_commits_on_branch` (`number`) when a commit of `base..head` would close the issue (`text.closes_issue`); `issue_stays_open` is not
   given. Old commits are never rewritten.
-- `submit deliver` returns `waits_for`: the author of the issue when the issue stays open for them, else `null`. It is the author as `gh` gave it, not `reporter_of`: for an issue without an author it
-  is `null` although the issue stays open.
+- `submit deliver` returns `waits_for`: `reporter_of` the issue when it stays open for them; `null` means that nobody is waited for and the issue closes.
 
 ### Work on an issue that waits
 
@@ -1148,6 +1157,7 @@ gets `not_found` once and stops asking.
 | `usage_error` | `--origin=agent` without `--kind=bug`; `--reported-by-me` without `--status=needs-verify` | |
 | `verify_not_listed`, `verify_unavailable` | `POST /api/verify` | `number` for the first |
 | `verified_by_other` (warning) | `issue verify --result=passed` | `reporter` (`null` without an account, with its own wording) |
+| `gh_not_logged_in` (existing code) | any command, when the token in `GH_TOKEN` names no account: "Token trong biến GH_TOKEN không cho biết account GitHub nào. Hãy bỏ biến đó rồi chạy gh auth login." | |
 | `closing_commits_on_branch` (warning) | `submit deliver` with a pull request | `number` |
 | `verify_rule_changed` (warning) | `env check`, once per clone | |
 | `list_truncated` (warning) | `issue list --status=needs-verify` | |
@@ -1179,9 +1189,10 @@ gets `not_found` once and stops asking.
 
 - `test_verification`, `test_waiting_rounds`, `test_waiting_reopened` (shared cases in `rounds_case`): every form; the pull-request rule (open pull request, second pull request, a round after `ready`
   or a reopening, `in-progress`, `blocked`, closed while in work, a press that closed and could not take the label away, forks and foreign branches); the refusal that names open pull requests.
-- `test_reporter_gone`: a reporter without an account in the lists, the button, the verdict and `work begin`.
+- `test_reporter_gone`: a reporter without an account: on nobody's list, the button, the verdict, closing with the next fix, one that waited before the account went, what `gh` and GitHub give for
+  a deleted account, a login that is empty.
 - `test_issue_origin`: `--origin`, the label created on demand, the lite refusal, `issue edit --origin=person`, `issue get`, lists and `--reported-by-me`.
-- `test_origin_delivery`: direct and pull request for a person's and an agent's bug, subject and line, the origin corrected while the checks run, `closing_commits_on_branch`, `waits_for`.
+- `test_origin_delivery`: direct and pull request for a person's and an agent's bug and for one whose reporter has no account, subject and line, the origin corrected while the checks run, `closing_commits_on_branch`, `waits_for`.
 - `test_origin_work`: `work begin` on an issue that waits, blockers and sub-issues that wait, dispatch, automatic landing. `test_earlier_round`, `test_work_reopened`: when a new branch is taken.
 - `test_verify_gate`: the mark, what each kind of clone asks, no call where nothing is verified.
 - `test_inbox_verify`: the list and when it is read, validation, the press lifecycle with every outcome, the routes, the carrier and the end of `wait`, a result for a press of the server before, a

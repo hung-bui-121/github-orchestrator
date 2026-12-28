@@ -110,6 +110,6 @@ waiting for its reporter; say so.
 
 What was delivered (link to the pull request or commit), the issue and whether it is closed, test result, open review remarks,
 files still uncommitted, and what the user has to do next. `waits_for` names a person: the issue stays OPEN (`issue_status: needs-verify`) until that person has
-checked the fix, on the question page under "Chờ bạn kiểm tra" or with the bug skill; name them. `waits_for: null`: it is closed, also a bug that Claude found by
-itself. With a pull request: somebody has to merge it; the issue closes then, or with `waits_for` it waits for its reporter from then on. A further pull request for
+checked the fix, on the question page under "Chờ bạn kiểm tra" or with the bug skill; name them. `waits_for: null`: nobody is waited for and it is closed, also a bug that Claude found by
+itself. A bug whose reporter has deleted the GitHub account closes the same way: nobody could be asked to check it. With a pull request: somebody has to merge it; the issue closes then, or with `waits_for` it waits for its reporter from then on. A further pull request for
 a bug that already waits takes it off its reporter's list until that one is merged or closed; say so when you deliver one. This plugin never merges pull requests.

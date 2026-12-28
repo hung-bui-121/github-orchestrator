@@ -13,6 +13,14 @@ from orclib import account, delivery, issues, landing, text
 AGENT = text.ORIGIN_AGENT_LABEL
 # A check of the project that changes the labels of issue 7 on the fake GitHub: (its file, the repository, the label that
 # goes, the labels that come).
+LEAVE = """import json
+path = %r
+with open(path, encoding="utf-8") as handle:
+    state = json.load(handle)
+state["repos"][%r]["issues"]["7"]["author"] = None
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(state, handle, ensure_ascii=False)
+"""
 RELABEL = """import json
 path = %r
 with open(path, encoding="utf-8") as handle:
@@ -72,6 +80,20 @@ class DirectTest(OriginCase):
         issue = self.github.issue(7)
         self.assertEqual((issue["state"], self.github.labels_of(7)), ("CLOSED", ["bug", AGENT]))
         self.assertIn("Bug do agent tự phát hiện nên đóng luôn.", issue["comments"][0]["body"])
+
+    def test_a_bug_whose_reporter_has_no_account_any_more_is_closed(self):
+        """Nobody could be asked to check it."""
+        self.begin_bug(author=None)
+        self.assertEqual(self.change()["subject"], SUBJECT)
+        result = self.ok("submit", "deliver")
+        self.assertEqual((result["issue_closed"], result["issue_status"], result["waits_for"]), (True, None, None))
+        self.assertEqual(self.last_message(), SUBJECT + "\n\nCloses #7")
+        issue = self.github.issue(7)
+        self.assertEqual((issue["state"], self.github.labels_of(7)), ("CLOSED", ["bug"]))
+        self.assertIn("Người báo bug không còn tài khoản trên GitHub nên đóng luôn.", issue["comments"][0]["body"])
+        self.assertNotIn("agent", issue["comments"][0]["body"])
+        self.assertEqual((self.ok("issue", "get", 7)["issue"]["status"], self.ok("issue", "list", "--status", "needs-verify")["issues"]),
+                         (None, []))
 
     def test_a_kind_that_is_not_verified_is_worded_as_before(self):
         self.begin()
@@ -158,6 +180,18 @@ class PullRequestTest(OriginCase):
         self.github.merge_pull(BRANCH, closes=7)
         self.assertEqual(self.ok("issue", "get", 7)["issue"]["status"], "in-review")
 
+    def test_a_bug_whose_reporter_has_no_account_any_more_is_closed_by_the_merge(self):
+        self.begin_bug(author=None)
+        self.change()
+        result = self.ok("submit", "deliver")
+        self.assertEqual((result["title"], result["waits_for"]), (SUBJECT, None))
+        body = self.pulls()[0]["body"]
+        self.assertEqual((body.count("Closes #7\n"), body.count("Refs")), (1, 0))
+        self.github.merge_pull(BRANCH, closes=7)
+        self.assertEqual((self.ok("issue", "get", 7)["issue"]["status"], self.ok("issue", "list", "--status", "needs-verify")["issues"]),
+                         ("in-review", []))
+        self.fails("not_waiting_for_verification", "issue", "verify", 7, "--result", "passed")
+
     def test_the_line_follows_the_origin_at_every_delivery(self):
         self.begin_bug(AGENT)
         self.change()
@@ -191,6 +225,17 @@ class PullRequestTest(OriginCase):
         self.change()
         self.assertNotIn("issue_stays_open", self.warning_codes(self.ok("submit", "deliver")))
 
+    def test_one_that_waits_for_nobody_is_said_to_stay_open(self):
+        """Into another branch than the default one GitHub closes nothing, and nobody is asked either: the user hears it."""
+        self.begin_bug(author=None)
+        self.git("push", "--quiet", "origin", "main:develop")
+        self.git("config", "branch.%s.orc-base" % BRANCH, "develop")
+        self.git("fetch", "--quiet")
+        self.change()
+        result = self.ok("submit", "deliver")
+        self.assertEqual((result["waits_for"], [item["number"] for item in result["warnings"] if item["code"] == "issue_stays_open"]),
+                         (None, [7]))
+
 
 class MeanwhileTest(OriginCase):
     """The checks of a project may run for an hour. Whether the issue closes is what it says after them."""
@@ -223,6 +268,23 @@ class MeanwhileTest(OriginCase):
         self.assertEqual(self.last_message(), SUBJECT + "\n\nCloses #7")
         self.assertEqual((self.github.issue(7)["state"], self.status_labels()), ("CLOSED", []))
         self.assertIn("Bug do agent tự phát hiện nên đóng luôn.", self.github.issue(7)["comments"][0]["body"])
+
+    def deliver_while_its_reporter_leaves(self, mode):
+        """Deliver a bug whose reporter deletes the account while the checks run."""
+        self.configure(mode, checks=[self.script("leave.py", LEAVE % (self.github.path, helpers.REPOSITORY))], **VERIFY_BUGS)
+        self.begin_bug(author="lan")
+        self.change()
+        return self.ok("submit", "deliver")
+
+    def test_its_reporter_left_github_meanwhile(self):
+        result = self.deliver_while_its_reporter_leaves("direct")
+        self.assertEqual((result["issue_closed"], result["issue_status"], result["waits_for"]), (True, None, None))
+        self.assertEqual((self.last_message(), self.github.issue(7)["state"]), (SUBJECT + "\n\nCloses #7", "CLOSED"))
+
+    def test_a_pull_request_for_a_bug_whose_reporter_left_github_meanwhile(self):
+        self.assertIsNone(self.deliver_while_its_reporter_leaves("pr")["waits_for"])
+        body = self.pulls()[0]["body"]
+        self.assertEqual((body.count("Closes #7\n"), body.count("Refs")), (1, 0))
 
     def test_a_pull_request_for_a_bug_that_a_person_had_reported_after_all(self):
         self.assertEqual(self.deliver_while("pr", text.AGENT, text.PERSON)["waits_for"], "lan")
@@ -267,6 +329,15 @@ class AutoTest(AutoTestCase):
         self.assertEqual((result["issue_closed"], result["issue_status"], result["waits_for"]), (False, "needs-verify", "lan"))
         self.assertEqual(self.remote_git("log", "-1", "--format=%B", "main").strip(), "fix: issue #12 Lỗi\n\nRefs #12")
         self.assertEqual(self.github.issue(12)["state"], "OPEN")
+
+    def test_what_lands_by_itself_closes_a_bug_whose_reporter_has_no_account_any_more(self):
+        with self.github.edit_repo() as repo:
+            repo["issues"]["12"]["author"] = None
+        self.change_auto()
+        result = self.ok("submit", "deliver", "--auto")
+        self.assertEqual((result["issue_closed"], result["issue_status"], result["waits_for"]), (True, None, None))
+        self.assertEqual(self.remote_git("log", "-1", "--format=%B", "main").strip(), "fix: issue #12 Lỗi\n\nCloses #12")
+        self.assertEqual(self.github.issue(12)["state"], "CLOSED")
 
     def test_nothing_lands_for_an_issue_that_waits_already(self):
         self.change_auto()

@@ -181,6 +181,9 @@ def _login_from_environment(token, bound):
     if result.code != 0:
         raise gh_error(args, result)
     login = result.out.strip()
+    if not login:  # a token that is nobody's: with no login nothing here could tell whose an issue is
+        raise OrcError("gh_not_logged_in", "Token trong biến %s không cho biết account GitHub nào. Hãy bỏ biến đó rồi chạy "
+                       "gh auth login." % TOKEN_VARIABLE)
     if bound and bound.lower() != login.lower():
         raise OrcError("account_conflict", "Repo này đã chọn account %s, nhưng biến %s trên máy là của account %s. Hãy bỏ "
                        "biến đó, hoặc chọn lại account cho repo." % (bound, TOKEN_VARIABLE, login), bound_login=bound,

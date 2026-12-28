@@ -31,7 +31,7 @@ từ `mps-git-flow` (GitLab + Jira).
 | 20 | Bản lite là một thư mục git rỗng, không chứa file nào của dự án. Ở đó plugin không đọc repo bằng git: cấu hình và mẫu issue lấy thẳng từ GitHub bằng account của repo. |
 | 21 | Câu hỏi "repo nào, lite hay đầy đủ" được hỏi trong chat, vì chưa có dự án thì chưa có trang. Đây là ngoại lệ của quyết định 10. |
 | 22 | Bug có nguồn gốc. Bug Claude tự thấy trong lúc làm việc, kể cả khi người dùng bấm đồng ý cho tạo, là bug của agent và mang label `origin:agent`. Mọi bug khác là bug do người báo, và người kiểm tra là người đã báo, tức tác giả issue; bug tạo trên github.com hoặc có từ trước 0.7 cũng vậy. Bản lite không tạo bug mang dấu agent. |
-| 23 | Ở dự án bật kiểm tra lại (`issue.verify`): bug của agent sửa xong thì đóng luôn; bug do người báo sửa xong vẫn **mở** và chờ người báo. Cái giá được chấp nhận: commit và pull request của loại issue được kiểm tra không còn dùng cách viết khiến GitHub tự đóng issue, tiêu đề là `fix: issue #20 Sửa nút Lưu`; đóng hay không do một dòng trong thân quyết định. Dự án không bật vẫn `fix: #20 …` và không đổi gì. |
+| 23 | Ở dự án bật kiểm tra lại (`issue.verify`): bug của agent sửa xong thì đóng luôn; bug do người báo sửa xong vẫn **mở** và chờ người báo. Bug mà người báo không còn tài khoản GitHub cũng đóng luôn khi bản sửa vào: không bug nào nằm mở mà không ai được hỏi. Cái giá được chấp nhận: commit và pull request của loại issue được kiểm tra không còn dùng cách viết khiến GitHub tự đóng issue, tiêu đề là `fix: issue #20 Sửa nút Lưu`; đóng hay không do một dòng trong thân quyết định. Dự án không bật vẫn `fix: #20 …` và không đổi gì. |
 | 24 | Trang câu hỏi có mục "Chờ bạn kiểm tra": mỗi thành viên chỉ thấy bug do chính mình báo đang chờ. Mỗi bug một nút duy nhất, việc của nó là đóng issue. Mục có số riêng, không cộng vào số trên thẻ trình duyệt. "Chưa hết lỗi" vẫn nói trong chat kèm bằng chứng. |
 
 ## 2. Vai trò
@@ -677,6 +677,8 @@ từ lúc issue sẵn sàng tới lúc code vào nhánh gốc; bị báo "chưa 
   rồi mới tạo issue; `setup` cũng tạo label này cho dự án bật kiểm tra lại.
 - **Bug do người báo** là mọi bug còn lại: phiếu "Báo lỗi", lỗi người dùng kể trong chat, issue tạo trên github.com, issue có từ trước 0.7. Không có dấu
   nào ghi thêm; người kiểm tra là tác giả issue.
+- **Người báo không còn tài khoản GitHub** (tài khoản đã xóa, hoặc issue do một app không tên tạo): không ai kiểm tra được, nên bug đóng luôn khi bản sửa
+  vào, như bug của agent (18.2). Ở những nơi nêu người báo, bug đó có `reporter` là `null`.
 - Luật cho Claude: tính theo **ai nhìn thấy lỗi**. Người dùng hoặc tester thấy, hoặc còn ngờ, thì là bug do người báo. Sai về phía này chỉ thừa một lần kiểm
   tra, không bao giờ bỏ sót.
 - Chỗ duy nhất tin lời Claude là `--origin=agent` lúc tạo. Vì vậy: bản lite từ chối tham số này (18.7); kết quả lệnh tạo nêu rõ `origin` và skill báo một
@@ -709,8 +711,10 @@ lỗi", #20 được tạo, không có label nguồn gốc.
   sách chờ, và nút chỉ còn việc gỡ label.
 - Plugin không dùng cách "để GitHub đóng rồi mở lại": GitHub đóng chậm vài giây nên dễ hụt, người theo dõi nhận hai thông báo, issue bị ghi là "mở lại" (chữ
   plugin đang dùng để hiểu là "bị trả về"), và khi PR được merge bằng nút thì không có code nào của plugin chạy.
+- Bug do người báo mà người đó không còn tài khoản GitHub đi theo dòng "của agent" của bảng: thân ghi `Closes`, issue đóng. Comment khi giao thẳng có câu
+  "Người báo bug không còn tài khoản trên GitHub nên đóng luôn." Điều này cũng được tính lại sau khi các lệnh kiểm tra của dự án chạy xong.
 - Ai đó đóng tay một bug đang chờ: plugin không mở lại. Bug nằm ở dạng "đã đóng, còn nhãn chờ" cho tới khi người báo xác nhận.
-- Lệnh giao trả thêm `waits_for`: tên người báo khi issue ở lại chờ, không có gì khi issue đóng. Skill nói rõ với người dùng bug còn mở tới khi người đó
+- Lệnh giao trả thêm `waits_for`: tên người báo khi issue ở lại chờ; không có gì nghĩa là không chờ ai và issue đóng. Skill nói rõ với người dùng bug còn mở tới khi người đó
   kiểm tra xong.
 
 ### 18.3 Thế nào là đang chờ
@@ -726,7 +730,8 @@ Không có label hay dấu mới nào: trạng thái chờ được đọc ra t�
 | Đã đóng (hoàn thành), còn `status:in-progress` hoặc `status:blocked`, và có pull request của lượt đã merge | Đóng | Một lần bấm nút đóng được issue mà chưa gỡ được label; hoặc GitHub đóng issue vì nhánh còn commit viết kiểu cũ. Luật ở dưới |
 
 Dòng thứ hai, thứ tư và thứ năm chỉ tính cho loại nằm trong `issue.verify` và bug không mang `origin:agent`. Label `status:needs-verify` luôn thắng: bug
-mang nó là đang chờ, không xét pull request, không xét đã bị mở lại hay chưa.
+mang nó là đang chờ, không xét pull request, không xét đã bị mở lại hay chưa. Hai dòng đã đóng cuối bảng còn cần người báo vẫn có tài khoản: bug của người
+không còn tài khoản đã đóng cùng bản sửa, nên không chờ ai.
 
 **Dạng "pull request đã merge".** Merge xảy ra trên GitHub, nơi plugin không chạy, nên không thể dựa vào label lúc đó. Bug đang chờ khi đủ cả:
 
@@ -873,10 +878,14 @@ Bản lite không làm code nên Claude ở đó không "tự thấy lỗi khi �
 - Bug đang chờ theo dạng pull request bị đóng nhầm rồi mở lại: tính là bị trả về, rời danh sách (18.3). Cách đưa về như dòng trên.
 - Sau khi bị trả về, bug chỉ chờ lại qua một pull request mới được merge, một lần giao thẳng, hoặc label `status:needs-verify` gắn tay. Gắn tay
   `status:in-review` không đưa nó về hàng chờ.
-- Người báo không còn tài khoản trên GitHub (tài khoản đã xóa, hoặc issue do một app tạo): hiện tại bug vẫn mở và chờ như mọi bug do người báo, nhưng không
-  hiện trên trang của ai và nút trả lời "không phải bug do bạn báo". Ai ghi được lên repo vẫn xác nhận được trong chat (`issue verify N --result=passed`),
-  kèm cảnh báo "Người báo bug #N không còn tài khoản trên GitHub. Bạn vừa xác nhận thay người đó."; `reporter` của bug đó là `null`. Bug như vậy có nên đóng
-  luôn cùng bản sửa hay không thì chưa được quyết.
+- Bug đã đang chờ từ trước khi người báo mất tài khoản: vẫn chờ, nhưng không hiện trên trang của ai và nút trả lời "không phải bug do bạn báo". Ai ghi được
+  lên repo xác nhận thay trong chat (`issue verify N --result=passed`), kèm cảnh báo "Người báo bug #N không còn tài khoản trên GitHub. Bạn vừa xác nhận thay
+  người đó." Riêng bug đang chờ ở dạng đã đóng nhờ pull request đã merge thì rời hàng chờ: nó đã đóng, và không phân biệt được với bug vừa đóng cùng bản sửa.
+- Bug của người không còn tài khoản mà pull request vào một nhánh gốc không phải nhánh mặc định: GitHub không tự đóng issue ở đó, nên sau khi merge bug hiện
+  là đang chờ với `reporter` là `null`. Lệnh giao đã cảnh báo trước rằng issue sẽ còn mở; ai ghi được lên repo đóng nó bằng `issue verify N --result=passed`.
+  Giữa lúc một pull request ghi `Closes` vừa merge và lúc GitHub đóng issue, bug như vậy cũng hiện là đang chờ trong chốc lát.
+- Token trong biến `GH_TOKEN` không cho biết account GitHub nào thì plugin từ chối và bảo bỏ biến đó rồi đăng nhập bằng `gh auth login`: không có tên
+  account thì không thể biết bug nào là của ai.
 - Bản lite, hoặc bản đầy đủ chưa biết nhánh mặc định, mà `env check` chưa chạy lần nào: `issue get` và `issue verify` chưa nhận ra các dạng chờ dựa vào pull
   request; dạng có `status:needs-verify` vẫn nhận ra. Bản đầy đủ mà bản sao cấu hình trên máy còn cũ (dự án vừa bật): `issue get` còn hiện `in-review` tới
   lệnh đầu tiên có tải về.
@@ -888,7 +897,8 @@ Bản lite không làm code nên Claude ở đó không "tự thấy lỗi khi �
 
 Trên Windows, bộ test máy và bộ test trình duyệt đều đạt. Trên một repo sandbox private của GitHub thật, với một account GitHub duy nhất, các kịch bản
 sau đã chạy đạt: giao thẳng (`direct`), giao qua pull request (`pull_request`), bug do agent tạo (`agent_bug`), và bản lite kể cả một lần bấm nút từ bản lite
-(`lite`).
+(`lite`). Kịch bản `pull_request` gồm cả hai ca của 18.3: bắt đầu làm lại issue trước khi pull request được merge, và chuỗi đạt, mở lại, bắt đầu làm lại,
+không còn trong danh sách.
 
 Chưa thử:
 
@@ -898,4 +908,5 @@ Chưa thử:
 - Repo lớn: thời gian của lần đọc danh sách.
 - Một bug có pull request thứ hai (18.3) trên GitHub thật.
 - Mở lại issue bằng nút "Reopen" trên github.com: luật về lần mở lại mới được xác lập qua `gh issue reopen`.
-- Dạng thật của tác giả mà GitHub trả về cho issue có người báo đã xóa tài khoản.
+- Tác giả của một comment đến từ tài khoản đã xóa. Với tác giả của issue thì đã xem GitHub trả về gì, bằng một lần đọc trên một repo public.
+- Bug của người báo không còn tài khoản, trên GitHub thật: phần này mới chạy với GitHub giả.

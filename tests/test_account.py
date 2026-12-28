@@ -78,6 +78,22 @@ class ResolveTest(helpers.RepoTestCase):
             account.bind_account(self.repo, "BOB")
             self.assertEqual(account.resolve(self.repo)[:2], ("bob", "env"))
 
+    def test_a_token_from_the_environment_that_names_nobody(self):
+        """gh answers and gives no login. Such an account must not act: nothing could tell its issues from anybody's."""
+        real = account.run_gh
+
+        def run_gh(args, *more, **options):
+            return GitResult(0, "\n", "") if args[:2] == ["api", "user"] else real(args, *more, **options)
+        self.github.add_issue(1, labels=["bug"])
+        with mock.patch.dict(os.environ, {"GH_TOKEN": helpers.token_of("alice")}), mock.patch.object(account, "run_gh", run_gh):
+            self.assertEqual(self.assert_error("gh_not_logged_in").message,
+                             "Token trong biến GH_TOKEN không cho biết account GitHub nào. Hãy bỏ biến đó rồi chạy gh auth login.")
+            with self.assertRaises(OrcError) as caught:
+                account.resolve_for(helpers.REPOSITORY)
+            self.assertEqual(caught.exception.code, "gh_not_logged_in")
+            self.fails("gh_not_logged_in", "issue", "status", 1, "--to", "ready")
+        self.assertEqual(self.github.labels_of(1), ["bug"])
+
     def test_token_from_the_environment_of_another_account_than_the_chosen_one(self):
         self.github.add_account("bob", "WRITE")
         account.bind_account(self.repo, "alice")

@@ -49,7 +49,7 @@ def deliver(args):
             _refuse_early(job, settings)
         job, result, ignored = _publish(job, settings) if job.mode == "pr" else _land(job, settings)
     result["warnings"] = warnings + result["warnings"]
-    result["waits_for"] = job.issue["author"] if landing.waits(job) else None
+    result["waits_for"] = verification.reporter_of(job.issue) if landing.waits(job) else None
     if job.auto:
         result["ignored_files"] = ignored
     of_worker = autoland.is_dispatched(meta) and worktrees.worker_in(root, root) is not None

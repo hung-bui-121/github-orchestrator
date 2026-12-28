@@ -107,7 +107,9 @@ def _comment(job, commit, report):
     if waits(job):
         note = " Issue vẫn mở, chờ người báo kiểm tra lại."
     elif job.issue and job.issue["kind"] in job.verify_kinds:  # and so somebody may wonder why this one does not wait
-        note = " Bug do agent tự phát hiện nên đóng luôn."
+        by_agent = text.origin_of(job.issue["labels"]) == text.AGENT
+        note = " Bug do agent tự phát hiện nên đóng luôn." if by_agent else \
+            " Người báo bug không còn tài khoản trên GitHub nên đóng luôn."
     return "%s\nĐã đưa vào nhánh `%s` trong commit %s.%s\n\n%s" % (COMMENT_MARKER % commit, job.base, commit, note, report)
 
 

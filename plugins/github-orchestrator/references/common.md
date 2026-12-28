@@ -150,7 +150,7 @@ Run `env check`. Remember `tmp_dir`, `account`, `repository`, `config`. Handle `
 
 | code | What to do |
 |---|---|
-| `gh_not_logged_in`, `account_not_logged_in` | The user logs in once per account, in their own terminal: `gh auth login --hostname github.com --git-protocol https --web`. Name the account they need. Then check again. |
+| `gh_not_logged_in`, `account_not_logged_in` | The user logs in once per account, in their own terminal: `gh auth login --hostname github.com --git-protocol https --web`. Name the account they need. Then check again. When `message` speaks of the variable `GH_TOKEN`: its token names no account; the user removes the variable and restarts Claude Code first. |
 | `account_choice_required` | `account list`, ask which account this repository uses (recommend the one with write permission), then `account use <login>`. Never `gh auth switch`. |
 | `account_conflict` | The variable `GH_TOKEN` on this computer belongs to another account than the one chosen for this repository. Name both. Either the user removes the variable and restarts Claude Code, or chooses the other account. Never decide for them. |
 | `no_write_permission`, `repo_not_accessible` | Name the account in use. Ask whether another account should be used, or whether the owner must grant access. Do not try accounts one after another. |

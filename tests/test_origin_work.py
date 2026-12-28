@@ -132,6 +132,15 @@ class PlanTest(DispatchTestCase):
         result = self.ok("dispatch", "plan")
         self.assertEqual(([item["number"] for item in result["ready"]], self.skipped(result)), ([6], {5: "issue_blocked"}))
 
+    def test_a_bug_whose_reporter_has_no_account_holds_back_as_any_other_does(self):
+        self.github.add_issue(2, labels=WAITING, author=None)                    # it waited already: finished for the others
+        self.github.add_issue(3, labels=["bug", "status:in-review"], author=None)  # in review, and nothing is merged
+        self.add_ready(5, blocked_by=[2])
+        self.add_ready(6, blocked_by=[3])
+        result = self.ok("dispatch", "plan")
+        self.assertEqual(([item["number"] for item in result["ready"]], self.skipped(result)), ([5], {6: "issue_blocked"}))
+        self.assertEqual(self.skipped(self.ok("dispatch", "plan", "--issue", 2)), {2: "issue_waits_for_verification"})
+
     def test_nothing_more_is_read_when_nothing_is_open(self):
         self.add_ready(5)
         self.assertEqual([item["number"] for item in self.ok("dispatch", "plan")["ready"]], [5])

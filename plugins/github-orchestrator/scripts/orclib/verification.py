@@ -7,6 +7,9 @@ knows. CLOSED and CLOSED_MERGED: the two after somebody, a version before 0.7, o
 away, closed the issue as completed; the second with `status:in-review`, as 0.6 left it, or in work or blocked with such a
 merge. A bug with `origin:agent` waits only when it says `status:needs-verify`.
 
+A bug whose reporter has no account any more closes with its fix, as a bug of an agent does: nobody could be asked. One that
+waited open already when the account went away waits on, for whoever may write to give the verdict with `issue verify`.
+
 A round of work on an issue ends when the issue is marked `status:ready` again or is reopened: a verdict "failed" does both,
 and so may anybody on GitHub.
 """
@@ -27,9 +30,9 @@ IN_REVIEW, IN_PROGRESS, BLOCKED, READY = "in-review", "in-progress", "blocked", 
 # The labels with which an issue may wait because of a merged pull request: the code is on the base branch whatever the label
 # says about the work. Without a status label, or with `ready`, an issue is not found by the one read of the list.
 WITH_MERGE = (IN_REVIEW, IN_PROGRESS, BLOCKED)
-# What may stand for the login where the account that reported an issue was deleted. GitHub's GraphQL gives no author at all,
-# its REST answers name the placeholder account "ghost", and gh, which fills in an author of its own, may print an empty login
-# or "app/", its mark for an app with no name behind it. Which of these `gh issue view` prints was not tried on GitHub.
+# What stands for the login where the account that reported an issue was deleted, besides no author at all, which is what
+# GitHub's GraphQL gives. `gh issue view --json author` prints {"is_bot": true, "login": "app/"} (gh 2.108): its mark for an
+# app, with no name behind it. GitHub's REST answers name the placeholder account "ghost". An empty login is nobody's either.
 NO_ACCOUNT = ("", "ghost", "app/")
 # What a verdict came to: `passed` never raises, so that the button can tell every one of them.
 DONE, CHANGED, NOT_REPORTER, NO_WRITE, NOT_DONE = "closed", "changed", "not_reporter", "no_write", "failed"
@@ -51,7 +54,13 @@ def forget():
 
 
 def waits_after_landing(issue, kinds):
-    """Whether the issue stays open for its reporter once its code is on the base branch."""
+    """Whether the issue stays open for its reporter once its code is on the base branch. Not when that account is gone:
+    nobody could be asked, so the issue closes with its fix."""
+    return _of_a_person(issue, kinds) and reporter_of(issue) is not None
+
+
+def _of_a_person(issue, kinds):
+    """Whether the issue is of a kind that is verified (kinds: `issue.verify`) and a person reported it, still there or not."""
     return issue["kind"] in kinds and text.origin_of(issue["labels"]) != text.AGENT
 
 
@@ -66,10 +75,10 @@ def form_of(issue, kinds, facts=None):
     closed = issue["state"] == "closed"
     if issue["status"] == text.NEEDS_VERIFY:
         return CLOSED if closed else OPEN
-    if issue["status"] not in WITH_MERGE or not waits_after_landing(issue, kinds):
+    if issue["status"] not in WITH_MERGE or not _of_a_person(issue, kinds):
         return None
-    if closed and issue["state_reason"] != "completed":
-        return None
+    if closed and (issue["state_reason"] != "completed" or reporter_of(issue) is None):
+        return None  # without a reporter it closed with its fix; open, it waited before the account went away
     if _needs_facts(issue) and not (facts and _merged_at(issue, facts)):
         return None
     return CLOSED_MERGED if closed else MERGED
@@ -160,10 +169,10 @@ def _look(root, issue, kinds=None, lenient=False):
         return form_of(issue, ()), None
     if issue["status"] not in WITH_MERGE or not issue["kind"] or text.origin_of(issue["labels"]) == text.AGENT:
         return None, None
-    if issue["state"] == "closed" and issue["state_reason"] != "completed":
+    if issue["state"] == "closed" and (issue["state_reason"] != "completed" or reporter_of(issue) is None):
         return None, None
     kinds = _kinds_for_one(root, lenient) if kinds is None else kinds
-    if not _needs_facts(issue) or not waits_after_landing(issue, kinds):
+    if not _needs_facts(issue) or not _of_a_person(issue, kinds):
         return form_of(issue, kinds), None
     facts = waitingfacts.of_issue(root, issue["number"])
     return form_of(issue, kinds, facts), facts
@@ -339,7 +348,8 @@ def _read_for_verdict(root, number):
 
 
 def _reported_by(issue, login):
-    return (reporter_of(issue) or "").lower() == login.lower()
+    reporter = reporter_of(issue)
+    return reporter is not None and reporter.lower() == login.lower()
 
 
 def _close(root, issue, done=None):

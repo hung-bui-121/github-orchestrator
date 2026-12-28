@@ -365,12 +365,12 @@ class FakeGh(object):
                 continue
             if words and not any(word in (issue["title"] + issue["body"]).lower() for word in words):
                 continue
-            found.append(select(issue, last(flags, "--json"), ISSUE_FIELDS))
+            found.append(select(as_gh_prints(issue), last(flags, "--json"), ISSUE_FIELDS))
         return found[:int(last(flags, "--limit", "30"))]
 
     def issue_view(self, args):
         (number,), flags = parse(args, ("--json",))
-        return select(self.issue(number), last(flags, "--json"), ISSUE_FIELDS)
+        return select(as_gh_prints(self.issue(number)), last(flags, "--json"), ISSUE_FIELDS)
 
     def issue_create(self, args):
         _, flags = parse(args, ("--title", "--body-file", "--label", "--milestone", "--assignee", "--attach"))
@@ -484,6 +484,12 @@ def note_labels(issue, labels, moment):
     issue.setdefault("labeled", []).extend({"createdAt": moment, "label": {"name": name}} for name in labels)
 
 
+def as_gh_prints(issue):
+    """gh fills in an author where GitHub has none, the mark of an app with no name: seen with gh 2.108 on an issue of an
+    account that was deleted. GraphQL, which the plugin asks by itself, has no author for it."""
+    return dict(issue, author=issue["author"] or {"is_bot": True, "login": "app/"})
+
+
 def reopen(issue, moment):
     """GitHub keeps when an issue was reopened, whoever did it and wherever."""
     issue.update(state="OPEN", stateReason="REOPENED", closedAt=None)
@@ -531,7 +537,7 @@ def related(issue):
 
 def new_issue(number, title="Issue", body="", labels=(), assignees=(), state="OPEN", milestone=None, author="alice",
               url=None, association="MEMBER", reason=""):
-    """author: None for an account that was deleted, where GitHub has no author any more."""
+    """author: None for an account that was deleted, where GitHub has no author any more (see `as_gh_prints`)."""
     return {"number": number, "title": title, "body": body, "state": state, "stateReason": reason,
             "closedAt": TIMESTAMP if state == "CLOSED" else None,
             "labels": [{"name": name} for name in labels], "assignees": [{"login": login} for login in assignees],

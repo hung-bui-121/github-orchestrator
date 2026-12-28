@@ -68,7 +68,7 @@ The user is often a tester who does not read code. Ask about what they saw, neve
 Used when `config.issue.verify` contains `bug`. Otherwise offer the setup skill once.
 
 A bug that a person reported stays OPEN when its fix has landed, and waits for that person (`reporter`, the author of the issue). A bug that Claude noticed by itself
-(`origin: agent`) closes with its fix, nobody checks it. The page has an entry "Chờ bạn kiểm tra" with the bugs that wait for the account of this computer, each with a
+(`origin: agent`) closes with its fix, nobody checks it; so does a bug whose reporter has deleted the GitHub account. The page has an entry "Chờ bạn kiểm tra" with the bugs that wait for the account of this computer, each with a
 button that closes it. The running `inbox wait` carries the button out by itself: nothing reaches you and you have nothing to do. In a full copy the entry is there
 from the first `inbox start`; in a lite clone it appears about a minute after the first session of the folder began, once `env check` has run there.
 
@@ -80,7 +80,8 @@ that waited and was closed and reopened by mistake. `issue status N --to=needs-v
 
 1. "Which bugs do I have to check?": `issue list --status=needs-verify --reported-by-me` first, as a table: number, title, severity, who fixed it, since when
    (`waiting.since`); say that the same list is on the page under "Chờ bạn kiểm tra". Without `--reported-by-me`: the bugs of everybody, with `reporter`. A bug that
-   landed in the last seconds may still be missing. `reporter: null`: the account that reported it was deleted, so it is on nobody's page; say so.
+   landed in the last seconds may still be missing. `reporter: null`: the account that reported it was deleted after the bug began to wait, so it is on nobody's page; say so, and that
+   somebody who can write verifies it in that person's place (step 3).
 2. For one bug: `issue get N`. Say how to reproduce it and what must happen now. The user tests; you cannot do that for them.
 3. Ask for the result on the page: options passed and failed, `"files": {"max": 10}` for new evidence and one field for what they saw:
    `"fields": [{"name": "seen", "label": "Bạn thấy gì?", "type": "lines"}]` (`type`: `text`, `lines` or `select` with `options`; `required`, `value`, `hint`).
