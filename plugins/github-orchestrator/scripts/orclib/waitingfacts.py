@@ -32,7 +32,7 @@ _LIST_QUERY = """query($owner: String!, $name: String!, $endCursor: String%%s) {
     issues(first: %d, after: $endCursor, orderBy: {field: UPDATED_AT, direction: DESC},
            filterBy: {%%slabels: [%s]}) {
       pageInfo { hasNextPage endCursor }
-      nodes { number title url state stateReason updatedAt closedAt author { login } milestone { title }
+      nodes { number title url state stateReason updatedAt closedAt author { __typename login } milestone { title }
         labels(first: 50) { nodes { name } } assignees(first: 10) { nodes { login } }
         %s } } } }""" % (PAGE_SIZE, ", ".join('"%s"' % label for label in LABELS), _TIMELINE)
 _ISSUE_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
@@ -70,8 +70,15 @@ def _command(root, query):
 
 def _issue(node):
     raw = dict(node, labels=node["labels"]["nodes"], assignees=node["assignees"]["nodes"])
-    # An account that was deleted has no login any more.
-    return dict(issues.summary(raw), author=(node["author"] or {}).get("login"), closed_at=node["closedAt"])
+    return dict(issues.summary(raw), author=_author(node["author"]), closed_at=node["closedAt"])
+
+
+def _author(author):
+    """As `issues.fetch_issue` gives it, so that one rule reads both: the login of a user, `issues.APP` in front of what is
+    none (GitHub names an app without it, as a user of that name would be called), None for an account that was deleted."""
+    if not author:
+        return None
+    return author["login"] if author["__typename"] == "User" else issues.APP + author["login"]
 
 
 def _facts(node):

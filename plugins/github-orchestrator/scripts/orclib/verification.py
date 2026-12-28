@@ -7,8 +7,9 @@ knows. CLOSED and CLOSED_MERGED: the two after somebody, a version before 0.7, o
 away, closed the issue as completed; the second with `status:in-review`, as 0.6 left it, or in work or blocked with such a
 merge. A bug with `origin:agent` waits only when it says `status:needs-verify`.
 
-A bug whose reporter has no account any more closes with its fix, as a bug of an agent does: nobody could be asked. One that
-waited open already when the account went away waits on, for whoever may write to give the verdict with `issue verify`.
+A bug whose reporter has no account any more, or that an app filed, closes with its fix, as a bug of an agent does: nobody
+could be asked. One that waits open all the same (the account went away later, or it waited before this rule) waits on, for
+whoever may write to give the verdict with `issue verify`.
 
 A round of work on an issue ends when the issue is marked `status:ready` again or is reopened: a verdict "failed" does both,
 and so may anybody on GitHub.
@@ -30,10 +31,8 @@ IN_REVIEW, IN_PROGRESS, BLOCKED, READY = "in-review", "in-progress", "blocked", 
 # The labels with which an issue may wait because of a merged pull request: the code is on the base branch whatever the label
 # says about the work. Without a status label, or with `ready`, an issue is not found by the one read of the list.
 WITH_MERGE = (IN_REVIEW, IN_PROGRESS, BLOCKED)
-# What stands for the login where the account that reported an issue was deleted, besides no author at all, which is what
-# GitHub's GraphQL gives. `gh issue view --json author` prints {"is_bot": true, "login": "app/"} (gh 2.108): its mark for an
-# app, with no name behind it. GitHub's REST answers name the placeholder account "ghost". An empty login is nobody's either.
-NO_ACCOUNT = ("", "ghost", "app/")
+# The placeholder account that GitHub's REST answers name where an account was deleted. Nobody can sign in as it.
+GHOST = "ghost"
 # What a verdict came to: `passed` never raises, so that the button can tell every one of them.
 DONE, CHANGED, NOT_REPORTER, NO_WRITE, NOT_DONE = "closed", "changed", "not_reporter", "no_write", "failed"
 # In the settings of the clone: `env check` has seen that the project verifies bugs, and has told its user the rule for them.
@@ -60,14 +59,23 @@ def waits_after_landing(issue, kinds):
 
 
 def _of_a_person(issue, kinds):
-    """Whether the issue is of a kind that is verified (kinds: `issue.verify`) and a person reported it, still there or not."""
+    """Whether the issue is of a kind that is verified (kinds: `issue.verify`) and no agent of this plugin found it: somebody
+    reported it, or an app did; whether anybody is left to ask is another question (`reporter_of`)."""
     return issue["kind"] in kinds and text.origin_of(issue["labels"]) != text.AGENT
 
 
 def reporter_of(issue):
-    """The login of who reported the issue, or None when that account is gone (see NO_ACCOUNT): then nobody is its reporter."""
+    """The login of the user who reported the issue, or None: nobody is the reporter of what an app filed, and of an issue
+    whose author's account was deleted. Only a user can sign in, see the page and press its button. `author` is as
+    `issues.fetch_issue` and `waitingfacts.fetch` give it: what is no user carries `issues.APP`, by its type on GitHub."""
     login = issue.get("author")
-    return None if login in NO_ACCOUNT else login
+    return None if not login or login == GHOST or login.startswith(issues.APP) else login
+
+
+def app_of(issue):
+    """The name of the app that filed the issue; None for a user, and where nothing is left of the author."""
+    login = issue.get("author") or ""
+    return (login[len(issues.APP):] or None) if login.startswith(issues.APP) else None
 
 
 def form_of(issue, kinds, facts=None):
@@ -203,6 +211,8 @@ def had_earlier_round(issue, kinds=()):
 def _found(root, kinds, reporter=None):
     """([(issue, form, Facts)], truncated, permission of the account) of what waits, as one read of GitHub tells it."""
     found, truncated, permission = waitingfacts.fetch(root, reporter)
+    if reporter:  # GitHub's filter is not taken at its word: for a login that names no account it gives what deleted ones filed
+        found = [item for item in found if _reported_by(item[0], reporter)]
     waiting = [(issue, form_of(issue, kinds, facts), facts) for issue, facts in found]
     return [item for item in waiting if item[1]], truncated, permission
 
@@ -313,19 +323,26 @@ def verify(args):
     verdict = _close(root, issue)
     reporter, warnings = verdict["reporter"], []
     if not _reported_by(issue, account.resolve(root).login):
-        said = "Bug #%d do %s báo." % (args.number, reporter) if reporter else \
-            "Người báo bug #%d không còn tài khoản trên GitHub." % args.number
-        warnings.append(warning("verified_by_other", said + " Bạn vừa xác nhận thay người đó.", reporter=reporter))
+        warnings.append(warning("verified_by_other", _said_for_other(issue), reporter=reporter))
     return dict(_outcome(verdict, PASSED, None, None, warnings), reporter=reporter, closed_now=verdict["closed_now"])
+
+
+def _said_for_other(issue):
+    number, reporter, app = issue["number"], reporter_of(issue), app_of(issue)
+    if app:
+        return "Bug #%d do ứng dụng %s báo, ứng dụng không tự kiểm tra lại được. Bạn vừa xác nhận thay." % (number, app)
+    if reporter:
+        return "Bug #%d do %s báo. Bạn vừa xác nhận thay người đó." % (number, reporter)
+    return "Người báo bug #%d không còn tài khoản trên GitHub. Bạn vừa xác nhận thay người đó." % number
 
 
 def passed(root, number, only_reporter=False):
     """The reporter says the fix works, by the button: close the issue when it is open and take its status label away, as
     `issue verify --result=passed` does (see `_close`). Returns {"number", "url", "outcome", "closed_now", "state", "status",
     "reporter", "assignees", "cause", "message"} and never raises an OrcError. only_reporter: do nothing for a bug that
-    somebody else reported, or whose reporter has no account any more. Nothing is tried twice: an issue that is closed and
-    still has its label waits on, in a closed form, and the next verdict finishes it; such an outcome is NOT_DONE with
-    `closed_now`, so that nobody is told that nothing was closed."""
+    somebody else reported, that an app filed, or whose reporter has no account any more. Nothing is tried twice: an issue
+    that is closed and still has its label waits on, in a closed form, and the next verdict finishes it; such an outcome is
+    NOT_DONE with `closed_now`, so that nobody is told that nothing was closed."""
     done = []
     try:
         issue, form, _ = _read_for_verdict(root, number)

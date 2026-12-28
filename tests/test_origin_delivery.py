@@ -95,6 +95,28 @@ class DirectTest(OriginCase):
         self.assertEqual((self.ok("issue", "get", 7)["issue"]["status"], self.ok("issue", "list", "--status", "needs-verify")["issues"]),
                          (None, []))
 
+    def test_a_bug_that_an_app_filed_is_closed(self):
+        """An app never sees the page nor presses its button."""
+        self.begin_bug(author="renovate", author_type="Bot")
+        self.change()
+        result = self.ok("submit", "deliver")
+        self.assertEqual((result["issue_closed"], result["issue_status"], result["waits_for"]), (True, None, None))
+        self.assertEqual(self.last_message(), SUBJECT + "\n\nCloses #7")
+        issue = self.github.issue(7)
+        self.assertEqual((issue["state"], self.github.labels_of(7)), ("CLOSED", ["bug"]))
+        self.assertIn("\nĐã đưa vào nhánh `main` trong commit %s. Bug do một ứng dụng báo, không ai kiểm tra lại được, nên "
+                      "đóng luôn.\n" % result["commit"], issue["comments"][0]["body"])
+        shown = self.ok("issue", "get", 7)["issue"]
+        self.assertEqual((shown["author"], shown["reporter"], shown["status"]), ("app/renovate", None, None))
+
+    def test_a_person_named_like_an_app_is_waited_for(self):
+        self.begin_bug(author="renovate-bot")
+        self.change()
+        result = self.ok("submit", "deliver")
+        self.assertEqual((result["issue_closed"], result["issue_status"], result["waits_for"]), (False, "needs-verify", "renovate-bot"))
+        self.assertEqual((self.last_message(), self.github.issue(7)["state"]), (SUBJECT + "\n\nRefs #7", "OPEN"))
+        self.assertEqual(self.ok("issue", "list", "--status", "needs-verify")["issues"][0]["reporter"], "renovate-bot")
+
     def test_a_kind_that_is_not_verified_is_worded_as_before(self):
         self.begin()
         self.assertEqual(self.change()["subject"], "feat: #12 Thêm nút")
@@ -191,6 +213,17 @@ class PullRequestTest(OriginCase):
         self.assertEqual((self.ok("issue", "get", 7)["issue"]["status"], self.ok("issue", "list", "--status", "needs-verify")["issues"]),
                          ("in-review", []))
         self.fails("not_waiting_for_verification", "issue", "verify", 7, "--result", "passed")
+
+    def test_a_bug_that_an_app_filed_is_closed_by_the_merge(self):
+        self.begin_bug(author="github-actions", author_type="Bot")
+        self.change()
+        result = self.ok("submit", "deliver")
+        self.assertEqual((result["title"], result["waits_for"]), (SUBJECT, None))
+        body = self.pulls()[0]["body"]
+        self.assertEqual((body.count("Closes #7\n"), body.count("Refs")), (1, 0))
+        self.github.merge_pull(BRANCH, closes=7)
+        self.assertEqual((self.ok("issue", "get", 7)["issue"]["status"], self.ok("issue", "list", "--status", "needs-verify")["issues"]),
+                         ("in-review", []))
 
     def test_the_line_follows_the_origin_at_every_delivery(self):
         self.begin_bug(AGENT)

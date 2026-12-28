@@ -314,13 +314,14 @@ class FakeGh(object):
         size = int(re.search(r"issues\(first: (\d+), after: \$endCursor, orderBy: \{field: UPDATED_AT, direction: DESC\}", query).group(1))
         wanted = re.findall(r'"([^"]+)"', re.search(r"labels: \[([^\]]*)\]", query).group(1))
         assert ("createdBy: $reporter" in query) == ("reporter" in values), values  # an empty reporter was never tried on GitHub
+        assert "author { __typename login }" in query, query  # an app is named as a user of that name would be
         found = [issue for issue in repo["issues"].values()
                  if "/pull/" not in issue["url"] and set(wanted) & {label["name"] for label in issue["labels"]}
-                 and ("reporter" not in values or values["reporter"] == (issue["author"] or {}).get("login"))]
+                 and ("reporter" not in values or self.created_by(issue, values["reporter"]))]
         found.sort(key=lambda issue: (issue["updatedAt"], issue["number"]), reverse=True)
         start = int(values.get("endCursor", 0))
-        nodes = [dict({key: issue[key] for key in ("number", "title", "url", "state", "updatedAt", "closedAt", "author",
-                                                   "milestone")},
+        nodes = [dict({key: issue[key] for key in ("number", "title", "url", "state", "updatedAt", "closedAt", "milestone")},
+                      author=issue["author"] and dict(issue["author"], __typename=kind_of(issue["author"])),
                       stateReason=issue["stateReason"] or None, labels={"nodes": issue["labels"]},
                       assignees={"nodes": issue["assignees"]}, timelineItems={"nodes": timeline(issue)})
                  for issue in found[start:start + size]]
@@ -345,6 +346,14 @@ class FakeGh(object):
     def label_create(self, args):
         (name,), _ = parse(args, ("--color", "--description"))
         self.repo()["labels"].append(name)
+
+    def created_by(self, issue, login):
+        """GitHub's `createdBy`, as seen there: the issues of the user with that login, none of an app with that name; and
+        for a login that names no account, those that have no author any more."""
+        author = issue["author"]
+        if login not in self.state["accounts"]:
+            return author is None
+        return author is not None and kind_of(author) == "User" and author["login"] == login
 
     def issue_list(self, args):
         _, flags = parse(args, ("--state", "--limit", "--json", "--label", "--assignee", "--milestone", "--search",
@@ -484,10 +493,19 @@ def note_labels(issue, labels, moment):
     issue.setdefault("labeled", []).extend({"createdAt": moment, "label": {"name": name}} for name in labels)
 
 
+def kind_of(author):
+    """GitHub's `__typename` of an author: "User" unless the issue was made as another (see `new_issue`)."""
+    return author.get("__typename", "User")
+
+
 def as_gh_prints(issue):
-    """gh fills in an author where GitHub has none, the mark of an app with no name: seen with gh 2.108 on an issue of an
-    account that was deleted. GraphQL, which the plugin asks by itself, has no author for it."""
-    return dict(issue, author=issue["author"] or {"is_bot": True, "login": "app/"})
+    """The author as gh 2.108 was seen to print it: a user with an id; what is no user, an app, as `is_bot` with `app/` in
+    front of its name; and where GitHub has no author at all (an account that was deleted) as an app with no name. GraphQL,
+    which the plugin asks by itself, gives the type and the bare name, or no author."""
+    author = issue["author"]
+    if author and kind_of(author) == "User":
+        return dict(issue, author={"id": "U_" + author["login"], "is_bot": False, "login": author["login"], "name": ""})
+    return dict(issue, author={"is_bot": True, "login": "app/" + (author["login"] if author else "")})
 
 
 def reopen(issue, moment):
@@ -536,15 +554,22 @@ def related(issue):
 
 
 def new_issue(number, title="Issue", body="", labels=(), assignees=(), state="OPEN", milestone=None, author="alice",
-              url=None, association="MEMBER", reason=""):
-    """author: None for an account that was deleted, where GitHub has no author any more (see `as_gh_prints`)."""
+              url=None, association="MEMBER", reason="", author_type="User"):
+    """author: None for an account that was deleted, where GitHub has no author any more (see `as_gh_prints`). author_type:
+    "Bot" for an issue that an app filed; author is its name then, as GraphQL gives it ("renovate")."""
     return {"number": number, "title": title, "body": body, "state": state, "stateReason": reason,
             "closedAt": TIMESTAMP if state == "CLOSED" else None,
             "labels": [{"name": name} for name in labels], "assignees": [{"login": login} for login in assignees],
-            "milestone": {"title": milestone} if milestone else None, "author": {"login": author} if author is not None else None,
+            "milestone": {"title": milestone} if milestone else None, "author": _author(author, author_type),
             "association": association, "url": url or "https://github.com/acme/demo/issues/%d" % number, "createdAt": TIMESTAMP,
             "updatedAt": TIMESTAMP, "comments": [], "parent": None, "subIssues": {"nodes": [], "totalCount": 0},
             "blockedBy": {"nodes": [], "totalCount": 0}}
+
+
+def _author(login, kind):
+    if login is None:
+        return None
+    return {"login": login} if kind == "User" else {"login": login, "__typename": kind}
 
 
 def new_pull(number, base, head, title="PR", body="", state="OPEN", cross=False, created=TIMESTAMP):

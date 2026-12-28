@@ -7,6 +7,9 @@ from .core import OrcError
 
 SUMMARY_FIELDS = "number,title,state,stateReason,labels,assignees,milestone,url,updatedAt"
 DETAIL_FIELDS = SUMMARY_FIELDS + ",body,author,createdAt,closedAt,comments,parent,subIssues,blockedBy"
+# gh's mark in front of the login of an author that is no user: `app/renovate` for an app; with nothing behind it there is no
+# author at all, which is what is left of an account that was deleted. No login of a user can hold a slash.
+APP = "app/"
 
 
 def issue_number(value):
@@ -39,10 +42,18 @@ def relations(raw):
             "blocked_by": [_related(item) for item in raw["blockedBy"]["nodes"]]}
 
 
+def _author(raw):
+    """The login of who wrote an issue, as gh prints it; None without an author. gh tells by `is_bot` that the author is no
+    user and writes APP in front of the login then. Should it ever leave the mark out, it is written here: the mark, and not
+    how a name looks, tells everybody after this what kind of author it is."""
+    login = (raw or {}).get("login")
+    return APP + login if login is not None and raw.get("is_bot") and not login.startswith(APP) else login
+
+
 def _details(raw):
     result = dict(summary(raw), **relations(raw))
     result.update({
-        "body": raw["body"], "author": (raw["author"] or {}).get("login"),  # none: the account was deleted
+        "body": raw["body"], "author": _author(raw["author"]),
         "created_at": raw["createdAt"], "closed_at": raw["closedAt"],
         "comments": [{"author": item["author"]["login"], "association": item["authorAssociation"],
                       "created_at": item["createdAt"], "body": item["body"], "url": item["url"]}

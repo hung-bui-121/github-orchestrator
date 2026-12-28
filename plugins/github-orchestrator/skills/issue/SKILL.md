@@ -56,6 +56,6 @@ between them. After confirmation create them with `--parent=<N>` and `--blocked-
 `issue edit N` (also `--severity`, `--add-assignee LOGIN`; names: `issue people`), `issue status N --to=ready|in-progress|in-review|blocked|none`, `issue comment N --body-file=...`,
 `issue close N --reason=completed|not-planned`. Confirm before closing an issue, changing someone else's assignment or replacing a
 body. Work that was submitted closes its issue by itself, except a bug that waits for its reporter: that one stays open until the reporter has checked it (bug skill,
-"Verify"). A bug whose reporter has no GitHub account any more (`reporter: null` in `issue get`) waits for nobody and closes with its fix. `issue edit N --origin=person`: a bug marked as found by an agent was reported by a person after all; there is no way back.
+"Verify"). A bug that an app filed, or whose reporter has no GitHub account any more (`reporter: null` in `issue get`), waits for nobody and closes with its fix. `issue edit N --origin=person`: a bug marked as found by an agent was reported by a person after all; there is no way back.
 
 To have an issue done, use the dispatch skill; to work on it in this folder, the start skill.

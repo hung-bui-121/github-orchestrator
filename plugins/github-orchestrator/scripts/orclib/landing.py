@@ -102,14 +102,21 @@ def waits(job):
     return job.final_status == text.NEEDS_VERIFY
 
 
+def _why_closed(issue):
+    """For a bug of a kind that is verified, and that nobody is asked about."""
+    if text.origin_of(issue["labels"]) == text.AGENT:
+        return "Bug do agent tự phát hiện nên đóng luôn."
+    if verification.app_of(issue):
+        return "Bug do một ứng dụng báo, không ai kiểm tra lại được, nên đóng luôn."
+    return "Người báo bug không còn tài khoản trên GitHub nên đóng luôn."
+
+
 def _comment(job, commit, report):
     note = ""
     if waits(job):
         note = " Issue vẫn mở, chờ người báo kiểm tra lại."
     elif job.issue and job.issue["kind"] in job.verify_kinds:  # and so somebody may wonder why this one does not wait
-        by_agent = text.origin_of(job.issue["labels"]) == text.AGENT
-        note = " Bug do agent tự phát hiện nên đóng luôn." if by_agent else \
-            " Người báo bug không còn tài khoản trên GitHub nên đóng luôn."
+        note = " " + _why_closed(job.issue)
     return "%s\nĐã đưa vào nhánh `%s` trong commit %s.%s\n\n%s" % (COMMENT_MARKER % commit, job.base, commit, note, report)
 
 

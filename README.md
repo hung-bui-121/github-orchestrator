@@ -138,8 +138,8 @@ Khi đã bật, ai thấy lỗi thì người đó xác nhận lỗi đã hết:
 - **Bug Claude tự thấy** trong lúc làm việc (Claude hỏi, bạn đồng ý cho tạo) mang label `origin:agent`. Sửa xong là đóng luôn, không ai phải kiểm tra.
 - **Bug do người báo** sửa xong vẫn **mở** và chờ chính người báo, tức người đã tạo issue. Đó là mọi bug còn lại: phiếu "Báo lỗi", lỗi bạn kể trong chat,
   issue tạo trên github.com, bug có từ trước bản 0.7.
-- **Ngoại lệ:** người báo không còn tài khoản GitHub thì không ai kiểm tra được, nên bug đó cũng đóng luôn khi bản sửa vào. Bug đã đang chờ từ trước khi
-  tài khoản mất thì ai có quyền ghi lên repo nhắn Claude "bug 20 đạt rồi" để xác nhận thay.
+- **Ngoại lệ:** bug do một ứng dụng hay tích hợp tạo ra (ví dụ GitHub Actions), và bug mà người báo không còn tài khoản GitHub, thì không ai kiểm tra được,
+  nên cũng đóng luôn khi bản sửa vào. Bug như vậy đã đang chờ từ trước thì ai có quyền ghi lên repo nhắn Claude "bug 20 đạt rồi" để xác nhận thay.
 
 **Mục "Chờ bạn kiểm tra" trên trang câu hỏi.** Mỗi dự án có thêm mục này. Nó liệt kê bug do chính bạn báo đã sửa xong, bug chờ lâu nhất đứng đầu. Mục có số
 riêng; số trên thẻ trình duyệt vẫn chỉ đếm câu Claude đang hỏi bạn.
@@ -178,8 +178,8 @@ phiên đầu tiên của một thư mục bản lite, mục "Chờ bạn kiểm
 đạt: đưa code thẳng vào nhánh chính, mở pull request (kể cả làm lại issue trước khi pull request được merge, và chuỗi đạt, mở lại, làm lại, không còn trong
 danh sách), bug do Claude tạo, và bản lite kể cả một lần bấm nút. Chưa được chạy thử: account GitHub thứ hai (thành
 viên chỉ thấy bug do mình báo, và việc xác nhận thay người khác), máy có nhiều account trên GitHub thật, macOS, repo lớn, trường hợp một bug có pull request
-thứ hai trên GitHub thật, việc mở lại issue bằng nút "Reopen" trên github.com (mới thử bằng lệnh `gh`), và bug của người báo không còn tài khoản trên
-GitHub thật.
+thứ hai trên GitHub thật, việc mở lại issue bằng nút "Reopen" trên github.com (mới thử bằng lệnh `gh`), và bug của ứng dụng hoặc của người báo không còn tài khoản
+trên GitHub thật.
 
 ## Đội worker
 
