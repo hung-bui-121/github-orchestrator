@@ -106,8 +106,8 @@ def _why_closed(issue):
     """For a bug of a kind that is verified, and that nobody is asked about."""
     if text.origin_of(issue["labels"]) == text.AGENT:
         return "Bug do agent tự phát hiện nên đóng luôn."
-    if verification.app_of(issue):
-        return "Bug do một ứng dụng báo, không ai kiểm tra lại được, nên đóng luôn."
+    if verification.app_of(issue):  # an app, or a mannequin of an import: gh marks both the same
+        return "Tác giả issue không phải người dùng GitHub, không ai kiểm tra lại được, nên đóng luôn."
     return "Người báo bug không còn tài khoản trên GitHub nên đóng luôn."
 
 

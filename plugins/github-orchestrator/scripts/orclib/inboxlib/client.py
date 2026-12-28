@@ -6,19 +6,22 @@ import http.client
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import time
 
 from .. import VERSION
 from ..core import OrcError, read_json, write_json
+from . import browser
 from .hub import LONG_POLL_SECONDS
 from .runfiles import HANDOVER_NAME, INFO_NAME, acquire_lock, handed_over, user_folder
 from .server import APP, FIRST_PROTOCOL, PROTOCOL, TOKEN_HEADER
+from .store import MESSAGE
 
 SCRIPTS_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 LOG_NAME = "server.log"
-OPEN_ENV = "ORC_INBOX_OPEN"  # "0": never open a browser (tests, machines without a desktop)
+# The server runs isolated (-I): it loads code from Python itself and from this plugin, and from nowhere that other
+# programs can write to, like the folder it runs in. That switch also ignores PYTHONPATH, so the plugin is named here.
+SERVER_CODE = "import sys; sys.path.insert(0, sys.argv[1]); from orclib.inboxlib import server; server.main(sys.argv[2])"
 
 CONNECT_TIMEOUT = 0.3  # a listening local port accepts at once; Windows takes 2 s to refuse a closed one
 PING_TIMEOUT = 2
@@ -26,7 +29,6 @@ CALL_TIMEOUT = 15
 START_TIMEOUT = 15
 STOP_TIMEOUT = 5
 REPLACE_TIMEOUT = 10
-BROWSER_TIMEOUT = 5
 POLL_SECONDS = 0.05
 
 
@@ -124,7 +126,8 @@ def start(project):
 
 def _join(project, launch=False, open_page=False):
     client, launched = _server(project, launch)
-    state = client.call("register", dict(project.details(), session=project.session, pid=project.pid, open_page=open_page))
+    state = client.call("register", dict(project.details(), session=project.session, pid=project.pid, open_page=open_page,
+                                         opener=browser.opener()))
     client.project = state["project"]
     return client, launched, state
 
@@ -204,29 +207,16 @@ def _not_writable(folder, error):
                                                 "quyền ghi." % folder, path=folder, details=type(error).__name__)
 
 
-def _popen(command, **options):
-    """Start a process that outlives this command and never shows a console window."""
-    if os.name != "nt":
-        return subprocess.Popen(command, start_new_session=True, **options)
-    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-    try:
-        # A terminal may put its children in a job that is killed with it.
-        return subprocess.Popen(command, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
-    except OSError:
-        return subprocess.Popen(command, creationflags=flags, **options)
-
-
 def spawn(folder):
-    env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [SCRIPTS_DIR, env.get("PYTHONPATH")]))
     try:
         log = open(os.path.join(folder, LOG_NAME), "wb")
     except OSError as error:
         raise _not_writable(folder, error)
     with log:
         # Not in a project folder: on Windows a running process would keep it from being deleted.
-        return _popen([sys.executable, "-m", __package__ + ".server", folder], cwd=tempfile.gettempdir(), env=env,
-                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log)
+        return browser.popen_detached(browser.isolated_python() + ["-c", SERVER_CODE, SCRIPTS_DIR, folder],
+                                      cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=log)
 
 
 def _launch(folder):
@@ -264,29 +254,14 @@ def stop(project):
     return True
 
 
-def open_browser(url):
-    """True when a browser was asked to show the page. In its own process: some browsers print to stdout or block."""
-    if os.environ.get(OPEN_ENV) == "0":
-        return False
-    code = "import sys, webbrowser; sys.exit(not webbrowser.open(sys.stdin.read()))"
-    try:
-        process = _popen([sys.executable, "-c", code], cwd=tempfile.gettempdir(), stdin=subprocess.PIPE,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        process.communicate(url.encode("ascii"), BROWSER_TIMEOUT)
-        return process.returncode == 0
-    except subprocess.TimeoutExpired:
-        return True  # a browser running in the foreground
-    except OSError:
-        return False
-
-
 def wait(project, waiter):
-    """Poll until there is something to report; follows the server to its new port when it was restarted."""
+    """Poll until there is something to report; follows the server to its new port when it was restarted. `takes`: this
+    command knows what a message of the user is; a server from before them ignores the word."""
     client, first = require(project), True
     while True:
         try:
             result = client.call("wait", {"session": project.session, "pid": project.pid, "waiter": waiter,
-                                          "first": first},
+                                          "first": first, "takes": [MESSAGE]},
                                  timeout=LONG_POLL_SECONDS + CALL_TIMEOUT)
         except ServerGone as gone:
             client = _successor(project, gone.replacing)

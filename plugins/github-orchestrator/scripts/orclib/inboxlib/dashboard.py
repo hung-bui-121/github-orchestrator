@@ -11,7 +11,8 @@ import threading
 import time
 
 from ..core import OrcError
-from . import history
+from . import browser, history
+from .control import TICKET_PREFIX, Control
 from .hub import TICK_SECONDS, Hub
 from .runfiles import Claim, locked
 from .sessions import Sessions, process_stamp
@@ -19,7 +20,7 @@ from .store import Saved, Store
 from .userfiles import ENDED, OPEN, THEMES, KnownProjects, Settings, shown
 
 HEARTBEAT_SECONDS = 15
-PAGE_OPENING_SECONDS = 15   # a page that was just opened needs a moment before it connects
+PAGE_OPENING_SECONDS = 15   # a page that was just opened needs a moment before it connects, and trades in its ticket
 TICKET_SECONDS = 10 * 60
 MAX_PAGES = 4               # browsers allow six connections per server; streams must leave room for sending answers
 FIRST_PROJECT_SECONDS = 60  # whoever started the server registers a project at once, unless it was killed
@@ -56,8 +57,16 @@ class Dashboard:
     """Shared by all connections. Public methods take the lock themselves. It is never held while files of a project are
     touched (see Hub); what nobody waits for goes to `background`, never twice at once for one project."""
 
-    def __init__(self, folder, build="", clock=time.monotonic, now=time.time, probe=process_stamp, background=_in_background):
+    def __init__(self, folder, build="", clock=time.monotonic, now=time.time, probe=process_stamp, background=_in_background,
+                 open_url=browser.open_url):
         self.build, self.clock, self.now, self.probe, self.background = build, clock, now, probe, background
+        self.open_url = open_url
+        self.can_open = browser.may_open()  # the server may start a browser: as it was started, for all of its life
+        self.control = Control(clock)       # which pages may act for the user; guarded by `changed`
+        self.sent_with = {}                 # (project, message) -> `key_id` of the page key that sent it: in memory only
+        self.revoked_keys = set()           # `key_id` of every key that was taken away because its ticket came twice
+        self.alarm_since = None             # when that last happened, as the pages are told
+        self.alarm_reached = 0              # how many messages of such keys Claude had by then; until the user has read it
         self.settings, self.known = Settings(folder), KnownProjects(folder, now)
         self.address = {}       # what commands need to reach this server; set by server.Server
         self.changed = threading.Condition()
@@ -81,8 +90,8 @@ class Dashboard:
 
     # --- projects ---
 
-    def register(self, details, session="", pid=None, open_page=False):
-        """Open a project, or find it open. `details`: directory, name, repository, folder."""
+    def register(self, details, session="", pid=None, open_page=False, opener=None):
+        """Open a project, or find it open. `details`: directory, name, repository, folder. `opener`: see `_page_for`."""
         if not os.path.isabs(details["directory"]):
             raise OrcError("bad_request", "`directory` phải là đường dẫn đầy đủ.")
         project = self.known.identify(details["directory"])
@@ -101,10 +110,9 @@ class Dashboard:
         wanted, verify_wanted = on_github and hub.wants_people(), on_github and hub.verify_wanted()
         with self.changed:
             if open_page:  # `inbox start`: the only command that passes these on, the damaged store once
-                result.update(page_ticket=self._claim_page(), recovered_from=hub.store.recovered_from, people_wanted=wanted,
-                              verify_wanted=verify_wanted)
+                result.update(recovered_from=hub.store.recovered_from, people_wanted=wanted, verify_wanted=verify_wanted)
                 hub.store.recovered_from = None
-            return dict(result, project=project)
+        return dict(result, **self._page_for(opener), project=project) if open_page else dict(result, project=project)
 
     def reopen(self, handed_over):
         """Take back the projects of the server before this one: all of them when it was replaced. After a crash only those
@@ -205,10 +213,9 @@ class Dashboard:
                                project=project)
             return self.hubs[project]
 
-    def ask(self, project, *args):
+    def ask(self, project, *args, opener=None):
         result = self.hub(project).ask(*args)
-        with self.changed:
-            return dict(result, page_ticket=self._claim_page())
+        return dict(result, **self._page_for(opener))
 
     def session_end(self, project, session, pid=None):
         self.hub(project).session_end(session, pid)
@@ -361,25 +368,169 @@ class Dashboard:
         with self.changed:
             return self.tickets.pop(ticket, 0) > self.clock()
 
-    def _claim_page(self):
-        """A ticket when the caller should open the browser: no page is connected and none is on its way.
+    def sign_in(self, ticket):
+        """What a page gets for the code in its address, once: the token, and with a control ticket the key that lets
+        it act for the user. A page whose address went through a command is told that it will never have one: `view_only`
+        is kept by the page; the server cannot tell the tabs apart. None for a code that is not good, or not good any
+        more; a control ticket that comes a second time is an error of its own, so that the tab which was robbed of it
+        can say so."""
+        if not ticket.startswith(TICKET_PREFIX):
+            return {"token": self.address["token"], "view_only": True} if self.redeem(ticket) else None
+        with self.changed:
+            key = self.control.redeem(ticket)
+            revoked, self.control.revoked = self.control.revoked, []
+            if revoked:
+                self.revoked_keys.update(revoked)
+                self.alarm_since = self.now()
+                barred = self._bar_revoked()
+                self._publish()  # every page says that the code was used twice
+        if revoked:
+            self._settle_barred(barred)
+            raise OrcError("ticket_reused", "Mã mở trang này đã được dùng rồi, nên thẻ này không được bật điều khiển.")
+        return {"token": self.address["token"], "page_key": key} if key else None
 
-        The address of a page is visible to other programs while the browser starts, so it carries a code that works
-        once instead of the token.
+    def _bar_revoked(self):
+        """Called with the lock held. No `wait` hands out a message that a revoked key sent, from this moment on. Returns
+        the hubs that have to write it down: `_settle_barred`, without the lock."""
+        found = {}
+        for (project, message), key in list(self.sent_with.items()):
+            if key in self.revoked_keys:
+                found.setdefault(project, []).append(message)
+                del self.sent_with[project, message]
+        hubs = [(self.hubs[project], messages) for project, messages in found.items() if project in self.hubs]
+        self.alarm_reached += sum(hub.bar(messages) for hub, messages in hubs)
+        return [hub for hub, _ in hubs]
+
+    def _settle_barred(self, hubs):
+        for hub in hubs:
+            self.background(hub.settle_barred)
+
+    def acknowledge(self):
+        """The user has read that a code was used twice. Only an armed page gets here, see server.FOR_ARMED_PAGES: a
+        program that stole a code must not be able to wipe the trace."""
+        with self.changed:
+            self.control.acknowledge()
+            self.alarm_since, self.alarm_reached = None, 0
+            self._publish()
+
+    def send_message(self, project, text, window, key, send_id=""):
+        """A message of the user from an armed page. Remembers which key sent it, for the day that key is taken away: as
+        long as the message is kept, also when Claude is through with it by then."""
+        hub = self.hub(project)
+        sent = hub.send_message(text, window, send_id)
+        with self.changed:
+            kept = {(name, message["id"]) for name, other in self.hubs.items() for message in other.store.messages()}
+            self.sent_with = {entry: key_id for entry, key_id in self.sent_with.items() if entry in kept}
+            self.sent_with.setdefault((project, sent["id"]), self.control.key_id(key))
+            barred = self._bar_revoked()  # the key may have been taken away while the message was written
+            if barred:
+                self._publish()
+        self._settle_barred(barred)
+        return sent
+
+    def is_armed(self, key):
+        """This request comes from a page that may act for the user."""
+        with self.changed:
+            self._let_closed_pages_go()
+            return self.control.is_armed(key)
+
+    def _let_closed_pages_go(self):
+        """A key lives on for a moment after its last stream: from when the tab was closed, not from when a heartbeat
+        found that out."""
+        for page in self.pages:
+            if hung_up(page.connection):
+                self.control.detach(page)
+
+    def lock(self):
+        """No page may act for the user any more, until one is armed again."""
+        with self.changed:
+            self.control.lock()
+            self._publish()
+
+    def open_control_page(self):
+        """Show the page in the browser of this machine, as one that may act for the user: "opened" or "failed".
+
+        Only the server does this, with its own environment, and it tells nobody the address: a command could be run by
+        any session, and whoever has the address of the page that may write to Claude is the user. Nothing that a command
+        sends ever reaches the process that gets the address.
         """
+        with self.changed:
+            ticket = self.control.new_ticket()
+        return "opened" if self._show_control(ticket) else "failed"
+
+    def _show_control(self, ticket):
+        """Without the lock: a browser may take seconds. A ticket whose browser did not open is forgotten at once, so
+        that the next try does not wait for a tab that never comes."""
+        opened = self.open_url("http://127.0.0.1:%d/#%s" % (self.address["port"], ticket))
+        if not opened:
+            with self.changed:
+                self.control.drop(ticket)
+        return opened
+
+    def arm_from_page(self):
+        """The button "Bật điều khiển" of a page that has no key: a second tab opens, gets one and hands it over. Not
+        while a tab that was opened a moment ago still has to trade in its ticket: two presses at once open one tab."""
+        with self.changed:
+            self._require_running()
+            if not self.can_open:
+                raise OrcError("control_unavailable", "Máy này không tự mở được trình duyệt nên không bật được điều khiển "
+                                                      "từ trang. Nhắn tin và duyệt quyền vẫn làm được trong Claude Code.")
+            if self.control.outstanding(PAGE_OPENING_SECONDS):
+                raise OrcError("control_busy", "Một thẻ điều khiển vừa được mở và chưa kết nối xong. Hãy chờ vài giây rồi "
+                                               "bấm lại.")
+            ticket = self.control.new_ticket()
+        if not self._show_control(ticket):
+            raise OrcError("control_open_failed", "Chưa mở được trình duyệt trên máy này nên chưa bật được điều khiển. Hãy "
+                                                  "bấm lại. Nếu vẫn không được, hãy nhắn tin và duyệt quyền trong Claude Code.")
+        return {"opened": True}
+
+    def _page_for(self, opener):
+        """What `inbox start` and `inbox ask` learn about the page, see commands._show.
+
+        opener None: a plugin from before 0.7, which opens the browser itself: a ticket when it should, as ever.
+        "server": this server opens it, when it may. "none": the command may not (ORC_INBOX_OPEN=0), and so nobody does.
+        Then `page` says what became of it, and only "failed" comes with a ticket: one for a page that can look and
+        answer, and never act for the user. With "server" the command opens that page itself now, and says so when it
+        could not (`page_failed`); with "none" the next command has to try again.
+        """
+        with self.changed:
+            if opener is None:
+                return {"page_ticket": self._claim_page()}
+            if not self._page_wanted():
+                return {"page": "connected", "page_ticket": None}
+            self.page_opened_at = self.clock()
+        if opener == "server" and self.can_open and self.open_control_page() == "opened":
+            return {"page": "opened", "page_ticket": None}
+        with self.changed:
+            if opener == "none":
+                self.page_opened_at = None
+            return {"page": "failed", "page_ticket": self._view_ticket()}
+
+    def _page_wanted(self):
+        """No page is connected and none is on its way."""
         if any(not page.paused and not hung_up(page.connection) for page in self.pages):
-            return None
+            return False
+        return self.page_opened_at is None or self.clock() - self.page_opened_at >= PAGE_OPENING_SECONDS
+
+    def _view_ticket(self):
+        """The address of a page is visible to other programs while the browser starts, so it carries a code that works
+        once instead of the token."""
         now = self.clock()
-        if self.page_opened_at is not None and now - self.page_opened_at < PAGE_OPENING_SECONDS:
-            return None
-        self.page_opened_at = now
         self.tickets = {ticket: expires for ticket, expires in self.tickets.items() if expires > now}
         ticket = secrets.token_urlsafe(24)
         self.tickets[ticket] = now + TICKET_SECONDS
         return ticket
 
-    def stream(self, connection, write):
-        """Send the whole state now and after every change, until the page goes away or the server stops."""
+    def _claim_page(self):
+        """A ticket when the caller should open the browser: no page is connected and none is on its way."""
+        if not self._page_wanted():
+            return None
+        self.page_opened_at = self.clock()
+        return self._view_ticket()
+
+    def stream(self, connection, write, key=""):
+        """Send the whole state now and after every change, until the page goes away or the server stops. `key`: the
+        page key of an armed tab; its stream is what keeps the key alive."""
         page = Page(connection)
         with self.changed:
             self.pages = [p for p in self.pages if not hung_up(p.connection)]
@@ -387,6 +538,8 @@ class Dashboard:
             for oldest in active[:max(0, len(active) - MAX_PAGES + 1)]:
                 oldest.paused = True
             self.pages.append(page)
+            if key:
+                self.control.attach(key, page)
             self.changed.notify_all()
         seen = None
         try:
@@ -401,7 +554,7 @@ class Dashboard:
                     elif page.paused:
                         message = {"type": "paused"}
                     elif seen != self.version:
-                        seen, message = self.version, self._state()
+                        seen, message = self.version, dict(self._state(), armed=self.control.is_armed(key))
                     else:
                         message = None  # heartbeat: finds out about pages that vanished without closing
                 write((json.dumps(message, ensure_ascii=False) if message else "").encode("utf-8") + b"\n")
@@ -410,6 +563,7 @@ class Dashboard:
         finally:
             with self.changed:
                 self.pages = [p for p in self.pages if p is not page]
+                self.control.detach(page)
 
     def _state(self):
         projects, questions, attention = [], [], []
@@ -420,7 +574,9 @@ class Dashboard:
                 items += [dict(item, project=project) for item in found]
         return {"type": "state", "build": self.build, "theme": self.settings.theme, "history_version": self.history_version,
                 "projects": projects, "questions": sorted(questions, key=lambda item: item["created_at"]),
-                "attention": sorted(attention, key=lambda item: item["since"])}
+                "attention": sorted(attention, key=lambda item: item["since"]),
+                "control": {"can_open": self.can_open, "alarm": self.control.alarm_at is not None,
+                            "alarm_at": self.alarm_since, "alarm_reached": self.alarm_reached}}
 
     # --- life of the server ---
 
@@ -428,6 +584,9 @@ class Dashboard:
         """What has to be looked at from time to time; returns the seconds until the next check."""
         with self.changed:
             left = [hub.tick() for hub in self.hubs.values()]
+            self._let_closed_pages_go()
+            if self.control.expire():
+                self._publish()
             if self.first_until is not None:
                 left.append(self.first_until - self.clock())
             self._settle()

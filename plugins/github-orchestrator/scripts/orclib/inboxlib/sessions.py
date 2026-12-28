@@ -4,6 +4,7 @@ Claude Code gives its own process id to every command and hook ($CLAUDE_PID, v2.
 alive exactly as long as that process exists, however quiet it is. The process start time is remembered with the id,
 because ids are reused. Without a process id only contact can prove life: see QUIET_SECONDS.
 """
+import hashlib
 import os
 import subprocess
 
@@ -150,3 +151,27 @@ def ownership(question, owner, session, sessions, started_at):
     mine = owner == session and (bool(session) or question["created_at"] >= started_at)
     other = not mine and sessions.alive(owner)
     return {"from_earlier_session": not mine and not other, "from_other_session": other}
+
+
+def message_ownership(message, taken_by, session, sessions):
+    """The same two marks for a message of the user. It is his word for the window he chose, so a session that is not
+    that window gets it as information only. `taken_by`: the session a `wait` handed it to, "" when none did.
+
+    from_earlier_session: its window is closed, or a session that is over had it printed and may have begun with it.
+    from_other_session: it is for a session that still runs, or with one; leave it alone.
+    """
+    holder = next((name for name in (message.get("to"), message.get("read_by"), taken_by)
+                   if name and sessions.alive(name)), None)
+    other = holder is not None and holder != session
+    return {"from_earlier_session": left_behind(message, sessions) and not other, "from_other_session": other}
+
+
+def left_behind(message, sessions):
+    """The window a message was written for is closed, or a session that is over had it printed."""
+    to, reader = message.get("to") or "", message.get("read_by") or ""
+    return (bool(to) and not sessions.alive(to)) or ("read_at" in message and not sessions.alive(reader))
+
+
+def actor_key(session):
+    """How a page names a session. It never learns the id itself: whoever knows that can talk to Claude Code about it."""
+    return hashlib.sha256(session.encode("utf-8", "replace")).hexdigest()[:12]

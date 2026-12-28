@@ -73,7 +73,8 @@ def reporter_of(issue):
 
 
 def app_of(issue):
-    """The name of the app that filed the issue; None for a user, and where nothing is left of the author."""
+    """The name of the author that is no user: an app as a rule, but gh marks a mannequin of an import the same, so nothing
+    said to a person may call it an app. None for a user, and where nothing is left of the author."""
     login = issue.get("author") or ""
     return (login[len(issues.APP):] or None) if login.startswith(issues.APP) else None
 
@@ -330,7 +331,8 @@ def verify(args):
 def _said_for_other(issue):
     number, reporter, app = issue["number"], reporter_of(issue), app_of(issue)
     if app:
-        return "Bug #%d do ứng dụng %s báo, ứng dụng không tự kiểm tra lại được. Bạn vừa xác nhận thay." % (number, app)
+        return ("Tác giả của bug #%d (%s) không phải người dùng GitHub nên không ai kiểm tra lại được. Bạn vừa xác nhận "
+                "thay." % (number, app))
     if reporter:
         return "Bug #%d do %s báo. Bạn vừa xác nhận thay người đó." % (number, reporter)
     return "Người báo bug #%d không còn tài khoản trên GitHub. Bạn vừa xác nhận thay người đó." % number

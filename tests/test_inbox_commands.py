@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from inbox_case import ORC, PLUGIN, CommandCase
-from orclib.inboxlib import client, commands
+from orclib.inboxlib import browser, client, commands
 
 HOOK = os.path.join(PLUGIN, "hooks", "orc-hook.sh")
 HOOKS_JSON = os.path.join(PLUGIN, "hooks", "hooks.json")
@@ -90,6 +90,16 @@ class LifecycleTest(CommandCase):
         self.assertEqual(self.orc("ask", "--file", "missing.json")["error"], "file_not_readable")
         self.assertEqual(self.orc("ask", "--file", ORC)["error"], "question_file_invalid")
 
+    def test_reply_is_for_a_message_of_the_user_only(self):
+        self.assertEqual(self.orc("reply", "1", "--text", "Xong")["error"], "inbox_stopped")
+        self.orc("start")
+        question, = self.ask()["ids"]
+        self.assertEqual(self.orc("reply", str(question), "--text", "Xong")["error"], "not_a_message")
+        self.assertEqual(self.orc("reply", str(question + 1), "--text", "Xong")["error"], "question_not_found")
+        self.assertEqual(self.orc("reply", str(question), "--text-file", "missing.txt")["error"], "file_not_readable")
+        self.assertEqual(self.orc("resolve", str(question), "--done")["error"], "not_a_report")
+        self.assertEqual([item["status"] for item in self.orc("list")["questions"]], ["open"])
+
     def test_show_is_relative_to_the_folder_of_the_command(self):
         self.orc("start")
         folder = os.path.join(self.root, "tài liệu")
@@ -149,15 +159,44 @@ class StaleFileTest(unittest.TestCase):
 
 class BrowserTest(CommandCase):
     def test_opened_only_when_no_page_is_there(self):
+        shown = self.fake_browser()  # the server opens the page itself, the command never sees the address
         args = mock.Mock(session="s1")
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.root)
-        with mock.patch.object(client, "open_browser", return_value=True) as opener:
+        with mock.patch.dict(os.environ, {name: self.env[name] for name in ("BROWSER", "ORC_INBOX_OPEN")}):
             first, second = commands.start(args), commands.start(args)
         self.assertEqual((first["opened_page"], second["opened_page"]), (True, False))
         self.assertEqual((first["warnings"], second["warnings"]), ([], []))
-        opener.assert_called_once()
-        self.assertNotIn(self.info()["token"], opener.call_args[0][0])  # the address only carries a one-time ticket
+        address, = shown()
+        self.assertNotIn(self.info()["token"], address)  # the address only carries a one-time ticket
+
+    def test_without_a_browser_the_address_is_for_looking_only(self):
+        started = self.orc("start")  # ORC_INBOX_OPEN=0: this machine opens no browser
+        warned, = started["warnings"]
+        self.assertEqual((started["opened_page"], warned["code"]), (False, "browser_not_opened"))
+        self.assertIn("nhắn điều phối và duyệt quyền thì làm trong Claude Code", warned["message"])
+        ticket = warned["url"].partition("#")[2]
+        self.assertFalse(ticket.startswith("c."))
+        status, signed_in = self.from_page("/api/sign-in", {"ticket": ticket})
+        self.assertEqual((status, signed_in["token"], "page_key" in signed_in), (200, self.info()["token"], False))
+        project = client.connect(self.state).project
+        self.assertEqual(self.from_page("/api/message", {"project": project, "text": "x"})[1]["error"], "control_required")
+        self.assertEqual(self.from_page("/api/control/open", {})[1]["error"], "control_unavailable")
+        again, = self.ask()["warnings"]  # that page never came to the server's knowledge: the next command gives an address too
+        self.assertEqual((again["code"], again["url"].partition("#")[2].startswith("c.")), ("browser_not_opened", False))
+
+    def test_a_server_from_before_gets_its_page_from_the_command(self):
+        inbox = mock.Mock(**{"page_url.side_effect": lambda ticket: "http://127.0.0.1:1/#" + ticket})
+        with mock.patch.object(browser, "open_url", return_value=True) as opened:
+            self.assertEqual(commands._show(inbox, {"page_ticket": "abc"}), (True, []))
+            self.assertEqual(commands._show(inbox, {"page_ticket": None}), (False, []))
+        opened.assert_called_once_with("http://127.0.0.1:1/#abc")
+        inbox.call.assert_not_called()
+        with mock.patch.object(browser, "open_url", return_value=False):
+            opened_page, (warned,) = commands._show(inbox, {"page_ticket": "abc"})
+        self.assertEqual((opened_page, warned["code"], warned["url"]), (False, "browser_not_opened", "http://127.0.0.1:1/#abc"))
+        self.assertNotIn("điều phối", warned["message"])  # that server has no message box to speak of
+        inbox.call.assert_called_once_with("page-failed", {})
 
     def test_the_whole_address_reaches_the_browser(self):
         script, seen = os.path.join(self.root, "browser.py"), os.path.join(self.root, "seen.txt")
@@ -165,11 +204,11 @@ class BrowserTest(CommandCase):
             handle.write("import sys\nprint('noise')\nopen(sys.argv[1], 'w').write(sys.argv[2])\n")
         command = " ".join('"%s"' % path.replace("\\", "/") for path in (sys.executable, script, seen)) + " %s"
         with mock.patch.dict(os.environ, {"BROWSER": command, "ORC_INBOX_OPEN": "1"}):
-            self.assertTrue(client.open_browser("http://127.0.0.1:1/#tok-en"))
+            self.assertTrue(browser.open_url("http://127.0.0.1:1/#tok-en"))
         with open(seen, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "http://127.0.0.1:1/#tok-en")
         with mock.patch.dict(os.environ, {"BROWSER": command, "ORC_INBOX_OPEN": "0"}):
-            self.assertFalse(client.open_browser("http://127.0.0.1:1/"))
+            self.assertFalse(browser.open_url("http://127.0.0.1:1/"))
 
 
 @unittest.skipUnless(SH, "needs a POSIX shell")

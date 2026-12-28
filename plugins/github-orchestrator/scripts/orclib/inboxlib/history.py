@@ -5,7 +5,7 @@ import re
 import unicodedata
 
 from ..core import OrcError
-from .store import was_read
+from .store import MESSAGE, delivery_of, was_read
 
 PAGE_SIZE = 30
 MAX_SEARCH = 200
@@ -21,6 +21,8 @@ def fold(text):
 
 def _texts(question):
     yield question["text"]
+    if question.get("reply"):  # what Claude answered to a message of the user
+        yield question["reply"]["text"]
     answer = question["answer"]
     if answer is None:
         return
@@ -88,6 +90,10 @@ def page(found):
 def _item(store, question):
     """Everything the page shows of one question. Files go by id; the page never learns a path."""
     answer = question["answer"] and {key: value for key, value in question["answer"].items() if key != "files"}
-    return dict({key: question[key] for key in FIELDS if key in question}, delivered=was_read(question), answer=answer, files=store.attached(question),
+    item = dict({key: question[key] for key in FIELDS if key in question}, delivered=was_read(question), answer=answer, files=store.attached(question),
                 options=[{"label": option["label"], "recommended": bool(option.get("recommended"))}
                          for option in question["options"]])
+    if question["kind"] == MESSAGE:  # how far it got, and what Claude said: `delivered` alone would say too little
+        item.update(delivery=delivery_of(question), handed_at=question.get("read_at"), seen_at=question.get("seen_at"),
+                    reply=question.get("reply"), revoked=bool(question.get("revoked")), suspect=bool(question.get("suspect")))
+    return item

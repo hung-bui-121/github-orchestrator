@@ -25,6 +25,12 @@ MAX_UPLOADS = 100  # for one question, including those a closed tab left behind
 # it, so it is only ever a closed entry of the history.
 VERIFY = "verify"
 VERIFIED_TEXT = "Đã kiểm tra, đóng bug"
+# A fourth kind: what the user typed into "Nhắn điều phối" on the page. Nobody asked for it, so it is stored as an entry
+# that is answered already, and from there it lives like a report: one session gets it, keeps it, and says when it is done.
+MESSAGE = "message"
+MAX_OPEN_MESSAGES = 20      # that no `wait` has printed yet: the user can always wait, or take one back
+MAX_UNCLOSED_MESSAGES = 20  # that Claude got and never closed: with more, the oldest are closed as `lapsed`
+HANDED = (REPORT, MESSAGE)  # the kinds that go to one session
 
 _NUMBER = (int, float)
 _TEXT_OR_NONE = (str, type(None))
@@ -110,6 +116,30 @@ def was_read(question):
     return question["delivered"] or "read_by" in question
 
 
+def delivery_of(message):
+    """How far a message of the user got. The page says exactly this and never more:
+    sent: saved, no `wait` has printed it. handed: a `wait` of a session printed it. seen: that session started a `wait`
+    again, so its Claude has read what the one before printed. replied, done: Claude says that it is through with it, with
+    or without an answer. unconfirmed: Claude got it and never said that it is through; closed to make room for newer
+    ones, or because nobody is left who could say it, see `Store._close_unheld`. withdrawn: taken back before anybody
+    printed it, by the user or because the key that sent it was revoked."""
+    if message.get("withdrawn"):
+        return "withdrawn"
+    if message.get("reply"):
+        return "replied"
+    if message.get("lapsed"):
+        return "unconfirmed"
+    if message["delivered"]:
+        return "done"
+    return "seen" if "seen_at" in message else "handed" if "read_at" in message else "sent"
+
+
+def already_taken(message_id):
+    """The error for a message that cannot be taken back any more."""
+    return OrcError("message_already_taken", "Claude đã nhận tin này nên không thu hồi được nữa. Hãy gửi một tin mới để "
+                                             "đính chính.", id=message_id)
+
+
 class Saved:
     """What questions.json holds. Reading never changes anything on disk."""
 
@@ -152,8 +182,9 @@ class Saved:
         return self._find(self._data, question_id)
 
     def undelivered(self):
-        """A report counts until it is done, not only until it was read: the session may end before it made an issue."""
-        return [q for q in self.questions if q["status"] == ANSWERED and not q["delivered"]]
+        """What a `wait` still has to hand out. A report counts until it is done, not only until it was read: the session
+        may end before it made an issue. A message whose key was taken away is for nobody any more, see `Store.distrust`."""
+        return [q for q in self.questions if q["status"] == ANSWERED and not q["delivered"] and not q.get("suspect")]
 
     def open(self):
         """The questions that wait for the user."""
@@ -164,6 +195,10 @@ class Saved:
 
     def closed(self):
         return [q for q in self.questions if q["status"] != OPEN]
+
+    def messages(self):
+        """What the user sent to the orchestrator, the oldest first."""
+        return [q for q in self.questions if q["kind"] == MESSAGE]
 
     def attached(self, question):
         """The files of an answer by id, without their paths. "file": None when it is no longer kept."""
@@ -253,16 +288,21 @@ class Store(Saved):
             self._add(data, definition, "")
 
     def save_sessions(self, table):
-        """Reports are free again when their session is over, or was started once more in another process."""
+        """Reports and messages are free again when their session is over, or was started once more in another process.
+        True when that closed a message, see `_close_unheld`."""
         def change(data):
             still_there = {session for session, entry in table.items() if _is_same(data["sessions"].get(session), entry)}
-            for question in [q for q in data["questions"] if q["kind"] == REPORT and not q["delivered"]]:
+            for question in [q for q in data["questions"] if q["kind"] in HANDED and not q["delivered"]]:
                 if question.get("taken_by") not in still_there:
                     question.pop("taken_by", None)
                 if "read_by" in question and question["read_by"] not in still_there:
                     question["read_by"] = None  # the page goes on saying that it was read
             data["sessions"] = table
-        self._commit(change)
+            closed = self._close_unheld(data, still_there)
+            if closed:
+                self._prune(data)
+            return closed
+        return self._commit(change)
 
     def ask(self, questions, session=""):
         """Add already validated questions; returns their ids."""
@@ -318,22 +358,29 @@ class Store(Saved):
         def change(data):
             for question in data["questions"]:
                 if question["id"] in question_ids and question["status"] != OPEN:
-                    if question["kind"] != REPORT:
+                    if question["kind"] not in HANDED:
                         self._mark_read(question)
                     elif not question["delivered"]:
                         question["read_by"] = owner(question) if reader is None else reader
+                        if question["kind"] == MESSAGE:
+                            question["read_at"] = self.now()  # the page tells the user when it got there
             self._prune(data)
         self._commit(change)
 
     def finish(self, question_id):
-        """There is an issue for this report, or nobody wants one."""
+        """There is an issue for this report, or nobody wants one. A message: Claude did what it says and has nothing to
+        say back."""
         question = self.get(question_id)
-        if question["kind"] != REPORT or question["status"] == OPEN:
-            raise OrcError("not_a_report", "Chỉ phiếu báo lỗi mà người dùng đã gửi mới đánh dấu xong được bằng `--done`.",
-                           id=question_id)
-        if not question["delivered"]:
+        if question["kind"] not in HANDED or question["status"] == OPEN:
+            raise OrcError("not_a_report", "Chỉ phiếu báo lỗi hoặc tin nhắn mà người dùng đã gửi mới đánh dấu xong được "
+                                           "bằng `--done`.", id=question_id)
+        # Closed before Claude said anything, to make room or because its session was over: now Claude has said it.
+        lapsed = bool(question.get("lapsed")) and not question.get("reply")
+        if not question["delivered"] or lapsed:
             def change(data):
-                self._mark_read(self._find(data, question_id))
+                found = self._find(data, question_id)
+                found.pop("lapsed", None)
+                self._mark_read(found)
                 self._prune(data)
             self._commit(change)
 
@@ -346,6 +393,111 @@ class Store(Saved):
             self._close(data, self._add(data, entry, ""), ANSWERED, {"choices": [], "text": VERIFIED_TEXT}, delivered=True)
             self._prune(data)
         self._commit(change)
+
+    # --- messages of the user: who may send one is not decided here, see server.Handler ---
+
+    def sent_before(self, text, send_id):
+        """The id of the message that the page sent with this `send_id` and this text, as long as it is kept; else None.
+        The page tries again when it did not hear that its message was saved."""
+        return next((message["id"] for message in self.messages()
+                     if send_id and message.get("send_id") == send_id and message["text"] == text), None)
+
+    def send_message(self, text, to="", send_id=""):
+        """Keep an already validated message; returns its id. `to`: the session whose window the user chose. `send_id`:
+        what the page calls this attempt; the same one with the same text is not kept twice."""
+        known = self.sent_before(text, send_id)
+        if known is not None:
+            return known
+        waiting = [message for message in self.messages() if not message["delivered"]]
+        if sum("read_at" not in message for message in waiting) >= MAX_OPEN_MESSAGES:
+            raise OrcError("too_many_messages", "Đang có %d tin Claude chưa nhận. Hãy chờ Claude nhận bớt, hoặc thu hồi tin "
+                                                "cũ rồi gửi lại." % MAX_OPEN_MESSAGES)
+        unclosed = [message["id"] for message in waiting if "read_at" in message]
+        lapsed = unclosed[:max(0, len(unclosed) - MAX_UNCLOSED_MESSAGES + 1)]  # the oldest first
+
+        def change(data):
+            # Claude cannot be made to close what it got, and the user must not be locked out for that.
+            for message in [q for q in data["questions"] if q["id"] in lapsed]:
+                message["lapsed"] = True
+                self._mark_read(message)
+            # The shape of a question that was answered the moment it was asked, so that a plugin of any version reads the
+            # store. The text of the user is the text of the entry; its answer says nothing.
+            entry = {"kind": MESSAGE, "worker": None, "text": text, "context": "", "issue": None, "options": [],
+                     "multi": False, "allow_text": False, "to": to}
+            message = self._find(data, self._add(data, dict(entry, send_id=send_id) if send_id else entry, ""))
+            message.update(status=ANSWERED, answer={"choices": [], "text": ""}, closed_at=message["created_at"])
+            self._prune(data)
+            return message["id"]
+        return self._commit(change)
+
+    def _message(self, message_id):
+        message = self.get(message_id)
+        if message["kind"] != MESSAGE:
+            raise OrcError("not_a_message", "Chỉ trả lời được tin nhắn mà người dùng gửi từ trang.", id=message_id)
+        return message
+
+    def withdraw(self, message_id):
+        """The user takes a message back. Only as long as no `wait` printed it: after that Claude may act on it already."""
+        message = self._message(message_id)
+        if message.get("withdrawn"):
+            return  # pressed in two tabs
+        if "read_by" in message or message["delivered"]:
+            raise already_taken(message_id)
+
+        def change(data):
+            taken_back = self._find(data, message_id)
+            taken_back.update(status=OUTDATED, withdrawn=True)
+            self._mark_read(taken_back)
+            self._prune(data)
+        self._commit(change)
+
+    def reply(self, message_id, text):
+        """Claude's answer to a message, already validated. With it the message is done."""
+        self._message(message_id)
+
+        def change(data):
+            message = self._find(data, message_id)
+            message["reply"] = {"text": text, "at": self.now()}
+            self._mark_read(message)
+            self._prune(data)
+        self._commit(change)
+
+    def distrust(self, revoked, suspect, taken, alive):
+        """The key that sent these messages was taken away, so nobody knows whose word they are. `revoked`: nobody printed
+        them, and nobody will. `suspect`: Claude may have them already; the page says so. `taken`: message -> the session
+        whose `wait` is printing it right now. `alive`: the sessions that still run."""
+        def change(data):
+            for message in [q for q in data["questions"] if q["kind"] == MESSAGE and not q.get("withdrawn")]:
+                if message["id"] in revoked and not was_read(message):
+                    message.update(status=OUTDATED, withdrawn=True, revoked=True)
+                    self._mark_read(message)
+                elif message["id"] in revoked or message["id"] in suspect:
+                    message["suspect"] = True
+                    if not was_read(message):  # a `wait` is printing it, and no other will ever get it
+                        message.update(read_at=self.now(), read_by=taken.get(message["id"], message.get("taken_by")) or None)
+            self._close_unheld(data, alive)
+            self._prune(data)
+        self._commit(change)
+
+    def _close_unheld(self, data, alive):
+        """A message whose key was taken away is handed to nobody again. So once the session that has it is over, and
+        with a command that named no session at once, nobody is left who could say that it is done: it is closed as
+        what Claude got and never closed. True when there was one."""
+        unheld = [q for q in data["questions"] if q.get("suspect") and not q["delivered"]
+                  and (q.get("read_by") or q.get("taken_by")) not in alive]
+        for message in unheld:
+            message["lapsed"] = True
+            self._mark_read(message)
+        return bool(unheld)
+
+    def mark_seen(self, session):
+        """This session started a `wait` again: its Claude has read the messages that the one before printed. True when that
+        is news."""
+        seen = [message["id"] for message in self.messages()
+                if "read_at" in message and message.get("read_by") == session and "seen_at" not in message]
+        if seen:
+            self._commit(lambda data: [q.update(seen_at=self.now()) for q in data["questions"] if q["id"] in seen])
+        return bool(seen)
 
     def _prune(self, data):
         with_files = {entry["question"] for entry in data["uploads"].values()}

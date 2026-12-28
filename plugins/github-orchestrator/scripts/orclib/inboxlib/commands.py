@@ -11,7 +11,7 @@ import uuid
 
 from .. import gitrepo, remotes
 from ..core import OrcError, read_text, warning
-from . import client, verifywork
+from . import browser, client, verifywork
 from .hub import describe
 from .reportform import PEOPLE_PAGES
 from .sessions import Sessions, claude_pid
@@ -71,26 +71,51 @@ def register(group_name, parser):
     how.add_argument("--answer-file", help="UTF-8 file with what the user answered in chat")
     how.add_argument("--answer", help="the same for simple text without shell characters")
     how.add_argument("--outdated", action="store_true", help="nobody needs the answer any more")
-    how.add_argument("--done", action="store_true", help="a bug report: there is an issue for it now, or nobody wants one")
+    how.add_argument("--done", action="store_true", help="a bug report: there is an issue for it now, or nobody wants one; "
+                                                         "a message of the user: it is done and there is nothing to say")
+    reply_parser = add("reply", reply, "answer a message that the user sent from the page")
+    reply_parser.add_argument("id", type=int)
+    text = reply_parser.add_mutually_exclusive_group(required=True)
+    text.add_argument("--text-file", help="UTF-8 file with the answer")
+    text.add_argument("--text", help="the same for simple text without shell characters")
     add("notify", notify, "hook: reads the hook's JSON on stdin and updates the permission reminder")
     add("session-end", session_end, "hook: reads the hook's JSON on stdin and unregisters the session")
     add("stop", stop, "take this project off the question page; the server stops with the last one")
 
 
-def _show(inbox, ticket):
-    """Open the page when the server gave out a ticket because nobody is looking at one."""
-    if not ticket or client.open_browser(inbox.page_url(ticket)):
-        return []
-    inbox.call("page-failed", {})
-    return [warning("browser_not_opened", "Không tự mở được trình duyệt. Hãy tự mở địa chỉ này trên máy đang chạy "
-                                          "Claude Code trong vòng 10 phút (chỉ mở được một lần).",
-                    url=inbox.page_url(ticket))]
+NOT_OPENED = ("Không tự mở được trình duyệt. Hãy tự mở địa chỉ này trên máy đang chạy Claude Code trong vòng 10 phút (chỉ "
+              "mở được một lần).")
+# An address in the chat can be read by more than the user, so the page it opens leaves acting for the user to a tab
+# that the server opened. That is a promise the page keeps, not a boundary: see Dashboard.sign_in.
+VIEW_ONLY = (" Trang mở bằng địa chỉ này chỉ trả lời câu hỏi và báo lỗi được; nhắn điều phối và duyệt quyền thì làm trong "
+             "Claude Code.")
+OPENED_VIEW_ONLY = ("Trang đã được mở, nhưng thẻ này chỉ trả lời câu hỏi và báo lỗi được, vì trang không tự mở được trình "
+                    "duyệt từ nơi nó đang chạy. Nhắn điều phối và duyệt quyền thì làm trong Claude Code.")
+
+
+def _show(inbox, reply):
+    """(whether a page was opened for this command, warnings). The server opens the page itself, with an address that no
+    command ever sees. When that did not work, `reply` holds a ticket for a page that only looks and answers: this command
+    opens it where it may, and else the user does by hand."""
+    ticket = reply["page_ticket"]
+    if "page" not in reply:  # a server from before it opened the page: this command does it, as ever
+        if not ticket or browser.open_url(inbox.page_url(ticket)):
+            return bool(ticket), []
+        inbox.call("page-failed", {})
+        return False, [warning("browser_not_opened", NOT_OPENED, url=inbox.page_url(ticket))]
+    if reply["page"] != "failed":
+        return reply["page"] == "opened", []
+    if browser.may_open():  # the server runs where it has no browser, for example it was started over SSH
+        if browser.open_url(inbox.page_url(ticket)):
+            return True, [warning("page_view_only", OPENED_VIEW_ONLY)]
+        inbox.call("page-failed", {})
+    return False, [warning("browser_not_opened", NOT_OPENED + VIEW_ONLY, url=inbox.page_url(ticket))]
 
 
 def start(args):
     project = Project(args.session)
     inbox, started, state = client.start(project)
-    warnings = _show(inbox, state["page_ticket"])
+    opened_page, warnings = _show(inbox, state)
     people = (lambda: _send_people(project, inbox)) if state.get("people_wanted") else (lambda: None)
     if state.get("verify_wanted"):  # both at once: Claude waits for the two no longer than for one
         verifywork.refresh_once(project, inbox, PEOPLE_TIMEOUT, meanwhile=people)
@@ -99,9 +124,7 @@ def start(args):
     if state["recovered_from"]:
         warnings.append(warning("store_recovered", "File câu hỏi cũ bị hỏng nên đã được cất riêng, trang bắt đầu lại "
                                                    "từ đầu.", path=state["recovered_from"]))
-    return {"started": started,
-            "opened_page": bool(state["page_ticket"]) and not _has(warnings, "browser_not_opened"),
-            "open": state["open"], "undelivered": state["undelivered"], "earlier_open": state["earlier_open"],
+    return {"started": started, "opened_page": opened_page, "open": state["open"], "undelivered": state["undelivered"], "earlier_open": state["earlier_open"],
             "earlier_undelivered": state["earlier_undelivered"], "warnings": warnings}
 
 
@@ -122,10 +145,6 @@ def _send_people(project, inbox):
             inbox.call("people", {"people": found[0]})
 
 
-def _has(warnings, code):
-    return any(item["code"] == code for item in warnings)
-
-
 def ask(args):
     try:
         data = json.loads(read_text(args.file))
@@ -137,10 +156,10 @@ def ask(args):
     project = Project(args.session)
     inbox = client.require(project)
     result = inbox.call("ask", {"session": project.session, "pid": project.pid, "questions": data.get("questions"),
-                                "folder": os.getcwd()})  # for relative paths; the server runs somewhere else
-    warnings = _show(inbox, result["page_ticket"])
-    return {"ids": result["ids"], "open": result["open"],
-            "opened_page": bool(result["page_ticket"]) and not warnings, "warnings": warnings}
+                                "folder": os.getcwd(),  # for relative paths; the server runs somewhere else
+                                "opener": browser.opener()})
+    opened_page, warnings = _show(inbox, result)
+    return {"ids": result["ids"], "open": result["open"], "opened_page": opened_page, "warnings": warnings}
 
 
 def wait(args):
@@ -205,7 +224,8 @@ def list_questions(args):
         sessions.reap()
         questions = describe(saved.questions, args.session, sessions, time.time())
     if args.earlier:
-        questions = [q for q in questions if q["from_earlier_session"]
+        # A message whose key was taken away is nothing that a later session is to take up: no `wait` hands it out.
+        questions = [q for q in questions if q["from_earlier_session"] and not q.get("suspect")
                      and (q["status"] == OPEN or (q["status"] == ANSWERED and not q["delivered"]))]
     return {"running": inbox is not None, "questions": questions}
 
@@ -219,6 +239,13 @@ def resolve(args):
     else:
         answer = read_text(args.answer_file) if args.answer_file else args.answer
         inbox.call("resolve", {"id": args.id, "answer": answer})
+    return {"id": args.id}
+
+
+def reply(args):
+    """Claude's answer to a message of the user. With it the message is done."""
+    text = read_text(args.text_file) if args.text_file else args.text
+    client.require(Project()).call("reply", {"id": args.id, "text": text})
     return {"id": args.id}
 
 

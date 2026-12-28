@@ -8,6 +8,7 @@ a user folder of its own (ORC_HOME); the real page and the real browser profile 
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -40,6 +41,30 @@ WORKERS = "[...document.querySelectorAll('.worker')].map((row) => row.innerText.
 BUGS = "[...document.querySelectorAll('#verify-list > li')].map((row) => row.innerText.trim().replace(/\\s+/g, ' '))"
 BUG_BUTTON = "document.querySelectorAll('#verify-list button')[%d]"
 SAID = "$('announcer').textContent"
+THREAD = "[...document.querySelectorAll('#talk-thread > li')].map((node) => node.innerText.trim().replace(/\\s+/g, ' '))"
+BANNER = "$('banner').innerText.replace(/\\s+/g, ' ').trim()"
+REFUSED = "post('message', { project: place.project, text: 'lén gửi', window: null }).then(() => 'sent', (reason) => reason.code)"
+# What a tab says about the code of a page that was used twice: without a key, with one, and when it was itself turned away.
+ALARM = "Mã mở trang đã bị dùng hai lần Có thể một chương trình khác trên máy đã lấy mã. Khóa cấp từ mã đó đã bị hủy. "
+ALARM_UNARMED = ALARM + ("Bấm “Bật điều khiển” để bật lại. Cảnh báo này còn hiện cho tới khi bạn bấm “Tôi đã đọc” ở một thẻ đã bật "
+                         "điều khiển.")
+ALARM_ARMED = ALARM + "Thẻ này đang giữ một khóa khác và vẫn dùng được."
+ALARM_REFUSED = ("Mã mở trang đã bị dùng hai lần Có thể một chương trình khác trên máy đã lấy mã, nên thẻ này không được bật điều "
+                 "khiển. Hãy đóng thẻ này và quay lại Claude Code; trang mới sẽ được mở khi Claude cần hỏi bạn.")
+ALARM_REACHED = " Có 1 tin gửi bằng khóa đó đã tới Claude trước khi phát hiện. Xem mục Điều phối và kiểm tra trong Claude Code."
+REVOKED = "Đã thu hồi vì mã mở trang bị dùng hai lần. Nếu đây là tin của bạn, hãy gửi lại."
+SUSPECT = ("Tin này được gửi bằng khóa đã bị hủy và đã tới Claude trước khi phát hiện. Nếu không phải bạn gửi: sang Claude Code, "
+           "bấm Esc để dừng Claude rồi nói lại việc cần làm.")
+VIEW_ONLY = "Thẻ này được mở bằng một địa chỉ đã đi qua Claude Code nên không bật điều khiển được."
+# How a tab stands that will never hold a key.
+VIEW_ONLY_LOOK = ("[$('talk-arm-title').textContent, $('talk-arm-go').textContent, $('talk-arm-go').checkVisibility(), pageKey, "
+                  "$('talk-send').disabled, sessionStorage.getItem('view-only')]")
+# The clock of the page can be put forward: `later(ms)`.
+# Nothing of the box for messages, and nothing of the banner, is wider than the page.
+TOO_WIDE = ("[...document.querySelectorAll('#banner, #banner *, #talk, #talk *')].filter((node) => node.checkVisibility() && "
+            "(node.getBoundingClientRect().right > innerWidth + 0.5 || node.getBoundingClientRect().width > innerWidth))"
+            ".map((node) => node.id || node.className).concat(document.documentElement.scrollWidth <= innerWidth ? [] : ['page'])")
+WITH_CLOCK = "(() => { const real = Date.now.bind(Date); let ahead = 0; Date.now = () => real() + ahead; window.later = (ms) => { ahead += ms; }; })()"
 # The page gets something else than the server says about the bugs that wait, in this state and all later ones.
 WITH_CHANGES = """(() => {
   const real = applyState;
@@ -1347,6 +1372,455 @@ class PageCase(CommandCase):
         kinds = page.run("%s.map((name) => typeof issueNumber(name, 5))" % json.dumps(good + bad))
         self.assertEqual(kinds, ["object"] * len(good) + ["string"] * len(bad))
         self.assertEqual(page.run("['5', 0, -1, 1.5, '5/../../x'].map((number) => typeof issueNumber('acme/shop', number))"), ["string"] * 5)
+
+    # --- a word to the orchestrator ---
+
+    def control_page(self, **options):
+        """The page as the server itself opens it, the only one that may send a message; and what the "browser" was asked to show."""
+        shown = self.fake_browser()
+        self.orc("start", **options)
+        wait_until(shown)
+        return self.open_page(shown()[0]), shown
+
+    def helper_tab(self, url):
+        """The tab that the server opens after "Bật điều khiển". It notes down that it closed itself instead of going away."""
+        page = self.browser.page()
+        page.call("Page.addScriptToEvaluateOnNewDocument", source="window.close = () => { window.closedItself = true; };")
+        page.open(url)
+        return page
+
+    def say(self, page, text, send=True):
+        page.run("$('talk-text').focus()")
+        page.type(text)
+        if send:
+            page.key("Enter", ctrl=True)
+
+    def tab_with_the_token(self, page):
+        """A copy of a tab, as the browser makes one: it has the token, and no key."""
+        token = page.run("sessionStorage.getItem('token')")
+        copy = self.browser.page(page.run("location.origin") + "/")
+        copy.wait("connection === 'forbidden'")
+        copy.run("sessionStorage.setItem('token', %s); location.reload()" % json.dumps(token))
+        copy.wait("connection === 'connected' && snapshot")
+        self.addCleanup(lambda: self.assertEqual(copy.problems, []))
+        return copy
+
+    def test_a_message_goes_to_claude_and_says_how_far_it_got(self):
+        page, shown = self.control_page()
+        self.assertEqual(page.run("[location.hash, $('talk-armed').checkVisibility(), $('talk-arm').checkVisibility(), $('talk-send').disabled]"),
+                         ["", True, False, True])
+        self.assertEqual(page.run("[$('talk-count').textContent, $('talk-note').textContent, $('talk-keys').textContent]"), [
+            "0/4000 ký tự", "Claude đọc tin ở bước kế tiếp, trang không ngắt được việc đang chạy. Lệnh bắt đầu bằng / không chạy được từ đây.",
+            "Ctrl+Enter để gửi"])
+        first = "Làm tiếp việc 12\n" + SCRIPT
+        self.say(page, first, send=False)
+        self.assertEqual(page.run("[$('talk-count').textContent, $('talk-send').disabled]"), ["%d/4000 ký tự" % len(first), False])
+        page.key("Enter", ctrl=True)
+        page.wait(THREAD + ".length === 1")
+        self.assertRegex(page.run(THREAD)[0], r"^Làm tiếp việc 12 <img .* \d\d:\d\d Đã gửi, Claude chưa nhận Thu hồi$")
+        self.assertEqual(page.run("[$('talk-text').value, document.activeElement.id, $('badge').hidden, document.title]"),
+                         ["", "talk-text", True, "Câu hỏi từ Claude · shop"])
+        self.assertFalse(page.run("Boolean(document.querySelector('main :is(img, b)'))"))
+        page.run(WITH_CHANGES)  # a minute later the server says why nobody took it
+        page.run("change = (project) => ({ messages: project.messages.map((message) => ({ ...message, unheard: 'not_waiting' })) }); applyState(told)")
+        self.assertIn("Đã gửi, Claude chưa nhận: phiên chưa chạy lệnh chờ: hãy gõ một câu bất kỳ trong Claude Code", page.run(THREAD)[0])
+        page.run("change = (project) => ({ messages: project.messages.map((message) => ({ ...message, status: 'unconfirmed', "
+                 "seen_at: message.created_at })) }); applyState(told)")  # twenty newer ones that Claude got and never closed
+        self.assertRegex(page.run(THREAD)[0], r"\d\d:\d\d Claude đã nhận lúc \d\d:\d\d, không báo lại là đã xong$")
+        page.run("change = () => ({}); applyState(told)")
+
+        message, = self.orc("wait")["answers"]
+        self.assertEqual((sorted(message), message["kind"], message["text"], message["from_earlier_session"]),
+                         (["created_at", "from_earlier_session", "id", "kind", "text"], "message", first, False))
+        page.wait(THREAD + "[0].includes('chờ Claude đọc')")
+        self.assertRegex(page.run(THREAD)[0], r"\d\d:\d\d Đã tới phiên Claude lúc \d\d:\d\d, chờ Claude đọc$")  # and no way back
+        waiting = self.waiting()  # the session runs its wait again: the model has read what the one before printed
+        page.wait(THREAD + "[0].includes('Claude đã nhận lúc')")
+        self.assertEqual(self.orc("reply", str(message["id"]), "--text", "Xong việc 12\n" + SCRIPT)["id"], message["id"])
+        page.wait("document.querySelector('.talk-reply')")
+        self.assertRegex(page.run("document.querySelector('.talk-item').innerText"), r"Claude đã trả lời lúc \d\d:\d\d\s+Claude: Xong việc 12\n<img")
+        self.assertEqual(page.run(SAID), "Claude đã trả lời tin của bạn.")
+
+        self.say(page, "Rồi làm việc 14", send=False)
+        page.run("$('talk-send').click()")
+        self.assertEqual([item["text"] for item in self.finish(waiting)["answers"]], ["Rồi làm việc 14"])
+        self.say(page, "Nhầm, bỏ đi")
+        page.wait(THREAD + ".length === 3")
+        page.run("document.querySelector('.talk-state button').focus()")
+        page.key("Enter")
+        page.wait(THREAD + "[2].endsWith('Đã thu hồi')")
+        self.assertEqual(page.run("[document.activeElement.id, document.querySelectorAll('.talk-state button').length]"), ["talk-text", 0])
+        self.assertEqual([(item["text"], item["status"], item["delivered"]) for item in self.orc("list")["questions"]],  # the first is done,
+                         [(first, "answered", True), ("Rồi làm việc 14", "answered", False), ("Nhầm, bỏ đi", "outdated", True)])  # the last went nowhere
+        self.assertFalse(page.run("Boolean(document.querySelector('main :is(img, b)'))"))
+
+        page.run("$('tab-done').click()")  # all of it is kept, and can be found
+        page.wait(ROWS + ".length === 3")
+        rows = page.run(ROWS)
+        self.assertRegex(rows[0], r"^\d\d:\d\d Nhầm, bỏ đi Đã thu hồi$")
+        self.assertRegex(rows[1], r"^\d\d:\d\d Rồi làm việc 14 Đã tới phiên Claude lúc \d\d:\d\d, chờ Claude đọc$")
+        self.assertRegex(rows[2], r"^\d\d:\d\d Làm tiếp việc 12 <img .* Claude: Xong việc 12 · <img")
+        page.run("$('done-text').value = 'xong viec 12'; loadHistory('search')")
+        page.wait(ROWS + ".length === 1")
+        page.run("document.querySelector('.past-row').click()")
+        details = page.run("document.querySelector('.past-details').innerText")
+        for text in ("Bạn nhắn điều phối", first, "Claude đã trả lời lúc", "Claude: Xong việc 12\n" + SCRIPT):
+            self.assertIn(text, details)
+        self.assertFalse(page.run("Boolean(document.querySelector('#done-list :is(img, b)'))"))
+
+    def test_a_reload_takes_control_away_and_a_new_tab_brings_it_back(self):
+        page, shown = self.control_page()
+        self.say(page, "Tin đầu")
+        page.wait(THREAD + ".length === 1")
+        self.say(page, "đang viết dở", send=False)
+        key = page.run("pageKey")
+        self.assertEqual(page.run("[pageKey.length > 30, JSON.stringify([{ ...sessionStorage }, { ...localStorage }, document.cookie, location.href])"
+                                  ".includes(pageKey), JSON.stringify(snapshot).includes(pageKey)]"), [True, False, False])
+        self.reload(page)
+        self.assertEqual(page.run("[pageKey, $('talk-text').value, $('talk-send').disabled, $('talk-arm').innerText.replace(/\\s+/g, ' ').trim(), "
+                                  "$('talk-armed').checkVisibility(), document.querySelector('.talk-state button').disabled]"),
+                         ["", "đang viết dở", True, "Thẻ này chưa được bật điều khiển Bật điều khiển", False, True])
+        page.run("$('talk-text').focus()")
+        page.key("Enter", ctrl=True)  # nothing goes out, and nothing is lost
+        self.assertEqual(page.run(REFUSED), "control_required")
+        self.assertEqual(page.run("post('message/withdraw', { project: place.project, id: snapshot.projects[0].messages[0].id })"
+                                  ".then(() => 'withdrawn', (reason) => reason.code)"), "control_required")
+        self.assertEqual(page.run("[$('talk-text').value, %s.length]" % THREAD), ["đang viết dở", 1])
+
+        page.run("$('talk-arm-go').focus()")
+        page.key("Enter")  # at once: the tab that the server opened a moment ago has traded in its code, nothing is on its way
+        wait_until(lambda: len(shown()) == 2)
+        self.assertEqual(page.run("$('talk-arm-note').textContent"), "Đang mở một thẻ mới để bật điều khiển…")
+        page.key("Enter")  # pressed again while that tab is coming: no second one, and the first is still waited for
+        page.wait("$('talk-arm-note').textContent === 'Một thẻ điều khiển vừa được mở và chưa kết nối xong. Hãy chờ vài giây rồi bấm lại.'")
+        self.assertEqual((len(shown()), page.run("document.activeElement.id")), (2, "talk-arm-go"))
+        helper = self.helper_tab(shown()[1])
+        helper.wait("window.closedItself")
+        self.assertEqual(helper.run("[location.hash, pageKey, $('banner').innerText.replace(/\\s+/g, ' ').trim(), document.documentElement.dataset.view]"),
+                         ["", "", "Đã bật điều khiển ở thẻ kia Bạn có thể đóng thẻ này.", "message"])
+        page.wait("$('talk-armed').checkVisibility() && connection === 'connected' && snapshot.armed")
+        self.assertEqual(page.run("[pageKey.length > 30, pageKey === %s, $('talk-text').value, $('talk-arm').checkVisibility(), "
+                                  "document.querySelector('.talk-state button').disabled]" % json.dumps(key)), [True, False, "đang viết dở", False, False])
+        # The button that was pressed is gone: the keyboard goes on in the box, and not at the top of the page.
+        self.assertEqual(page.run("[%s, document.activeElement.id]" % SAID), ["Đã bật điều khiển cho thẻ này.", "talk-text"])
+        page.key("Enter", ctrl=True)
+        page.wait(THREAD + ".length === 2")
+        self.assertEqual([item["text"] for item in self.orc("wait")["answers"]], ["Tin đầu", "đang viết dở"])
+        self.assertEqual(helper.problems, [])
+
+        latest = page.run("pageKey")
+        page.run("$('talk-lock').focus()")
+        page.key("Enter")  # "Tắt điều khiển": no key is worth anything from now on, also for whoever copied one
+        page.wait("$('talk-arm').checkVisibility()")
+        self.assertEqual(page.run("document.activeElement.id"), "talk-arm-go")  # where the way back is
+        for known in (key, latest):
+            self.assertEqual(page.run("pageKey = %s; %s" % (json.dumps(known), REFUSED)), "control_required")
+        self.say(page, "sau khi tắt")  # a tab that still believes in its key learns the same, and keeps the text
+        page.wait("$('talk-error').textContent.startsWith('Thẻ trình duyệt này chưa được bật điều khiển')")
+        self.assertEqual(page.run("[pageKey, $('talk-text').value, $('talk-arm').checkVisibility(), %s.length]" % THREAD), ["", "sau khi tắt", True, 2])
+
+    def test_a_new_server_knows_no_key(self):
+        page, shown = self.control_page()
+        self.say(page, "Trước khi cập nhật")
+        page.wait(THREAD + ".length === 1")
+        self.say(page, "viết dở", send=False)
+        self.hand_over()  # what an update of the plugin does
+        page.wait("connection === 'connected' && $('talk-arm').checkVisibility()")
+        self.assertEqual(page.run("[pageKey, $('talk-text').value, $('talk-send').disabled, %s.length]" % THREAD), ["", "viết dở", True, 1])
+        self.assertEqual((len(shown()), [item["text"] for item in self.orc("wait")["answers"]]), (1, ["Trước khi cập nhật"]))
+
+    def test_the_address_from_the_chat_never_gets_control(self):
+        page = self.open_page()  # this machine opens no browser: the address went through the session
+        self.say(page, "Làm đi", send=False)
+        self.assertEqual(page.run("[$('talk-send').disabled, $('talk-arm').checkVisibility(), $('talk-arm-go').checkVisibility(), pageKey]"),
+                         [True, True, False, ""])
+        self.assertEqual(page.run("$('talk-arm-title').textContent"), VIEW_ONLY)
+        self.assertIn("Máy này không tự mở được trình duyệt", page.run("$('talk-arm-note').textContent"))
+        page.key("Enter", ctrl=True)
+        codes = "Promise.all([['message', { project: place.project, text: 'x', window: null }], ['control/open', {}], ['control/lock', {}]]" \
+                ".map(([path, body]) => post(path, body).then(() => 'done', (reason) => reason.code)))"
+        self.assertEqual(page.run(codes), ["control_required", "control_unavailable", "control_required"])
+        self.assertEqual(page.run("[$('talk-text').value, %s.length]" % THREAD), ["Làm đi", 0])
+        self.assertEqual(self.orc("list")["questions"], [])
+
+    def test_a_tab_from_the_chat_opens_a_control_tab_and_never_holds_a_key(self):
+        shown = self.fake_browser()
+        self.orc("start")  # this server opens the browser itself
+        wait_until(shown)
+        first = self.browser.page(shown()[0])
+        first.wait("pageKey")
+        first.open("about:blank")  # the user closed it; later a session that may open nothing puts the address into the chat
+        found = []
+
+        def told():
+            client.connect(self.user).call("page-failed", {})
+            found.extend(self.orc("start", env={"ORC_INBOX_OPEN": "0"})["warnings"])
+            return found
+        wait_until(told)
+        old = self.open_page(found[0]["url"])
+        view_only = [VIEW_ONLY, "Mở thẻ điều khiển", True, "", True, "1"]
+        self.say(old, "Làm đi", send=False)
+        self.assertEqual(old.run(VIEW_ONLY_LOOK), view_only)
+        for width in (320, 1280):
+            old.size(width, 800, dark=width == 320)
+            self.assertEqual(old.run(TOO_WIDE), [], width)
+        old.run("$('talk-arm-go').focus()")
+        old.key("Enter")
+        wait_until(lambda: len(shown()) == 2)
+        self.assertEqual(old.run("[$('talk-arm-note').textContent, wanting]"), [
+            "Đang mở một thẻ mới. Hãy nhắn điều phối ở thẻ đó; thẻ này vẫn trả lời câu hỏi và báo lỗi được.", None])
+        new = self.browser.page(old.run("location.origin") + "/")  # a tab that was marked once loses the mark with a code of the server
+        new.wait("connection === 'forbidden'")
+        new.run("sessionStorage.setItem('view-only', '1'); location.hash = %s; location.reload()" % json.dumps(shown()[1].partition("#")[2]))
+        new.wait("pageKey && $('talk-armed').checkVisibility()")  # it offered its key to whoever asked, and nobody did
+        self.assertEqual(new.run("[sessionStorage.getItem('view-only'), $('talk-send').disabled]"), [None, True])
+        self.assertEqual(old.run(VIEW_ONLY_LOOK), view_only)
+        # Whatever another tab says, this one takes no key: not even one that answers what it never asked for.
+        old.run("window.heard = 0; otherTabs.addEventListener('message', () => heard++); wanting = { nonce: 'n', until: Date.now() + 60000 }")
+        new.run("otherTabs.postMessage({ type: 'offer' }); otherTabs.postMessage({ type: 'key', nonce: 'n', key: 'k'.repeat(43) })")
+        old.wait("heard >= 2")
+        self.assertEqual(old.run(VIEW_ONLY_LOOK), view_only)
+        old.run("wanting = null")
+
+        self.say(new, "Từ thẻ mới")
+        old.wait(THREAD + ".length === 1")  # it still sees everything, and answers questions
+        old.run("$('talk-text').focus()")
+        old.key("Enter", ctrl=True)
+        self.assertEqual(old.run(REFUSED), "control_required")
+        self.reload(old)
+        self.assertEqual(old.run(VIEW_ONLY_LOOK + ".concat($('talk-text').value)"), view_only + ["Làm đi"])
+        self.assertEqual([item["text"] for item in self.orc("wait")["answers"]], ["Từ thẻ mới"])
+        self.assertEqual(new.problems, [])
+
+    def test_a_code_used_twice_is_told_until_the_user_has_read_it(self):
+        page, shown = self.control_page()
+        self.say(page, "Đã tới Claude")
+        page.wait(THREAD + ".length === 1")
+        self.assertEqual([item["text"] for item in self.orc("wait")["answers"]], ["Đã tới Claude"])
+        self.say(page, "Chưa tới Claude")
+        page.wait(THREAD + ".length === 2")
+        late = self.browser.page(shown()[0])  # the address of the page that was opened is used a second time: by whom, nobody knows
+        late.wait("connection === 'reused'")
+        self.assertEqual(late.run("[pageKey, sessionStorage.getItem('token'), document.documentElement.dataset.view, "
+                                  "$('banner-action').checkVisibility(), %s]" % BANNER), ["", None, "message", False, ALARM_REFUSED])
+        page.wait("!$('banner').hidden && !pageKey && %s[1].includes('Đã thu hồi')" % THREAD)
+        self.assertEqual(page.run("[%s, $('banner-action').checkVisibility(), $('talk-arm').checkVisibility(), $('talk-send').disabled]" % BANNER),
+                         [ALARM_UNARMED + ALARM_REACHED, False, True, True])
+        thread = page.run(THREAD)  # what Claude has is marked, what it has not is taken back; nothing can be taken back by hand
+        self.assertRegex(thread[0], r"^Đã tới Claude \d\d:\d\d Đã tới phiên Claude lúc \d\d:\d\d, chờ Claude đọc %s$" % re.escape(SUSPECT))
+        self.assertRegex(thread[1], r"^Chưa tới Claude \d\d:\d\d %s$" % re.escape(REVOKED))
+        self.assertEqual([(item["text"], item["status"], item["delivered"]) for item in self.orc("list")["questions"]],
+                         [("Đã tới Claude", "answered", False), ("Chưa tới Claude", "outdated", True)])
+        self.assertEqual(page.run("post('control/acknowledge', {}).then(() => 'read', (reason) => reason.code)"), "control_required")
+
+        page.run("$('talk-arm-go').focus()")
+        page.key("Enter")
+        wait_until(lambda: len(shown()) == 2)
+        self.helper_tab(shown()[1]).wait("window.closedItself")
+        page.wait("pageKey && snapshot.armed")  # a new key ends nothing: the user has not read it yet
+        other = self.tab_with_the_token(page)
+        self.assertEqual(page.run("[%s, $('banner-action').checkVisibility(), $('banner-action').textContent]" % BANNER),
+                         [ALARM_ARMED + ALARM_REACHED + " Tôi đã đọc", True, "Tôi đã đọc"])
+        self.assertEqual(other.run("[%s, $('banner-action').checkVisibility()]" % BANNER), [ALARM_UNARMED + ALARM_REACHED, False])
+        for width in (320, 1280):  # the longest banner there is, its button, and both notes under the messages
+            page.size(width, 800, dark=width == 320)
+            self.assertEqual(page.run(TOO_WIDE), [], width)
+        page.run("$('banner-action').focus()")
+        page.key("Enter")
+        page.wait("$('banner').hidden")
+        other.wait("$('banner').hidden")
+        self.assertEqual(page.run("[document.activeElement.id, snapshot.control.alarm, %s[0].includes('khóa đã bị hủy')]" % THREAD),
+                         ["desk-title", False, True])
+
+        page.run("$('tab-done').click()")  # and it is kept that way
+        page.wait(ROWS + ".length === 2")
+        rows = page.run(ROWS)
+        self.assertRegex(rows[0], r"^\d\d:\d\d Chưa tới Claude %s$" % re.escape(REVOKED))
+        self.assertRegex(rows[1], r"^\d\d:\d\d Đã tới Claude Đã tới phiên Claude lúc \d\d:\d\d, chờ Claude đọc %s$" % re.escape(SUSPECT))
+
+    def test_a_message_whose_reply_got_lost_is_not_sent_twice(self):
+        failed = "$('talk-error').textContent === 'Chưa gửi được. Hãy kiểm tra kết nối rồi bấm lại.'"
+        look = "[$('talk-error').textContent, $('talk-text').value, $('talk-send').disabled, %s.length, %s]" % (THREAD, SAID)
+        page, shown = self.control_page()
+        # The server keeps the message, and its reply gets lost when the test says so.
+        page.run("""(() => { const real = fetch; window.fetch = async (path, options) => {
+            const reply = await real(path, options);
+            if (path === "/api/message" && window.lose) {
+              window.lose = false;
+              await new Promise((resolve) => { window.fail = resolve; });
+              throw new TypeError("lost");
+            }
+            return reply; }; })()""")
+
+        def texts():
+            return [item["text"] for item in self.orc("list")["questions"]]
+
+        page.run("lose = true")
+        self.say(page, "Tiếp tục")
+        page.wait(THREAD + ".length === 1")  # the state says first that it got there
+        self.assertEqual(page.run(look), ["", "", True, 1, "Đã gửi cho Claude."])
+        page.run("fail()")
+        page.wait("$('talk-send').textContent === 'Gửi cho Claude'")
+        self.assertEqual(page.run(look), ["", "", True, 1, "Đã gửi cho Claude."])
+        self.say(page, "Tiếp tục")  # the same words once more are a new message
+        page.wait(THREAD + ".length === 2")
+        self.assertEqual(texts(), ["Tiếp tục"] * 2)
+
+        for count, later in enumerate(("the state", "a second press", "a reload"), 3):
+            with self.subTest(later=later):
+                text = "Việc %d" % count
+                page.run("window.real = receive; window.held = []; receive = (state) => held.push(state); fail = null; lose = true")  # a slow stream
+                self.say(page, text)
+                page.wait("window.fail")
+                page.run("announce(''); fail()")
+                page.wait(failed)
+                self.assertEqual(page.run("[$('talk-text').value, $('talk-send').disabled, document.activeElement.id]"), [text, False, "talk-text"])
+                if later == "the state":
+                    page.run("receive = real; held.forEach(receive)")
+                    self.assertEqual(page.run(look), ["", "", True, count, "Đã gửi cho Claude."])
+                elif later == "a second press":
+                    page.key("Enter", ctrl=True)
+                    page.wait("!$('talk-text').value")
+                    page.run("receive = real; held.forEach(receive)")
+                    self.assertEqual(page.run(look), ["", "", True, count, "Đã gửi cho Claude."])
+                else:  # the tab is loaded again: what it tried is kept beside the draft
+                    self.reload(page)
+                    self.assertEqual(page.run("[$('talk-text').value, %s.length, sessionStorage.getItem('send:' + place.project)]" % THREAD),
+                                     ["", count, None])
+                self.assertEqual(texts().count(text), 1)
+
+    def test_a_draft_left_behind_holds_the_page_for_two_minutes(self):
+        game = self.second()
+        page, shown = self.control_page()
+        self.orc("start", **game)
+        page.wait("document.querySelectorAll('.stop').length === 4")
+        page.run(WITH_CLOCK)
+        where = "[$('desk-project').textContent, document.activeElement.id, $('talk-text').value]"
+        self.say(page, "nháp shop", send=False)
+        question, = self.ask({"text": "Của game?"}, **game)["ids"]
+        page.wait("$('badge').textContent === '1'")  # he is writing: his next key, and Ctrl+Enter, must not go to another orchestrator
+        self.assertEqual(page.run(where + ".concat($('arrival').innerText)"), ["shop", "talk-text", "nháp shop", "Vừa có thêm việc mới ở game"])
+        self.assertNotIn("tin đang soạn", " ".join(page.run(STOPS)))
+        self.orc("resolve", str(question), "--outdated", **game)
+        page.wait("$('badge').hidden")
+
+        page.run("later(60 * 1000)")  # not yet
+        question, = self.ask({"text": "Lại của game?"}, **game)["ids"]
+        page.wait("$('badge').textContent === '1'")
+        self.assertEqual(page.run(where), ["shop", "talk-text", "nháp shop"])
+        self.orc("resolve", str(question), "--outdated", **game)
+        page.wait("$('badge').hidden")
+
+        page.run("later(61 * 1000)")  # two minutes after the last key the draft is one that was left behind: as before 0.7
+        question, = self.ask({"text": "Vẫn của game?"}, **game)["ids"]
+        page.wait(TITLE + " === 'Vẫn của game?'")
+        self.assertEqual(page.run(where), ["game", "desk-title", ""])  # out of the box, which is the one of game now
+        self.assertEqual(page.run(SAID), "Đã chuyển sang game vì có câu hỏi mới. Tin đang soạn ở shop vẫn còn.")
+        self.assertEqual(page.run(STOPS)[0].strip(), "Điều phối Còn tin đang soạn")
+        self.show(page, 0)
+        self.assertEqual(page.run("[$('desk-project').textContent, $('talk-text').value]"), ["shop", "nháp shop"])
+        self.assertNotIn("tin đang soạn", " ".join(page.run(STOPS)))
+        self.orc("resolve", str(question), "--outdated", **game)
+        page.wait("$('badge').hidden")
+
+        page.run("$('talk-text').focus()")
+        page.type("!")  # one key just before the next question comes
+        self.ask({"text": "Thêm của game?"}, **game)
+        page.wait("$('badge').textContent === '1'")
+        self.assertEqual(page.run(where), ["shop", "talk-text", "nháp shop!"])
+
+    def test_two_windows_and_no_session(self):
+        shown = self.fake_browser()
+        other = {"env": {"CLAUDE_CODE_SESSION_ID": "s2"}}
+        self.orc("start")
+        self.orc("start", **other)
+        wait_until(shown)
+        page = self.open_page(shown()[0])
+        self.orc("start", **self.second(session="s9"))  # the server goes on when the last session of shop is over
+        page.wait("document.querySelectorAll('.stop').length === 4")
+        choice = "[...document.querySelectorAll('#talk-windows input')].map((input) => input.checked)"
+        self.assertEqual(page.run("[$('talk-windows').innerText.replace(/\\s+/g, ' ').trim(), %s]" % choice),
+                         ["Gửi tới Cửa sổ 1 Cửa sổ 2", [True, False]])
+        page.run("document.querySelector('#talk-windows input').focus()")
+        page.key("ArrowDown")
+        self.assertEqual(page.run(choice), [False, True])
+        self.say(page, "Cho cửa sổ hai")
+        page.wait(THREAD + ".length === 1")
+        self.assertRegex(page.run(THREAD)[0], r"^Cho cửa sổ hai \d\d:\d\d Cửa sổ 2 Đã gửi, Claude chưa nhận Thu hồi$")
+        self.assertEqual(page.run(choice), [False, True])  # the next one goes there too
+        self.assertEqual([item["text"] for item in self.orc("wait", **other)["answers"]], ["Cho cửa sổ hai"])
+        self.ask({"text": "Còn mở?"})
+        page.wait("$('badge').textContent === '1'")
+        self.hook("session-end", "SessionEnd", **other)
+        page.wait("!$('talk-windows').checkVisibility()")
+        self.assertFalse(page.run("$('talk-text').disabled"))
+        self.say(page, "viết dở", send=False)
+        self.hook("session-end", "SessionEnd")
+        page.wait("$('talk-text').disabled")
+        self.assertEqual(page.run("[$('talk-locked').innerText, $('talk-send').disabled, $('talk-text').value, $('talk-arm').checkVisibility()]"),
+                         ["Hãy mở Claude Code ở dự án này để nhắn điều phối.", True, "viết dở", False])
+        self.orc("start", env={"CLAUDE_CODE_SESSION_ID": "s3"})
+        page.wait("!$('talk-text').disabled && !$('talk-send').disabled")
+        self.assertEqual(page.run("[$('talk-text').value, $('talk-locked').checkVisibility()]"), ["viết dở", False])
+
+    def test_an_answer_that_comes_while_the_user_is_elsewhere(self):
+        game = self.second()
+        page, shown = self.control_page()
+        self.orc("start", **game)
+        page.wait("document.querySelectorAll('.stop').length === 4")
+        self.say(page, "Của shop")
+        page.wait(THREAD + ".length === 1")
+        message, = self.orc("wait")["answers"]
+        self.say(page, "nháp shop", send=False)
+        self.show(page, 2)
+        self.assertEqual(page.run("[$('desk-project').textContent, $('talk-text').value, %s.length]" % THREAD), ["game", "", 0])
+        self.say(page, "nháp game", send=False)
+        self.orc("reply", str(message["id"]), "--text", "Đã xong")
+        page.wait(STOPS + "[0].includes('Có trả lời mới')")
+        self.assertEqual(page.run("[$('badge').hidden, document.title, %s, $('talk-text').value]" % SAID),
+                         [True, "Câu hỏi từ Claude", "Claude đã trả lời tin của bạn ở shop.", "nháp game"])
+        self.ask({"text": "Một câu?"})
+        page.wait(STOPS + "[0].includes('Đang chờ bạn · có trả lời mới')")
+        self.assertEqual(page.run("$('badge').textContent"), "1")  # the question counts, the answer of Claude does not
+        self.show(page, 0)
+        self.assertEqual(page.run("[$('talk-text').value, document.querySelector('.talk-reply').innerText]"), ["nháp shop", "Claude: Đã xong"])
+        self.assertNotIn("trả lời mới", page.run(STOPS)[0])
+        page.run("window.old = true; location.reload()")  # both drafts are kept, each with its project
+        page.wait("!window.old && document.documentElement.dataset.view === 'page'")
+        self.assertEqual(page.run("$('talk-text').value"), "nháp shop")
+        self.assertNotIn("trả lời mới", page.run(STOPS)[0])
+        self.show(page, 2)
+        self.assertEqual(page.run("$('talk-text').value"), "nháp game")
+
+    def test_a_message_that_is_too_long_and_a_narrow_dark_page(self):
+        page, shown = self.control_page()
+        self.orc("start", env={"CLAUDE_CODE_SESSION_ID": "s2"})
+        page.wait("$('talk-windows').checkVisibility()")
+        long = "Lưutiếntrình" * 40
+        self.say(page, long)
+        page.wait(THREAD + ".length === 1")
+        message, = self.orc("wait")["answers"]
+        self.orc("reply", str(message["id"]), "--text", long)
+        page.wait("document.querySelector('.talk-reply')")
+        fill = "$('talk-text').value = 'ă'.repeat(%d); $('talk-text').dispatchEvent(new Event('input', { bubbles: true }))"
+        page.run(fill % 4000)
+        self.assertEqual(page.run("[$('talk-count').textContent, $('talk-send').disabled, $('talk-error').textContent]"), ["4000/4000 ký tự", False, ""])
+        page.run(fill % 4001)
+        self.assertEqual(page.run("[$('talk-count').textContent, $('talk-send').disabled, $('talk-error').textContent, $('talk-text').getAttribute('aria-invalid')]"),
+                         ["4001/4000 ký tự", True, "Tin nhắn không được dài quá 4000 ký tự. Hãy rút gọn rồi gửi.", "true"])
+        page.run("$('talk-text').focus()")
+        page.key("Enter", ctrl=True)
+        self.assertEqual(page.run("post('message', { project: place.project, text: $('talk-text').value, window: null })"
+                                  ".then(() => 'sent', (reason) => reason.code)"), "message_invalid")  # the server counts too
+        self.assertEqual(page.run("[$('talk-text').value.length, %s.length]" % THREAD), [4001, 1])
+        light = page.run("getComputedStyle($('talk-label')).color")
+        for width in (320, 767, 768, 1023, 1280, 1920):
+            page.size(width, 800, dark=True)
+            self.assertEqual(page.run("[...document.querySelectorAll('#talk, #talk *')].filter((node) => { const box = node.getBoundingClientRect(); "
+                                      "return box.right > $('desk').getBoundingClientRect().right + 0.5 || box.width > innerWidth; })"
+                                      ".map((node) => node.className || node.id)"), [], width)
+            self.assertTrue(page.run("document.documentElement.scrollWidth <= innerWidth"), width)
+        self.assertNotEqual(page.run("getComputedStyle($('talk-label')).color"), light)
 
 
 def run_in_groups():

@@ -104,8 +104,8 @@ class DirectTest(OriginCase):
         self.assertEqual(self.last_message(), SUBJECT + "\n\nCloses #7")
         issue = self.github.issue(7)
         self.assertEqual((issue["state"], self.github.labels_of(7)), ("CLOSED", ["bug"]))
-        self.assertIn("\nĐã đưa vào nhánh `main` trong commit %s. Bug do một ứng dụng báo, không ai kiểm tra lại được, nên "
-                      "đóng luôn.\n" % result["commit"], issue["comments"][0]["body"])
+        self.assertIn("\nĐã đưa vào nhánh `main` trong commit %s. Tác giả issue không phải người dùng GitHub, không ai kiểm tra "
+                      "lại được, nên đóng luôn.\n" % result["commit"], issue["comments"][0]["body"])
         shown = self.ok("issue", "get", 7)["issue"]
         self.assertEqual((shown["author"], shown["reporter"], shown["status"]), ("app/renovate", None, None))
 

@@ -351,6 +351,28 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 .verify-foot { padding: 0.75rem 1rem 1rem; border-top: 0.0625rem solid var(--rule); }
 .verify-foot p + p { margin-top: 0.375rem; }
 
+/* a word to the orchestrator: the box, then what was sent and how far it got */
+.talk { padding: 1rem 1rem 0.875rem; border-bottom: 0.0625rem solid var(--rule); }
+.talk-row { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 0.625rem; }
+.talk-count { font-variant-numeric: tabular-nums; }
+.talk-count.is-over { color: var(--bad); font-weight: 600; }
+.talk-windows { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; align-items: center; margin-top: 0.625rem; }
+.talk-windows legend { float: left; margin-right: 1rem; font-size: 0.9375rem; font-weight: 600; }
+.talk-windows label { display: flex; gap: 0.375rem; align-items: center; min-height: 2rem; cursor: pointer; }
+.talk .error, .talk-note { max-width: 44rem; margin-top: 0.5rem; }
+.talk-arm, .talk-armed { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 0.75rem; }
+.talk-arm { padding: 0.5rem 0.875rem; border: 0.0625rem dashed var(--control); border-radius: var(--radius); }
+.talk-arm strong { font-weight: 600; }
+.talk-arm .hint { flex-basis: 100%; }
+.talk-armed .button { min-height: 2rem; padding-block: 0.125rem; font-size: 0.875rem; }
+.talk .closed-note { margin: 0.75rem 0 0; }
+.talk-thread { margin-top: 0.875rem; }
+.talk-item { padding: 0.625rem 0; border-top: 0.0625rem solid var(--rule); }
+.talk-text { max-width: 44rem; }
+.talk-state { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: center; margin-top: 0.25rem; }
+.talk-state .button { min-height: 2rem; padding-block: 0.125rem; color: var(--ink); }
+.talk-reply { max-width: 44rem; margin-top: 0.5rem; padding-left: 0.875rem; border-left: 0.25rem solid var(--go); }
+
 /* the send button is the head of the line it sets free */
 .actions { margin-top: 0.75rem; padding: 0.75rem 0 1rem; background: var(--sheet); }
 .messages > * { margin-top: 0.5rem; }
@@ -458,6 +480,7 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
   .ask-head[aria-expanded="true"] { padding-bottom: 0.375rem; }
   .ask-body { margin-left: calc(var(--edge) + var(--stop)); padding: 0 1.75rem 0.5rem 0.875rem; }
   .closed-note { margin-inline: 1.25rem; }
+  .talk { padding-inline: 1.25rem; }
   .asks-end { padding-inline: 1.25rem; }
   .verify-head, .verify-notes, .verify-row, .verify-foot { padding-inline: 1.25rem; }
   .verify-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
@@ -581,6 +604,24 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
         <header class="band"><span class="pictogram"><svg class="icon" aria-hidden="true"><use href="#i-question"/></svg></span>
           <h2 id="desk-title" class="band-text" tabindex="-1"><strong id="desk-project"></strong> <span>Điều phối</span></h2><p id="desk-count" class="band-count"></p></header>
         <p id="desk-closed" class="closed-note">Phiên Claude Code của dự án này đã đóng. Bạn vẫn trả lời được, điều phối sẽ đọc khi dự án được mở lại.</p>
+        <section id="talk" class="talk" aria-labelledby="talk-label">
+          <form id="talk-form" class="field" novalidate>
+            <label id="talk-label" for="talk-text">Nhắn điều phối</label>
+            <textarea id="talk-text" rows="2" aria-describedby="talk-count talk-note"></textarea>
+            <fieldset id="talk-windows" class="talk-windows" hidden></fieldset>
+            <div class="talk-row"><button id="talk-send" class="button primary" type="submit" disabled>Gửi cho Claude</button>
+              <span id="talk-count" class="talk-count hint"></span><span id="talk-keys" class="hint"></span></div>
+            <p id="talk-error" class="error" role="alert"></p>
+            <p id="talk-note" class="talk-note hint">Claude đọc tin ở bước kế tiếp, trang không ngắt được việc đang chạy. Lệnh bắt đầu bằng <code>/</code> không chạy được từ đây.</p>
+          </form>
+          <p id="talk-locked" class="closed-note" hidden>Hãy mở Claude Code ở dự án này để nhắn điều phối.</p>
+          <div id="talk-arm" class="talk-arm" hidden><strong id="talk-arm-title"></strong>
+            <button id="talk-arm-go" class="button" type="button"></button>
+            <p id="talk-arm-note" class="hint" role="status"></p></div>
+          <div id="talk-armed" class="talk-armed hint" hidden><span>Thẻ này đã bật điều khiển: tin gửi từ đây là lời của bạn.</span>
+            <button id="talk-lock" class="button" type="button">Tắt điều khiển</button></div>
+          <ol id="talk-thread" class="talk-thread" aria-label="Tin đã nhắn điều phối" hidden></ol>
+        </section>
         <ol id="asks" class="asks"></ol>
         <p id="asks-end" class="asks-end">Bạn đã xem hết. Khi điều phối cần hỏi thêm, câu mới sẽ hiện ngay ở đây.</p>
         <section id="empty" class="empty" aria-labelledby="empty-title">
@@ -649,19 +690,25 @@ const RETRY_MS = 1500;
 const ALARM_AFTER_MS = 5000;   // a server that is being replaced is back sooner than this
 const REOPENING_MS = 1500;     // a new server needs a moment to open the projects of the one before it
 const TOKEN_KEY = "token";
+const VIEW_KEY = "view-only"; // beside the token: this tab was opened with an address that went through a command
 const PLACE_KEY = "place";
 const SEND_TIMEOUT_MS = 15000;
 const SEARCH_DELAY_MS = 250;
 const CLOCK_MS = 20000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_ANSWER = 10000;
+const MAX_MESSAGE = 4000;      // a message to the orchestrator; the server says the same
+const CHANNEL_NAME = "orc-control";
+const HANDOVER_MS = 500;       // how long a tab that brings a key waits for a tab that wants it
+const WANT_MS = 60000;         // how long a tab that asked for a key waits for it
+const TYPING_IDLE_MS = 2 * 60 * 1000; // a message that nobody has touched for so long is a draft left behind, not writing
 const MAX_VALUE = { text: 1000, lines: MAX_ANSWER };
 const MEGABYTE = 1024 * 1024;
 const MAX_FILE_BYTES = 100 * MEGABYTE; // the server decides by content; this only saves reading a file for nothing
 const FREE_VIDEO_BYTES = 10 * MEGABYTE;
 const MAX_ATTEMPTS = 3;
 const ACCEPTED = ".png,.jpg,.jpeg,.gif,.webp,.svg,.mp4,.mov,.webm";
-const [COPY_KEYS, PASTE_KEYS] = navigator.platform.startsWith("Mac") ? ["⌘C", "⌘V"] : ["Ctrl+C", "Ctrl+V"];
+const [COPY_KEYS, PASTE_KEYS, SEND_KEYS] = navigator.platform.startsWith("Mac") ? ["⌘C", "⌘V", "⌘Enter"] : ["Ctrl+C", "Ctrl+V", "Ctrl+Enter"];
 const SHEET_SIZE = 1600; // longest side; larger images are only scaled down again before Claude sees them
 const SHEET_COLUMNS = 3;
 const SHEET_GAP = 4;
@@ -682,6 +729,7 @@ const OTHER = "other";
 const DESK = "desk";     // the parts of a project: what its orchestrator asks, its bug form,
 const REPORT = "report";
 const VERIFY = "verify"; // and, where fixed bugs wait for whoever reported them, those of this user
+const MESSAGE = "message"; // what the user wrote to the orchestrator: no card, it waits for Claude and not for the user
 const STOP_LOOKS = { [DESK]: "question", [REPORT]: "report", [VERIFY]: "check" }; // the pictogram of each part
 const THEMES = ["light", "dark", "auto"];
 
@@ -693,6 +741,8 @@ const CONNECTION_TEXT = {
   stopped: "Đã ngắt kết nối",
   paused: "Tạm dừng",
   forbidden: "Không kết nối được",
+  reused: "Không kết nối được",
+  handed: "Đã xong",
 };
 const KEEP_TEXT = "Nội dung bạn đang gõ dở vẫn còn trên trang này, hãy sao chép lại trước khi đóng trang.";
 /** Connections that do not come back by themselves in a moment: [title, what to do]. */
@@ -705,7 +755,30 @@ const BANNERS = {
     "Bạn đang mở trang câu hỏi ở nhiều thẻ. Hãy dùng thẻ mới nhất, hoặc bấm nút này để dùng thẻ đang xem."],
   forbidden: ["Đường dẫn này đã cũ hoặc đã được dùng",
     "Hãy đóng trang này và quay lại Claude Code; trang mới sẽ được mở khi Claude cần hỏi bạn."],
+  handed: ["Đã bật điều khiển ở thẻ kia", "Bạn có thể đóng thẻ này."],
+  // This tab came second with the code in its address: it gets no stream, so it has to say itself what happened.
+  reused: ["Mã mở trang đã bị dùng hai lần",
+    "Có thể một chương trình khác trên máy đã lấy mã, nên thẻ này không được bật điều khiển. Hãy đóng thẻ này và quay lại Claude Code; trang mới sẽ được mở khi Claude cần hỏi bạn."],
 };
+/** The code in the address of a page was used twice: nobody can tell which of the two tabs is the user's. What a tab says
+    about it depends on whether it holds a key; only such a tab can say that the user has read it. */
+const ALARM_TITLE = "Mã mở trang đã bị dùng hai lần";
+const ALARM_TEXT = {
+  unarmed: "Có thể một chương trình khác trên máy đã lấy mã. Khóa cấp từ mã đó đã bị hủy. Bấm “Bật điều khiển” để bật lại. Cảnh báo này còn hiện cho tới khi bạn bấm “Tôi đã đọc” ở một thẻ đã bật điều khiển.",
+  armed: "Có thể một chương trình khác trên máy đã lấy mã. Khóa cấp từ mã đó đã bị hủy. Thẻ này đang giữ một khóa khác và vẫn dùng được.",
+};
+const REVOKED_TEXT = "Đã thu hồi vì mã mở trang bị dùng hai lần. Nếu đây là tin của bạn, hãy gửi lại.";
+const SUSPECT_TEXT = "Tin này được gửi bằng khóa đã bị hủy và đã tới Claude trước khi phát hiện. Nếu không phải bạn gửi: sang Claude Code, bấm Esc để dừng Claude rồi nói lại việc cần làm.";
+const VIEW_ONLY_TEXT = "Thẻ này được mở bằng một địa chỉ đã đi qua Claude Code nên không bật điều khiển được.";
+const NO_BROWSER_TEXT = "Máy này không tự mở được trình duyệt nên không bật được điều khiển từ trang. Nhắn tin và duyệt quyền vẫn làm được trong Claude Code.";
+/** Why nobody has printed a message yet. */
+const UNHEARD_TEXT = {
+  no_session: "chưa có phiên Claude Code nào mở",
+  old_plugin: "phiên này dùng bản plugin cũ, cần mở lại Claude Code",
+  not_waiting: "phiên chưa chạy lệnh chờ: hãy gõ một câu bất kỳ trong Claude Code",
+  busy: "Claude đang bận, sẽ đọc ở bước kế tiếp",
+};
+const EARLIER_TEXT = "Gửi cho phiên trước: cửa sổ nhận tin đã đóng. Claude ở phiên khác coi tin này là thông tin và sẽ hỏi lại bạn trước khi làm việc không đảo ngược được.";
 const OFFLINE_HISTORY = "Đang mất kết nối nên chưa đọc được danh sách.";
 /** How a question ended, as the history knows it. */
 const CLOSED_TEXT = { resolved: "Đã trả lời trong khung chat", outdated: "Không còn cần trả lời" };
@@ -942,7 +1015,7 @@ function serverError(data) {
 async function post(path, body) {
   const response = await fetch("/api/" + path, {
     method: "POST",
-    headers: { "X-Orc-Token": token, "Content-Type": "application/json" },
+    headers: { "X-Orc-Token": token, "Content-Type": "application/json", ...(pageKey && { "X-Orc-Page": pageKey }) },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
   });
@@ -951,27 +1024,44 @@ async function post(path, body) {
   return data;
 }
 
-/** The address holds a code that works once. Trade it for the token, which stays in this tab only. */
+/** The address holds a code that works once. Trade it for the token, which stays in this tab only. The page that the
+    server itself opened also gets the page key, which stays in the memory of one tab: this one, or the one that asked. */
 async function signIn() {
   const ticket = location.hash.slice(1);
   if (ticket) {
+    let signedIn = {};
     try {
-      storage.set(TOKEN_KEY, (await post("sign-in", { ticket })).token);
+      signedIn = await post("sign-in", { ticket });
+      storage.set(TOKEN_KEY, signedIn.token);
+      // The mark stays with the token, over a reload and into a copy of the tab; only a tab that the server opened loses it.
+      if (signedIn.view_only) storage.set(VIEW_KEY, "1");
+      else storage.remove(VIEW_KEY);
+      isViewOnly = Boolean(signedIn.view_only);
     } catch (reason) {
-      if (reason.code !== "forbidden") throw reason;
+      if (reason.code === "ticket_reused") wasRobbed = true;
+      else if (reason.code !== "forbidden") throw reason;
     }
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(null, "", location.pathname); // before anything else: a reload must not show the code again
+    if (signedIn.page_key && await offerKey(signedIn.page_key)) handedOver = true;
+    else pageKey = signedIn.page_key || "";
   }
   token = storage.get(TOKEN_KEY) || "";
+  isViewOnly ||= storage.get(VIEW_KEY) === "1";
 }
 
-/** Reads one stream to its end. Returns why it ended: "stopped", "paused", "forbidden" or "lost". */
+/** Reads one stream to its end. Returns why it ended: "stopped", "paused", "forbidden", "reused" (the code in the address
+    of this tab had been used already), "lost", "handed" (this tab only brought a key to another one) or "again" (to be
+    opened once more, with the key this tab has now). */
 async function readStream() {
   let late = 0;
+  const ending = stream = new AbortController();
   try {
     if (!token) await signIn();
-    if (!token) return "forbidden";
-    const response = await fetch("/api/stream", { headers: { "X-Orc-Token": token } });
+    if (handedOver) return "handed";
+    if (!token) return wasRobbed ? "reused" : "forbidden";
+    const key = pageKey;
+    const response = await fetch("/api/stream", { headers: { "X-Orc-Token": token, ...(key && { "X-Orc-Page": key }) },
+      signal: ending.signal });
     if (response.status === 403) return "forbidden";
     if (!response.ok) return "lost";
     const started = Date.now();
@@ -987,6 +1077,7 @@ async function readStream() {
       for (const line of lines.filter(Boolean)) {
         const message = JSON.parse(line);
         if (message.type !== "state") return message.type;
+        if (key && key === pageKey && !message.armed) pageKey = ""; // switched off, or the server is another one
         clearTimeout(late);
         // A server that took over opens the projects one by one. Do not close a question that is back in a moment.
         const isReopening = [...cards.values()].some((card) => isOpen(card) &&
@@ -997,7 +1088,7 @@ async function readStream() {
       }
     }
   } catch {
-    return "lost";
+    return ending.signal.aborted ? "again" : "lost";
   } finally {
     clearTimeout(late);
   }
@@ -1017,6 +1108,11 @@ async function stayConnected() {
   let lostAt = 0;
   for (;;) {
     const reason = await readStream();
+    if (reason === "again") continue;
+    if (reason === "handed") {
+      setConnection(reason);
+      return window.close(); // browsers allow it for some tabs only; the others say that they can be closed
+    }
     if (reason !== "lost") return setConnection(reason);
     if (connection === "connected" || !lostAt) lostAt = Date.now();
     setConnection(Date.now() - lostAt < ALARM_AFTER_MS ? "reconnecting" : "lost");
@@ -2112,8 +2208,11 @@ function createDeskStop(project) {
   const waiting = rows.filter(isWaiting);
   const count = waiting.length && !isOffline() ? el("span", { className: "badge", textContent: waiting.length }) : null;
   const working = teamOf(project).filter((worker) => worker.state === "working").length;
-  const hint = waiting.length ? "Đang chờ bạn" : open ? `Còn ${open} câu chưa trả lời`
+  const usual = waiting.length ? "Đang chờ bạn" : open ? `Còn ${open} câu chưa trả lời`
     : rows.some((card) => card.unsent) ? "Còn phần chưa gửi" : working ? `${working} worker đang làm` : "Không có câu hỏi nào";
+  // Not a number: the tab of the browser and the icon count only what waits for the user.
+  const notes = [hasNewReply(project) && "có trả lời mới", hasDraftElsewhere(project) && "còn tin đang soạn"].filter(Boolean).join(" · ");
+  const hint = !notes ? usual : waiting.length || open ? usual + " · " + notes : notes[0].toUpperCase() + notes.slice(1);
   return createStop(project, DESK, "Điều phối", hint, count, waiting.length ? waitTime(waiting[0].item) : null);
 }
 
@@ -2186,14 +2285,17 @@ function fillProjects(list, projects, value) {
 function render() {
   const offline = isOffline();
   const waiting = waitingCards();
-  const [title, text] = BANNERS[connection] || ["", ""];
+  const alarm = !BANNERS[connection] && snapshot?.control?.alarm ? snapshot.control : null;
+  const [title, text] = BANNERS[connection] || (alarm ? [ALARM_TITLE, alarmText(alarm)] : ["", ""]);
+  const wasOnAction = document.activeElement === $("banner-action");
   document.documentElement.dataset.connection = offline ? "off" : "on";
   document.documentElement.dataset.view = snapshot ? "page" : offline ? "message" : "loading";
   $("connection").dataset.state = connection;
   $("connection-text").textContent = CONNECTION_TEXT[connection];
   $("banner-title").textContent = title;
   $("banner-text").textContent = [offline && connection !== "paused" && unsentNote(), text].filter(Boolean).join(" ");
-  $("banner-action").hidden = connection !== "paused";
+  $("banner-action").hidden = connection !== "paused" && !(alarm && pageKey);
+  $("banner-action").textContent = connection === "paused" ? "Dùng thẻ này" : "Tôi đã đọc";
   $("banner").hidden = !title;
   showKept(offline && !snapshot);
 
@@ -2205,9 +2307,15 @@ function render() {
       if (!card.root.isConnected) $(card.isReport ? "forms" : "asks").append(card.root);
       card.root.hidden = card.isReport ? !isInView(card) : !isInPlace(card) || !isListed(card);
     }
+    const inView = place && place.part === DESK && !$("panel-open").hidden && projectOf(place.project);
+    if (inView) talk.read.set(inView.id, Math.max(newestReply(inView), talk.read.get(inView.id) ?? 0)); // he sees its answers now
     showQueue();
   }
   showPlace();
+  if (wasOnAction && place && $("banner-action").closest("[hidden]")) { // the button he pressed is gone
+    if ($("panel-open").hidden) $("tab-done").focus({ preventScroll: true });
+    else focusPlace();
+  }
   $("loading").hidden = Boolean(place) || offline;
   if (snapshot) $("loading").textContent = "Chưa có dự án nào đang mở trong Claude Code.";
   showCount(waiting.length);
@@ -2268,6 +2376,7 @@ function showDesk(project) {
   $("asks").hidden = !rows.length;
   $("asks-end").hidden = Boolean(open) || !rows.length;
   $("empty").hidden = Boolean(rows.length) || isOffline();
+  showTalk(project);
   showTeam(project);
 
   const next = open ? null : waitingCards()[0]; // of another project
@@ -2579,6 +2688,367 @@ $("elsewhere-go").addEventListener("click", () => show($("elsewhere-go").dataset
 $("empty-report").addEventListener("click", () => show(place.project, REPORT));
 $("queue-toggle").addEventListener("click", () => showList(!$("queue-area").classList.contains("is-open")));
 
+/* ---------- a word to the orchestrator: the page key, the box, what was sent ---------- */
+
+/** What lets this tab act for the user. It is only ever here: a reload loses it, and nothing on disk can give it away. */
+let pageKey = "";
+let isViewOnly = false;  // the address of this tab went through a command: it never asks for a key and never takes one
+let wasRobbed = false;   // the code in the address of this tab had been used already
+let handedOver = false;  // this tab was opened to bring a key to another one, and has done so
+let wanting = null;      // { nonce, until }: this tab asked for a key and waits for the tab that brings it
+let stream = null;       // ends the stream that is being read, so that it is opened again with the key
+const otherTabs = "BroadcastChannel" in window ? new BroadcastChannel(CHANNEL_NAME) : null;
+const talk = {
+  project: "",            // whose draft the box holds
+  chosen: new Map(),      // project -> the window the user chose
+  isSending: false,
+  error: "",
+  armNote: "",            // what became of "Bật điều khiển"
+  pulling: new Set(),     // project/id of the messages that are being taken back
+  attempts: new Map(),    // project -> { id, text }: what is being sent, until the server is known to have it
+  editedAt: 0,            // when the box was last written in
+  read: new Map(),        // project -> the time of the newest answer of Claude that the user has seen
+  told: new Map(),        // project -> the same for what was read out
+};
+
+const messageDraft = (project) => drafts.key(project + "-message");
+const attemptKey = (project) => "send:" + project;
+/** A message that was begun in a project whose box is not the one on the page right now. */
+const hasDraftElsewhere = (project) => !(place.project === project.id && place.part === DESK) && Boolean(storage.get(messageDraft(project.id)));
+const windowsOf = (project) => isOnPage(project) && !project.ended && project.windows || [];
+const messagesOf = (project) => isOnPage(project) && project.messages || [];
+const newestReply = (project) => Math.max(0, ...messagesOf(project).map((message) => message.reply ? message.reply.at : 0));
+const hasNewReply = (project) => newestReply(project) > (talk.read.get(project.id) ?? Infinity);
+
+const whyNot = (reason) => reason.code ? reason.message : "Chưa gửi được. Hãy kiểm tra kết nối rồi bấm lại.";
+
+function randomNonce() {
+  return [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** The tab the server opened has a key. When another tab asked for one a moment ago, that tab gets it. Resolves to whether
+    the key went away. */
+function offerKey(key) {
+  if (!otherTabs) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const end = (given) => {
+      clearTimeout(timer);
+      otherTabs.removeEventListener("message", hear);
+      resolve(given);
+    };
+    const hear = ({ data }) => {
+      if (!data || data.type !== "want" || typeof data.nonce !== "string") return;
+      otherTabs.postMessage({ type: "key", nonce: data.nonce, key });
+      end(true);
+    };
+    const timer = setTimeout(end, HANDOVER_MS, false);
+    otherTabs.addEventListener("message", hear);
+    otherTabs.postMessage({ type: "offer" });
+  });
+}
+
+otherTabs?.addEventListener("message", ({ data }) => {
+  if (!data || isViewOnly || !wanting || Date.now() >= wanting.until) return;
+  if (data.type === "offer") otherTabs.postMessage({ type: "want", nonce: wanting.nonce });
+  if (data.type === "key" && data.nonce === wanting.nonce && typeof data.key === "string") {
+    wanting = null;
+    pageKey = data.key;
+    talk.armNote = talk.error = "";
+    stream?.abort(); // a key lives as long as a stream presents it
+    announce("Đã bật điều khiển cho thẻ này.");
+    render();
+  }
+});
+
+/** The button "Bật điều khiển": the server opens a tab that gets a key and hands it to this one. */
+async function askForKey() {
+  if (isViewOnly) return openControlTab();
+  const earlier = wanting;
+  const asked = wanting = { nonce: randomNonce(), until: Date.now() + WANT_MS };
+  talk.armNote = otherTabs ? "Đang mở một thẻ mới để bật điều khiển…"
+    : "Trình duyệt này không chuyển được quyền điều khiển giữa hai thẻ. Hãy dùng thẻ vừa được mở.";
+  render();
+  try {
+    await post("control/open", {});
+  } catch (reason) {
+    wanting = reason.code === "control_busy" ? earlier : null; // the tab of the press before may still come
+    talk.armNote = whyNot(reason);
+    render();
+    return;
+  }
+  await pause(WANT_MS);
+  if (wanting !== asked) return;
+  wanting = null;
+  talk.armNote = "Thẻ mới chưa bật được điều khiển cho thẻ này. Hãy bấm lại.";
+  render();
+}
+
+/** The button of a tab that will never have a key: the server opens one that has, and this one stays as it is. */
+async function openControlTab() {
+  talk.armNote = "Đang mở một thẻ mới. Hãy nhắn điều phối ở thẻ đó; thẻ này vẫn trả lời câu hỏi và báo lỗi được.";
+  render();
+  try {
+    await post("control/open", {});
+  } catch (reason) {
+    talk.armNote = whyNot(reason);
+    render();
+  }
+}
+
+function alarmText(control) {
+  const reached = control.alarm_reached
+    ? ` Có ${control.alarm_reached} tin gửi bằng khóa đó đã tới Claude trước khi phát hiện. Xem mục Điều phối và kiểm tra trong Claude Code.` : "";
+  return ALARM_TEXT[pageKey ? "armed" : "unarmed"] + reached;
+}
+
+/** "Tôi đã đọc": the only thing that ends the alarm, and only a tab with a key can say it. */
+async function acknowledgeAlarm() {
+  try {
+    await post("control/acknowledge", {});
+  } catch (reason) {
+    announce(refusal(reason));
+    render();
+  }
+}
+
+async function lockControl() {
+  try {
+    await post("control/lock", {});
+  } catch (reason) {
+    if (reason.code !== "control_required") return announce(whyNot(reason));
+  }
+  pageKey = "";
+  announce("Đã tắt điều khiển.");
+  render();
+}
+
+/** Why a request that needs the key did not get through, in words. A tab whose key is not good any more learns it here. */
+function refusal(reason) {
+  if (reason.code === "control_required") pageKey = "";
+  return whyNot(reason);
+}
+
+function chosenWindow(project) {
+  const windows = windowsOf(project);
+  if (!windows.some((entry) => entry.window === talk.chosen.get(project.id))) talk.chosen.delete(project.id);
+  return talk.chosen.get(project.id) ?? (windows.find((entry) => entry.holds_team) || windows[0])?.window ?? null;
+}
+
+/** What the server is told to call this try. The same words tried again are the same try, so that a message whose
+    reply got lost is not kept twice; kept beside the draft, because the page may be loaded again in between. */
+function attemptOf(project, text) {
+  let attempt = talk.attempts.get(project);
+  try {
+    attempt ||= JSON.parse(storage.get(attemptKey(project)));
+  } catch { /* nothing usable was kept */ }
+  if (!attempt || attempt.text !== text || !/^[0-9a-f]{32}$/.test(attempt.id)) attempt = { id: randomNonce(), text };
+  talk.attempts.set(project, attempt);
+  storage.set(attemptKey(project), JSON.stringify(attempt));
+  return attempt;
+}
+
+/** The server has it: by its reply, or because a state names the message. True when that is news. */
+function finishAttempt(project, attempt) {
+  if (talk.attempts.get(project)?.id !== attempt.id && !storage.get(attemptKey(project))) return false;
+  talk.attempts.delete(project);
+  storage.remove(attemptKey(project));
+  if ((storage.get(messageDraft(project)) || "").trim() === attempt.text) storage.remove(messageDraft(project));
+  if (talk.project === project) {
+    talk.error = "";
+    if ($("talk-text").value.trim() === attempt.text) $("talk-text").value = ""; // not what was written since
+  }
+  return true;
+}
+
+/** A message that this tab tried to send and never heard of is in the state: it got there after all. */
+function settleAttempts(state) {
+  for (const project of state.projects) {
+    let attempt = talk.attempts.get(project.id);
+    try {
+      attempt ||= JSON.parse(storage.get(attemptKey(project.id)));
+    } catch { /* nothing usable was kept */ }
+    const isThere = attempt && (project.messages || []).some((message) => message.send_id === attempt.id);
+    if (isThere && finishAttempt(project.id, attempt)) announce("Đã gửi cho Claude.");
+  }
+}
+
+async function sendMessage() {
+  const project = projectOf(place.project);
+  const box = $("talk-text");
+  const text = box.value.trim();
+  if (talk.isSending || $("talk-send").disabled) return;
+  const attempt = attemptOf(project.id, text);
+  talk.isSending = true;
+  talk.error = "";
+  render();
+  try {
+    await post("message", { project: project.id, text, window: windowsOf(project).length > 1 ? chosenWindow(project) : null,
+      send_id: attempt.id });
+    finishAttempt(project.id, attempt);
+    if ($("talk-form").contains(document.activeElement)) box.focus({ preventScroll: true }); // the button is off again: go on writing
+    announce("Đã gửi cho Claude.");
+  } catch (reason) {
+    const why = refusal(reason);
+    if (talk.attempts.get(project.id) === attempt) talk.error = why; // unless a state said meanwhile that it got there
+  }
+  talk.isSending = false;
+  render();
+}
+
+async function withdrawMessage(project, id) {
+  const key = project + "/" + id;
+  if (talk.pulling.has(key)) return;
+  talk.pulling.add(key);
+  render();
+  try {
+    await post("message/withdraw", { project, id });
+    announce("Đã thu hồi tin.");
+  } catch (reason) {
+    talk.error = refusal(reason);
+  }
+  talk.pulling.delete(key);
+  render();
+}
+
+/** How far a message got. The server says it; the page never guesses. */
+function messageState({ status, unheard, handed_at, seen_at, reply, revoked }) {
+  return {
+    sent: "Đã gửi, Claude chưa nhận" + (unheard ? ": " + UNHEARD_TEXT[unheard] : ""),
+    handed: `Đã tới phiên Claude lúc ${clockTime(handed_at)}, chờ Claude đọc`,
+    seen: `Claude đã nhận lúc ${clockTime(seen_at)}`,
+    replied: reply ? `Claude đã trả lời lúc ${clockTime(reply.at)}` : "",
+    unconfirmed: `Claude đã nhận lúc ${clockTime(seen_at ?? handed_at)}, không báo lại là đã xong`,
+    done: "Claude đã xử lý xong, không để lại câu trả lời",
+    withdrawn: revoked ? REVOKED_TEXT : "Đã thu hồi",
+  }[status];
+}
+
+function createMessage(project, message, look) {
+  const sent = new Date(message.created_at * 1000);
+  const state = el("p", { className: "talk-state hint" },
+    el("time", { dateTime: sent.toISOString(), textContent: clockTime(message.created_at) }),
+    look.isSeveral && message.window ? el("span", { textContent: "Cửa sổ " + message.window }) : null,
+    el("span", { textContent: messageState(message) }));
+  if (message.status === "sent") {
+    const pull = el("button", { type: "button", className: "button", textContent: look.isPulling ? "Đang thu hồi…" : "Thu hồi",
+      disabled: !look.canPull && !look.isPulling });
+    pull.setAttribute("aria-label", "Thu hồi tin: " + shorten(message.text, 60));
+    if (look.isPulling) pull.setAttribute("aria-disabled", "true"); // not `disabled` while it runs: the focus stays where it is
+    pull.addEventListener("click", () => {
+      if (!pull.hasAttribute("aria-disabled")) withdrawMessage(project.id, message.id);
+    });
+    state.append(pull);
+  }
+  const isUnderWay = ["sent", "handed", "seen"].includes(message.status);
+  return [
+    el("p", { className: "talk-text keep-lines", textContent: message.text }), state,
+    message.suspect ? el("p", { className: "error", textContent: SUSPECT_TEXT }) : null,
+    message.from_earlier_session && isUnderWay ? el("p", { className: "hint", textContent: EARLIER_TEXT }) : null,
+    message.reply ? el("p", { className: "talk-reply keep-lines" }, el("strong", { textContent: "Claude: " }), message.reply.text) : null,
+  ].filter(Boolean);
+}
+
+/** The box and what was sent from it. Changes only the lines that say something else now, so the focus stays where it is. */
+function showTalk(project) {
+  const box = $("talk-text");
+  if (talk.project !== project.id) { // every project has its own draft
+    talk.project = project.id;
+    talk.error = "";
+    box.value = storage.get(messageDraft(project.id)) || "";
+  }
+  const offline = isOffline();
+  const windows = windowsOf(project);
+  const isLocked = !windows.length;
+  const isArmed = Boolean(pageKey);
+  const held = [$("talk-arm-go"), $("talk-lock")].find((button) => button === document.activeElement);
+  const length = box.value.trim().length;
+  const isLong = length > MAX_MESSAGE;
+  box.disabled = isLocked;
+  box.readOnly = talk.isSending;
+  box.setAttribute("aria-invalid", String(isLong));
+  $("talk-locked").hidden = !isLocked || offline;
+  $("talk-count").textContent = `${length}/${MAX_MESSAGE} ký tự`;
+  $("talk-count").classList.toggle("is-over", isLong);
+  $("talk-send").disabled = isLocked || offline || !isArmed || isLong || !length;
+  $("talk-send").textContent = talk.isSending ? "Đang gửi…" : "Gửi cho Claude";
+  $("talk-error").textContent = isLong ? `Tin nhắn không được dài quá ${MAX_MESSAGE} ký tự. Hãy rút gọn rồi gửi.` : talk.error;
+  $("talk-arm").hidden = isArmed || offline;
+  const cannotOpen = snapshot.control?.can_open === false; // an older server says nothing, and refuses the press
+  $("talk-arm-title").textContent = isViewOnly ? VIEW_ONLY_TEXT : "Thẻ này chưa được bật điều khiển";
+  $("talk-arm-go").textContent = isViewOnly ? "Mở thẻ điều khiển" : "Bật điều khiển";
+  $("talk-arm-go").hidden = cannotOpen;
+  $("talk-arm-note").textContent = cannotOpen ? NO_BROWSER_TEXT : talk.armNote;
+  $("talk-armed").hidden = !isArmed || offline;
+  if (held?.closest("[hidden]")) { // the button he pressed is gone: on to what comes next, the keyboard must not lose its place
+    const next = [isArmed ? null : $("talk-arm-go"), box, $("talk-lock")].find((node) => node && !node.disabled && !node.closest("[hidden]"));
+    (next || $("desk-title")).focus({ preventScroll: true });
+  }
+
+  const numbers = JSON.stringify(windows.map((entry) => [entry.window, entry.holds_team]));
+  const chosen = chosenWindow(project);
+  if ($("talk-windows").dataset.shown !== numbers) { // rebuilding would take the focus away
+    $("talk-windows").dataset.shown = numbers;
+    $("talk-windows").replaceChildren(el("legend", { textContent: "Gửi tới" }), ...windows.map((entry) => {
+      const radio = el("input", { type: "radio", name: "talk-window", value: String(entry.window) });
+      radio.addEventListener("change", () => talk.chosen.set(talk.project, entry.window));
+      return el("label", {}, radio, " Cửa sổ " + entry.window, entry.holds_team ? " (đang giữ đội worker)" : "");
+    }));
+  }
+  for (const radio of $("talk-windows").querySelectorAll("input")) radio.checked = Number(radio.value) === chosen;
+  $("talk-windows").hidden = windows.length < 2;
+
+  const list = $("talk-thread");
+  const focused = list.contains(document.activeElement) ? document.activeElement.closest("li") : null; // on its only button
+  const known = new Map([...list.children].map((node) => [node.dataset.key, node]));
+  const nodes = messagesOf(project).map((message) => {
+    const key = project.id + "/" + message.id;
+    const look = { isSeveral: windows.length > 1, isPulling: talk.pulling.has(key), canPull: isArmed && !offline };
+    const content = JSON.stringify([message, look]);
+    const node = known.get(key) || el("li", { className: "talk-item" });
+    if (node.dataset.content !== content) {
+      Object.assign(node.dataset, { key, content });
+      node.replaceChildren(...createMessage(project, message, look));
+    }
+    return node;
+  });
+  if (nodes.length !== list.children.length || nodes.some((node, index) => node !== list.children[index])) list.replaceChildren(...nodes);
+  list.hidden = !nodes.length;
+  if (focused && !focused.contains(document.activeElement)) { // the line was written again, with or without its button
+    (nodes.includes(focused) && focused.querySelector("button") || (box.disabled ? $("desk-title") : box)).focus({ preventScroll: true });
+  }
+}
+
+/** Reads out that Claude answered, once. An answer counts as seen when its project's "Điều phối" is what the page shows. */
+function tellReplies(state, isFirst) {
+  const news = [];
+  for (const project of state.projects) {
+    const newest = newestReply(project);
+    if (isFirst || !talk.read.has(project.id)) talk.read.set(project.id, newest);
+    if (newest > (talk.told.get(project.id) ?? newest)) news.push(project);
+    talk.told.set(project.id, newest);
+  }
+  if (news.length) announce("Claude đã trả lời tin của bạn" + (severalProjects() ? " ở " + news.map((project) => projectLabel(project)).join(", ") : "") + ".");
+}
+
+$("talk-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  sendMessage();
+});
+$("talk-text").addEventListener("input", () => {
+  if ($("talk-text").value) storage.set(messageDraft(talk.project), $("talk-text").value);
+  else storage.remove(messageDraft(talk.project));
+  talk.editedAt = Date.now();
+  talk.error = "";
+  showTalk(projectOf(talk.project));
+});
+$("talk-text").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+  event.preventDefault();
+  sendMessage();
+});
+$("talk-arm-go").addEventListener("click", askForKey);
+$("talk-lock").addEventListener("click", lockControl);
+
 /* ---------- state from the server ---------- */
 
 const timeOf = (item) => item.created_at || item.since || 0;
@@ -2601,6 +3071,8 @@ function applyState(state) {
   if (!unsavedTheme) showTheme(state.theme);
   for (const key of settled) if (!items.has(key)) settled.delete(key);
   tellPresses(state, isFirst);
+  tellReplies(state, isFirst);
+  settleAttempts(state);
   for (const card of cards.values()) card.project = state.projects.find((project) => project.id === card.project.id) || card.project;
 
   if (isFirst) {
@@ -2648,10 +3120,19 @@ function applyState(state) {
 
   if (isFirst) restorePlace();
   const first = added.find(isWaiting);
-  const isWriting = place && rowsOf(place.project).some((card) => card.unsent);
+  let moved = "";
+  // At rest its box is shown. Every project writes into the same box, so the page never moves under somebody who types:
+  // his next key, and Ctrl+Enter, would go to another orchestrator. Looked at only here, when a state comes in.
+  const isTyping = Boolean($("talk-text").value) && Date.now() - talk.editedAt < TYPING_IDLE_MS;
+  const isWriting = place && (rowsOf(place.project).some((card) => card.unsent) || isTyping);
   // Nobody is answering: the first question that comes in opens by itself, also in another project.
   if (first && !wasInvited && wasAtRest && !isWriting) {
+    const left = first.project.id === place.project ? null : projectOf(place.project);
+    const hadDraft = Boolean($("talk-text").value);
+    const wasInBox = document.activeElement === $("talk-text");
     show(first.project.id, DESK, { focus: false });
+    if (left && wasInBox) $("desk-title").focus({ preventScroll: true }); // what he types next would be for another project
+    if (left && hadDraft) moved = `Đã chuyển sang ${projectLabel(first.project)} vì có câu hỏi mới. Tin đang soạn ở ${projectLabel(left)} vẫn còn.`;
   } else {
     if (place && place.part === DESK && (isFirst || mayOpen)) openFirst(place.project);
     render();
@@ -2662,6 +3143,7 @@ function applyState(state) {
   settle(state.history_version);
   if (!$("panel-done").hidden && past.version !== state.history_version) loadHistory("update");
   if (!isFirst) tellNews(added.filter((card) => !card.isReport));
+  if (moved) announce(moved); // last: it says more than that there is a question
 }
 
 function tellNews(added) {
@@ -2720,6 +3202,7 @@ function showTab(tab, focus) {
   }
   if (focus) tab.focus();
   if (tab === $("tab-done")) loadHistory("update");
+  else if (snapshot) render(); // what came in meanwhile is seen now
 }
 for (const [index, tab] of tabs.entries()) {
   tab.addEventListener("click", () => showTab(tab));
@@ -2827,8 +3310,9 @@ function showPast(isSearch) {
 const pastProject = (entry) => projectLabel({ id: entry.project, name: entry.project_name, folder: entry.folder }, past.projects);
 
 function createPast(entry, content, startOpen) {
-  const answer = answerText({ ...entry, files: [] });
-  const status = CLOSED_TEXT[entry.status];
+  const isMessage = entry.kind === MESSAGE;
+  const answer = isMessage ? (entry.reply ? "Claude: " + entry.reply.text : "") : answerText({ ...entry, files: [] });
+  const status = isMessage ? messageState({ ...entry, status: entry.delivery }) + (entry.suspect ? " " + SUSPECT_TEXT : "") : CLOSED_TEXT[entry.status];
   // A report says in its first field what happened; the title of the form says nothing.
   const line = entry.kind === "report" && entry.answer?.fields?.[entry.fields?.[0]?.name] || answer.replaceAll("\n", " · ");
   const when = new Date(entry.closed_at * 1000);
@@ -2857,11 +3341,14 @@ function createPast(entry, content, startOpen) {
 }
 
 function pastDetails(entry, status, answer, gallery) {
-  const source = el("p", { className: "hint" }, { report: "Phiếu báo lỗi", [VERIFY]: "Bạn đã kiểm tra" }[entry.kind] || "Điều phối hỏi");
+  const source = el("p", { className: "hint" },
+    { report: "Phiếu báo lỗi", [VERIFY]: "Bạn đã kiểm tra", [MESSAGE]: "Bạn nhắn điều phối" }[entry.kind] || "Điều phối hỏi");
   const detail = describeSource(entry, entry.repository);
   if (detail.length) source.append(", ", ...detail);
+  // The row above shows a message on one line; here it keeps the lines it was written with.
+  const whole = entry.kind !== MESSAGE ? entry.context : entry.text.includes("\n") ? entry.text : "";
   return [
-    el("div", {}, source, entry.context ? el("p", { className: "context keep-lines", textContent: entry.context }) : null),
+    el("div", {}, source, whole ? el("p", { className: "context keep-lines", textContent: whole }) : null),
     el("div", {}, el("p", { className: "hint", textContent: status || (entry.kind === VERIFY ? "Bug đã được đóng trên GitHub"
       : entry.delivered ? "Điều phối đã nhận" : "Đang chờ điều phối nhận") }),
       answer ? el("p", { className: "past-full keep-lines", textContent: answer }) : null, gallery && gallery.root),
@@ -3001,12 +3488,14 @@ $("allow-notifications").addEventListener("click", async () => {
 $("viewer-close").addEventListener("click", () => $("viewer").close());
 $("viewer").addEventListener("click", (event) => { if (event.target === $("viewer")) $("viewer").close(); });
 $("banner-action").addEventListener("click", () => {
+  if (connection !== "paused") return acknowledgeAlarm();
   setConnection("connecting");
   stayConnected();
 });
 
 showTheme(THEMES.includes(document.documentElement.dataset.theme) ? document.documentElement.dataset.theme : "auto");
 showNotificationState(false);
+$("talk-keys").textContent = SEND_KEYS + " để gửi";
 render();
 stayConnected();
 </script>

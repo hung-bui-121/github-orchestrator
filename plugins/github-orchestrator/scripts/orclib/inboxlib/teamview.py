@@ -19,6 +19,7 @@ class TeamView:
     def __init__(self, directory, clock, probe=process_stamp):
         self.clock, self.probe = clock, probe
         self.workers, self.alive, self.queues, self.held = {}, {}, {}, False
+        self.owner = None  # who holds the team, as team.json says it, while that Claude runs
         self._reader = teamstate.Reader(os.path.dirname(directory))
         self._looking = threading.Lock()
         self._probe_at = self._ask_at = 0
@@ -31,12 +32,19 @@ class TeamView:
                 return False
             self._probe_at = self.clock() + PROBE_SECONDS
             team = self._reader.team
-            before = self.workers, self.alive, self.queues, self.held
+            before = self.workers, self.alive, self.queues, self.held, self.owner
             self.workers = {name: worker for name, worker in team["workers"].items() if worker["origin"] != teamstate.CHECK}
             self.alive = {name: teamstate.is_alive(worker, self.probe) for name, worker in self.workers.items()}
             self.queues = {name: teamstate.queue_of(team, name) for name in self.workers}
             self.held = bool(teamstate.owner_alive(team, self.probe))
-            return before != (self.workers, self.alive, self.queues, self.held)
+            self.owner = dict(team["owner"]) if self.held else None
+            return before != (self.workers, self.alive, self.queues, self.held, self.owner)
+
+    def holder(self, table):
+        """The session that holds the team, or None. table: session -> {"pid", "stamp"}, see sessions.Sessions."""
+        team = {"owner": self.owner}
+        return next((session for session, entry in table.items()
+                     if teamstate.is_owner(team, session, entry["pid"], entry["stamp"])), None)
 
     def worker_with(self, session):
         """The name of the worker whose session this is, or None."""

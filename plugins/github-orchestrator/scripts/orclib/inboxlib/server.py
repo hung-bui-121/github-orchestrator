@@ -1,7 +1,7 @@
 """The question page's web server: one detached process per user, on 127.0.0.1 only.
 
 `Dashboard` holds the shared state and one `Hub` per project; the handler only translates HTTP to their calls.
-Run as `python -m orclib.inboxlib.server <the user's folder>` (see client.spawn).
+Started by client.spawn, which calls `main(<the user's folder>)` in an isolated interpreter.
 """
 import base64
 import contextlib
@@ -27,6 +27,11 @@ from .uploads import CHUNK_BYTES, ClientGone
 
 APP = "github-orchestrator-inbox"
 TOKEN_HEADER = "X-Orc-Token"
+PAGE_HEADER = "X-Orc-Page"
+# What only a tab with a page key may ask for. The token is not enough: it is in server.json, where every session of the
+# project reads it, and these requests speak for the user. See control.Control.
+FOR_ARMED_PAGES = ("/api/control/lock", "/api/control/acknowledge", "/api/message", "/api/message/withdraw")
+SEND_ID = re.compile(r"[0-9a-f]{32}")  # what a page calls one attempt to send a message; no secret
 PAGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "inbox", "index.html")
 
 MAX_BODY = 1024 * 1024
@@ -51,7 +56,9 @@ BIND_ATTEMPTS = 10
 STATUS = {"forbidden": 403, "not_found": 404, "question_not_found": 404, "file_not_found": 404, "file_not_readable": 404,
           "project_not_open": 404, "project_not_found": 404, "project_locked": 409, "plugin_outdated": 409,
           "already_answered": 409, "no_longer_needed": 409, "too_many_files": 409, "verify_not_listed": 409,
-          "verify_unavailable": 409,
+          "verify_unavailable": 409, "control_required": 403, "ticket_reused": 403, "control_unavailable": 409,
+          "control_open_failed": 409, "control_busy": 409, "too_many_messages": 409, "no_session": 409,
+          "window_not_found": 409, "message_already_taken": 409, "message_not_received": 409,
           "body_too_large": 413, "attachment_too_large": 413, "store_failed": 500, "inbox_stopped": 503}
 
 
@@ -109,6 +116,30 @@ def _optional(body, name):
     return None if body.get(name) is None else _str(body, name)
 
 
+def _opener(body):
+    """Who shows the page in a browser, see Dashboard._page_for. Left out by a plugin that does it itself."""
+    if body.get("opener") not in (None, "server", "none"):
+        raise _bad("`opener` phải là server hoặc none.")
+    return body.get("opener")
+
+
+def _takes(body):
+    """The kinds beside answers and reports that a `wait` can print."""
+    takes = body.get("takes")
+    return [kind for kind in takes if isinstance(kind, str)] if isinstance(takes, list) else []
+
+
+def _window(body):
+    return None if body.get("window") is None else _int(body, "window")
+
+
+def _send_id(body):
+    send_id = body.get("send_id") or ""
+    if send_id and not (isinstance(send_id, str) and SEND_ID.fullmatch(send_id)):
+        raise _bad("`send_id` không đúng định dạng.")
+    return send_id
+
+
 def _details(body):
     return dict({name: _str(body, name) for name in ("directory", "name", "folder")}, repository=_optional(body, "repository"))
 
@@ -132,12 +163,13 @@ class Handler(BaseHTTPRequestHandler):
         def hub(body):
             return board.hub(_str(body, "project"))
         for_commands = {
-            "/api/register": lambda b: board.register(_details(b), _str(b, "session"), _pid(b), b.get("open_page") is True),
+            "/api/register": lambda b: board.register(_details(b), _str(b, "session"), _pid(b), b.get("open_page") is True,
+                                                      _opener(b)),
             "/api/page-failed": lambda b: board.page_failed(),
             "/api/ask": lambda b: board.ask(_str(b, "project"), _str(b, "session"), b.get("questions"), _pid(b),
-                                            _str(b, "folder")),
+                                            _str(b, "folder"), opener=_opener(b)),
             "/api/wait": lambda b: hub(b).wait(_str(b, "session"), _str(b, "waiter"), b.get("first") is True, pid=_pid(b),
-                                            gone=lambda: hung_up(self.connection)),
+                                            gone=lambda: hung_up(self.connection), takes=_takes(b)),
             "/api/delivered": lambda b: hub(b).delivered(b.get("ids") if isinstance(b.get("ids"), list) else [],
                                                          _optional(b, "session")),
             "/api/people": lambda b: hub(b).save_people(b.get("people")),
@@ -146,6 +178,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/verify/result": lambda b: hub(b).verify_result(_int(b, "id"), b),
             "/api/resolve": lambda b: hub(b).resolve(_int(b, "id"), _str(b, "answer")),
             "/api/done": lambda b: hub(b).finish(_int(b, "id")),
+            "/api/reply": lambda b: hub(b).reply(_int(b, "id"), b.get("text")),
             "/api/discard": lambda b: hub(b).discard(_int(b, "id")),
             "/api/questions": lambda b: hub(b).questions(_str(b, "session")),
             "/api/notify": lambda b: hub(b).notify(_str(b, "session"), _str(b, "folder")),
@@ -165,6 +198,13 @@ class Handler(BaseHTTPRequestHandler):
             "/api/verify/refresh": lambda b: hub(b).verify_refresh(),
             "/api/history": lambda b: board.history(_optional(b, "project"), _str(b, "text"), _optional(b, "before")),
             "/api/theme": lambda b: board.set_theme(b.get("theme")),
+            "/api/control/open": self._open_control,
+            # Those of FOR_ARMED_PAGES: `_serve` has made sure of the page key before any of them runs.
+            "/api/control/lock": lambda b: board.lock(),
+            "/api/control/acknowledge": lambda b: board.acknowledge(),
+            "/api/message": lambda b: board.send_message(_str(b, "project"), b.get("text"), _window(b),
+                                                         self.headers.get(PAGE_HEADER, ""), _send_id(b)),
+            "/api/message/withdraw": lambda b: hub(b).withdraw_message(_int(b, "id")),
         }))
 
     @staticmethod
@@ -187,6 +227,8 @@ class Handler(BaseHTTPRequestHandler):
                     if self.command == "POST" and self.path == "/api/sign-in":
                         return self._json(200, self._sign_in(self._parse(raw)))
                     self._check_token()
+                    if self.path in FOR_ARMED_PAGES:
+                        self._check_armed()
                     if self.command == "GET" and self.path == "/api/stream":
                         return self._stream()
                     if uploading:
@@ -218,6 +260,21 @@ class Handler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(given.encode("utf-8", "replace"), self.server.token.encode()):
             raise OrcError("forbidden", "Đường dẫn này đã cũ hoặc không đúng.")
 
+    def _check_armed(self):
+        """The request comes from a tab that the server itself opened for the user, or that got its key from such a tab.
+        One reply for everything that is missing, so that nobody learns which part was right."""
+        from_page = self.headers.get("Origin") is not None  # `_check_source` has refused every origin but our own
+        if not (from_page and self.server.dashboard.is_armed(self.headers.get(PAGE_HEADER, ""))):
+            raise OrcError("control_required", "Thẻ trình duyệt này chưa được bật điều khiển. Hãy bấm \"Bật điều khiển\" trên "
+                                               "trang rồi thử lại.")
+
+    def _open_control(self, _body):
+        """For pages. `Origin` keeps other web sites out and nothing more: a command can forge it, and gets a tab in the
+        user's own browser, never a key."""
+        if self.headers.get("Origin") is None:
+            self._refuse(_body)
+        return self.server.dashboard.arm_from_page()
+
     def _from_before(self, body):
         """The route for a command of protocol 1, which does not name its project."""
         if self.path not in OLD_COMMANDS:
@@ -227,9 +284,10 @@ class Handler(BaseHTTPRequestHandler):
         return OLD_COMMANDS[self.path]
 
     def _sign_in(self, body):
-        if not self.server.dashboard.redeem(_str(body, "ticket")):
+        signed_in = self.server.dashboard.sign_in(_str(body, "ticket"))
+        if signed_in is None:
             raise OrcError("forbidden", "Đường dẫn này đã cũ hoặc đã được dùng.")
-        return {"token": self.server.token}
+        return signed_in
 
     def _upload(self, query):
         """The body is the file itself. Reading stops at the announced length, which `media` has checked by then."""
@@ -332,7 +390,7 @@ class Handler(BaseHTTPRequestHandler):
     def _stream(self):
         self._headers(200, "application/x-ndjson; charset=utf-8")
         self.end_headers()
-        self.server.dashboard.stream(self.connection, self.wfile.write)
+        self.server.dashboard.stream(self.connection, self.wfile.write, self.headers.get(PAGE_HEADER, ""))
 
 
 class Server(ThreadingHTTPServer):
@@ -408,7 +466,3 @@ def main(folder):
         server.server_close()  # the port has to be free before the next server gets the lock
         dashboard.release()
         lock.close()
-
-
-if __name__ == "__main__":
-    main(sys.argv[1])

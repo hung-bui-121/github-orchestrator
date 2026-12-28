@@ -138,7 +138,7 @@ class ReporterGoneTest(DeliveryTestCase):
 class FiledByAppTest(DeliveryTestCase):
     """Bugs of apps that wait all the same: they got their label before such bugs closed with their fix, or by hand."""
 
-    SAID = "Bug #%d do ứng dụng %s báo, ứng dụng không tự kiểm tra lại được. Bạn vừa xác nhận thay."
+    SAID = "Tác giả của bug #%d (%s) không phải người dùng GitHub nên không ai kiểm tra lại được. Bạn vừa xác nhận thay."
 
     def prepare(self):
         self.configure("pr", **VERIFY_BUGS)

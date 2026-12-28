@@ -105,12 +105,17 @@ class SeparateTest(TwoCase):
         state = self.state()
         self.assertEqual({project["report"].pop("id") for project in state["projects"]}, {1})
         self.assertTrue(all(project.pop("report")["fields"] for project in state["projects"]))
-        self.assertEqual(set(state), {"type", "build", "theme", "history_version", "projects", "questions", "attention"})
+        self.assertEqual(set(state), {"type", "build", "theme", "history_version", "projects", "questions", "attention",
+                                      "control"})
+        # Whom the user can write to: a window is named by a key, never by the id of its session.
+        windows = [project.pop("windows") for project in state["projects"]]
+        self.assertEqual([[sorted(window) for window in found] for found in windows],
+                         [[["actor", "holds_team", "listening", "takes_messages", "window"]]] * 2)
         self.assertEqual(state["projects"], [  # by name
             {"id": self.bank, "name": "bank", "repository": "acme/bank", "folder": "dự án/bank", "ended": False, "sessions": 1,
-             "waiting": 0},
+             "waiting": 0, "messages": []},
             {"id": self.shop, "name": "shop", "repository": "acme/shop", "folder": "dự án/shop", "ended": False, "sessions": 1,
-             "waiting": 2}])
+             "waiting": 2, "messages": []}])
         question, = state["questions"]
         self.assertEqual((question["project"], question["worker"], question["kind"], question["holds"]),
                          (self.shop, 12, "question", [{"issue": 12, "title": "Nút"}]))

@@ -133,10 +133,10 @@ class Page:
     def type(self, text):
         self.call("Input.insertText", text=text)
 
-    def key(self, key):
+    def key(self, key, ctrl=False):
         code, text = KEYS.get(key) or (ord(key.upper()), key)
-        event = {"key": key, "windowsVirtualKeyCode": code}
-        self.call("Input.dispatchKeyEvent", type="keyDown", text=text, **event)
+        event = {"key": key, "windowsVirtualKeyCode": code, "modifiers": 2 if ctrl else 0}
+        self.call("Input.dispatchKeyEvent", type="keyDown", text="" if ctrl else text, **event)
         self.call("Input.dispatchKeyEvent", type="keyUp", **event)
 
     def choose_files(self, selector, paths):

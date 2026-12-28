@@ -16,7 +16,7 @@ from orclib.inboxlib import server as server_module
 from orclib.inboxlib.dashboard import MAX_PAGES
 from orclib.inboxlib.server import MAX_BODY, load_page
 from orclib.inboxlib.uploads import MAX_SHEET_BYTES
-from orclib.inboxlib.validation import MAX_VALUE
+from orclib.inboxlib.validation import MAX_MESSAGE, MAX_VALUE
 
 
 class HubCase(BoardCase):
@@ -198,7 +198,7 @@ class AccessTest(HttpCase):
         def attempt(**headers):
             return self.request("POST", "/api/sign-in", {"ticket": ticket}, X_Orc_Token=None, **headers)
         self.assertEqual(attempt(Origin="https://evil.example")[0], 403)
-        self.assertEqual(attempt(Origin=self.origin), (200, {"token": self.server.token}))
+        self.assertEqual(attempt(Origin=self.origin), (200, {"token": self.server.token, "view_only": True}))
         self.assertEqual(attempt()[1]["error"], "forbidden")
 
     def test_bad_requests(self):
@@ -332,6 +332,19 @@ class PageFileTest(unittest.TestCase):
                          "MAX_FILE_BYTES = %d * MEGABYTE;" % (media.MAX_BYTES[media.VIDEO] / megabyte),
                          "MAX_SHEET_BYTES = %d * MEGABYTE;" % (MAX_SHEET_BYTES / megabyte)):
             self.assertIn("const " + constant, page)
+
+    def test_a_message_is_as_long_on_the_page_as_the_server_takes_it(self):
+        with open(server_module.PAGE_PATH, encoding="utf-8") as handle:
+            self.assertIn("const MAX_MESSAGE = %d;" % MAX_MESSAGE, handle.read())
+
+    def test_the_page_key_stays_in_the_memory_of_the_tab(self):
+        """No line of the page that names it writes it anywhere. tests/browser looks at what a real tab keeps."""
+        with open(server_module.PAGE_PATH, encoding="utf-8") as handle:
+            script = handle.read().partition("<script>")[2]
+        uses = [line.strip() for line in script.splitlines() if re.search(r"\bpageKey\b|page_key", line)]
+        self.assertTrue(uses)
+        for line in uses:
+            self.assertIsNone(re.search(r"storage|Storage|cookie|location|history\.|console|indexedDB|\bopen\(|href", line), line)
 
     def test_policy_allows_own_media_and_nothing_else_new(self):
         directives = dict(part.strip().split(" ", 1) for part in load_page()[1].split(";"))

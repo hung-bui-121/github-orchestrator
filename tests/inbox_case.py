@@ -1,7 +1,10 @@
 """Shared by the tests of the question page. Every test has its own user folder; the real one is never touched.
 
 BoardCase: a dashboard with real files, without HTTP. HttpCase: the same behind a real server in this process.
-CommandCase: `orc.py inbox ...` as separate processes, with a detached server and no browser."""
+CommandCase: `orc.py inbox ...` as separate processes, with a detached server and no browser.
+
+No test ever starts a real browser: a BoardCase notes down the addresses its server wants to show (`self.addresses`), and a
+CommandCase runs with ORC_INBOX_OPEN=0 unless it asks for `fake_browser`."""
 import contextlib
 import http.client
 import io
@@ -83,6 +86,7 @@ class Clock:
 
 
 class BoardCase(unittest.TestCase):
+    server_may_open = True  # False: the server was started where no browser may be (ORC_INBOX_OPEN=0)
     probe = staticmethod(lambda pid: None)
     background = staticmethod(lambda work, *args: work(*args))  # what the server leaves to a thread is done at once
 
@@ -93,11 +97,21 @@ class BoardCase(unittest.TestCase):
         os.mkdir(self.user)
         self.clock = Clock()
         self.now = time.time
+        self.addresses = []         # the addresses the server asked a browser to show
+        self.browser_works = True
         self.start_board()
+
+    def show_address(self, url):
+        """Stands for browser.open_url."""
+        self.addresses.append(url)
+        return self.browser_works
 
     def start_board(self, handed_over=False):
         """A new server process, as far as the state is concerned. `self.hub` is the project "shop"."""
-        self.board = Dashboard(self.user, clock=self.clock, now=self.now, probe=self.probe, background=self.background)
+        # Whatever the machine that runs the tests says.
+        with mock.patch.dict(os.environ, ORC_INBOX_OPEN="1" if self.server_may_open else "0"):
+            self.board = Dashboard(self.user, clock=self.clock, now=self.now, probe=self.probe, background=self.background,
+                                   open_url=self.show_address)
         self.board.address = {"port": 1, "token": "t", "pid": 1, "python": "python"}
         self.addCleanup(self.board.release)
         self.board.reopen(handed_over)
@@ -181,9 +195,28 @@ class HttpCase(BoardCase):
         self.assertEqual(status, 200, data)
         return data
 
-    def stream(self):
-        """(connection, next_message) of a page."""
-        connection, response = self.open_url("GET", "/api/stream")
+    def sign_in(self, ticket):
+        """(status, answer) for the code in the address of a page, as the page asks."""
+        return self.request("POST", "/api/sign-in", {"ticket": ticket}, X_Orc_Token=None, Origin=self.origin)
+
+    def control_ticket(self):
+        """The code in the address of a tab that the server opens itself."""
+        self.assertEqual(self.board.open_control_page(), "opened")
+        return self.addresses[-1].partition("#")[2]
+
+    def page_key(self):
+        """The key of a tab that the server opened itself, traded in for the ticket in its address as the page does it."""
+        status, signed_in = self.sign_in(self.control_ticket())
+        self.assertEqual(status, 200, signed_in)
+        return signed_in["page_key"]
+
+    def as_page(self, path, body=None, key=None):
+        """A POST of a page: browsers name the origin. `key`: of an armed tab."""
+        return self.request("POST", path, body or {}, Origin=self.origin, X_Orc_Page=key)
+
+    def stream(self, key=None):
+        """(connection, next_message) of a page. `key`: of an armed tab."""
+        connection, response = self.open_url("GET", "/api/stream", X_Orc_Page=key)
         self.assertEqual(response.status, 200)
 
         def next_message():
@@ -240,6 +273,23 @@ class CommandCase(unittest.TestCase):
     def inbox_of(root):
         return os.path.join(root, ".git", "orc", "inbox")
 
+    def fake_browser(self):
+        """From now on this machine has a browser: a script that notes down every address it is asked to show. Before the
+        first `start`, because the server keeps the environment it was started with. Returns a function that reads the
+        addresses. They are kept outside of the user's folder and of every project."""
+        script, seen = os.path.join(self.folder, "browser.py"), os.path.join(self.folder, "browser shown.txt")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write("import sys\nwith open(sys.argv[1], 'a') as seen:\n    seen.write(sys.argv[2] + '\\n')\n")
+        command = " ".join('"%s"' % path.replace("\\", "/") for path in (sys.executable, script, seen)) + " %s"
+        self.env.update(ORC_INBOX_OPEN="1", BROWSER=command)
+
+        def shown():
+            if not os.path.exists(seen):
+                return []
+            with open(seen, encoding="utf-8") as handle:
+                return handle.read().split()
+        return shown
+
     def popen(self, *args, **options):
         return subprocess.Popen([sys.executable, options.get("script", ORC), "inbox"] + list(args),
                                 cwd=options.get("cwd", self.root), env=dict(self.env, **options.get("env", {})),
@@ -287,6 +337,18 @@ class CommandCase(unittest.TestCase):
             state = json.loads(response.readline().decode("utf-8"))
             response.close()
             return state
+        finally:
+            connection.close()
+
+    def from_page(self, path, body, key=None):
+        """(status, reply) of what a page of the running server sends; `key`: of a tab that may act for the user."""
+        info = self.info()
+        connection = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=10)
+        try:
+            headers = {client.TOKEN_HEADER: info["token"], "Origin": "http://127.0.0.1:%d" % info["port"]}
+            connection.request("POST", path, json.dumps(body).encode("utf-8"), dict(headers, **({"X-Orc-Page": key} if key else {})))
+            response = connection.getresponse()
+            return response.status, json.loads(response.read().decode("utf-8"))
         finally:
             connection.close()
 

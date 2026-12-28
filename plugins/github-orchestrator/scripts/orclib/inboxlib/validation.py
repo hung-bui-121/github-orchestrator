@@ -21,6 +21,7 @@ MAX_SHOW = 40
 MAX_SUBMIT = 60
 MAX_VERIFY_ROWS = 200  # bugs that wait for their reporter, as `verification.list_for_page` sends them
 MAX_FIXERS = 10
+MAX_MESSAGE = 4000  # what the user types into "Nhắn điều phối", and what Claude answers to it
 LATEST_TIME = 10 ** 11  # seconds; browsers cannot show dates that are much later
 LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")  # a GitHub account
 _WORD = re.compile(r"[a-z][a-z_-]{0,59}")  # a state, a status label, the code of an error
@@ -286,6 +287,26 @@ def validate_answer(question, choices, text, fields=None, files=()):
     if not (chosen or text or files or any(answer.get("fields", {}).values())):
         fail("Hãy điền ít nhất một mục trước khi gửi.")
     return answer
+
+
+# --- messages of the user to the orchestrator ------------------------------------------------------------------------
+
+def _bounded(text, code, message):
+    text = text.strip() if isinstance(text, str) else ""
+    if not 1 <= len(text) <= MAX_MESSAGE:
+        raise OrcError(code, message)
+    return text
+
+
+def validate_message(text):
+    """The text of a message from the page as it is kept, or OrcError("message_invalid"). It is data from here on: nothing
+    reads a command, an address or a mark out of it."""
+    return _bounded(text, "message_invalid", "Tin nhắn phải có nội dung và không dài quá %d ký tự." % MAX_MESSAGE)
+
+
+def validate_reply(text):
+    """What Claude answers to a message, or OrcError("reply_invalid")."""
+    return _bounded(text, "reply_invalid", "Câu trả lời phải có nội dung và không dài quá %d ký tự." % MAX_MESSAGE)
 
 
 # --- bugs that wait for their reporter -------------------------------------------------------------------------------

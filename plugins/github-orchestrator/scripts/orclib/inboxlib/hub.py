@@ -6,11 +6,11 @@ import threading
 
 from ..core import OrcError
 from .reportform import clean_names
-from .sessions import WAIT_LEASE_SECONDS, ownership
-from .store import is_open_form, owner
+from .sessions import WAIT_LEASE_SECONDS, actor_key, left_behind, message_ownership, ownership
+from .store import HANDED, MESSAGE, already_taken, delivery_of, is_open_form, owner, was_read
 from .teamview import ASK_SECONDS, TeamView
 from .uploads import received
-from .validation import REPORT, validate_questions, validate_verify_list, validate_verify_outcome
+from .validation import validate_message, validate_questions, validate_reply, validate_verify_list, validate_verify_outcome
 from .verifylist import VerifyList
 
 LONG_POLL_SECONDS = 25
@@ -19,14 +19,19 @@ ATTENTION_SECONDS = 5 * 60
 IDLE_SECONDS = 12 * 60 * 60
 CLEAN_SECONDS = 60 * 60
 WRITE_SECONDS = 10  # less than a command waits for its reply
+MESSAGE_UNHEARD_SECONDS = 60  # a message that nobody printed for so long gets a reason on the page
+REPOLL_SECONDS = 5            # a `wait` that got nothing asks again at once; without it for longer, nobody is listening
+RECENT_MESSAGES = 5           # so many messages that are done stay under the box of the page
 
 # The parts a question may do without (holds, fields, files, show, submit) are left out when it does.
 OPEN_FIELDS = ("id", "text", "context", "issue", "kind", "worker", "holds", "options", "multi", "allow_text",
                "created_at", "fields", "files", "submit")
 ANSWER_FIELDS = ("id", "text", "context", "issue", "kind", "worker", "options", "multi", "answer", "fields", "show")
+# A message is the user's own word and nothing else: no field of a question, where a text could pose as an answer.
+MESSAGE_FIELDS = ("id", "kind", "text", "created_at")
 REPORT_FIELDS = ("id", "text", "context", "fields", "files", "submit")
 ATTENTION_FIELDS = ("id", "folder", "since", "worker_name", "worker_id")
-INTERNAL_FIELDS = ("session", "taken_by", "read_by", "delivered_at")
+INTERNAL_FIELDS = ("session", "taken_by", "read_by", "delivered_at", "to")
 
 
 def _pick(source, fields):
@@ -42,10 +47,17 @@ def _open_for_page(question):
     return result
 
 
+def _marks(question, owner_now, session, sessions, started_at):
+    """How much `session` knows about a question, see sessions.ownership."""
+    if question["kind"] == MESSAGE:
+        return message_ownership(question, owner_now, session, sessions)
+    return ownership(question, owner_now, session, sessions, started_at)
+
+
 def describe(questions, session, sessions, started_at, owner_of=owner):
     """What `list` shows: everything stored but the open form, with ownership instead of session ids."""
     return [dict({key: value for key, value in q.items() if key not in INTERNAL_FIELDS},
-                 **ownership(q, owner_of(q), session, sessions, started_at)) for q in questions if not is_open_form(q)]
+                 **_marks(q, owner_of(q), session, sessions, started_at)) for q in questions if not is_open_form(q)]
 
 
 class Hub:
@@ -53,12 +65,12 @@ class Hub:
     project is touched, because its drive may stop answering, and then only this project may stop with it. `files` is for
     one hub: whoever changes the store holds it. Always `files` before `changed`.
 
-    `publish(history=False)`: tells the pages and everybody who waits that something changed.
+    `tell_pages(history=False)`: tells the pages and everybody who waits that something changed, see `publish`.
     """
 
-    def __init__(self, store, claim, sessions, changed, publish, clock, over=False):
+    def __init__(self, store, claim, sessions, changed, tell_pages, clock, over=False):
         self.store, self.claim, self.sessions = store, claim, sessions
-        self.changed, self.publish, self.clock = changed, publish, clock
+        self.changed, self.tell_pages, self.clock = changed, tell_pages, clock
         self.started_at = store.now()
         self.stopping = False
         self.replacing = False  # stopping, but a newer server takes over in a moment
@@ -66,7 +78,13 @@ class Hub:
         self.abandoned = False  # a Claude process ended without saying goodbye
         self.last_contact = clock()
         self.waiters = {}       # session -> (id of its newest `wait`, when that started)
-        self.taken = {}         # bug report -> the session that got it, as long as the store does not know it yet
+        self.taken = {}         # bug report or message -> the session that got it, as long as the store does not know it yet
+        self.handed = {}        # message -> when a `wait` got it, until that `wait` says that it printed it
+        self.pulling = set()    # messages that the user is taking back right now: on their way to the disk
+        self.barred = {}        # message of a key that was taken away -> whether Claude has it; until the store says so
+        # session -> {"polls": requests of a `wait` that are connected, "back_until": until when the next one is expected,
+        # "takes_messages": what its newest `wait` said}
+        self.hearing = {}
         self.windows = {}       # session -> a small number, to tell several of them apart on the page
         self.attention = []
         self.next_attention = 1
@@ -75,6 +93,7 @@ class Hub:
         self.clean_at = clock() + CLEAN_SECONDS  # the dashboard has cleaned up before it opened the project
         self._writing = threading.Lock()
         self._number_windows()
+        self.talk_shown = self._talk()  # the windows and messages as the pages know them, see `publish`
 
     # --- the store and its lock file ---
 
@@ -99,7 +118,7 @@ class Hub:
 
     def needs_files(self):
         """Something in memory is not on disk yet, or the lock file is held for nothing."""
-        return self.sessions.table != self.store.sessions or (self.over and self.claim.lock is not None)
+        return self.sessions.table != self.store.sessions or (self.over and self.claim.lock is not None) or bool(self.barred)
 
     def look_after_files(self):
         """Now and then, in the background. False when the project is not here any more."""
@@ -109,6 +128,7 @@ class Hub:
         if clean or self.needs_files():
             with contextlib.suppress(OrcError, OSError), self.files():  # could not be done: next time
                 self._save_sessions()
+                self._distrust()
                 if clean:
                     self.clean_at = self.clock() + CLEAN_SECONDS
                     self.store.clean_files()
@@ -124,7 +144,8 @@ class Hub:
             table = dict(self.sessions.table)
         if table != self.store.sessions:
             with contextlib.suppress(OrcError):  # only matters if the server restarts before the next change
-                self.store.save_sessions(table)
+                if self.store.save_sessions(table):
+                    self._tell(history=True)  # a message was closed with the session that had it
 
     # --- commands ---
 
@@ -235,52 +256,81 @@ class Hub:
                 self.publish()  # wakes the carriers, and the page says that it is being read
             return {"scheduled": scheduled}
 
-    def wait(self, session, waiter, first, seconds=LONG_POLL_SECONDS, pid=None, gone=lambda: False):
-        """One long poll. Two sessions of one repository never take each other's answers, and each report goes to one only.
+    def wait(self, session, waiter, first, seconds=LONG_POLL_SECONDS, pid=None, gone=lambda: False, takes=()):
+        """One long poll. Two sessions of one repository never take each other's answers, and each report and each message
+        goes to one only.
 
         Only the first poll is a sign of life: a `wait` can outlive the Claude that started it. `gone`: tells whether the
-        `wait` itself was ended, so that nothing is handed to nobody.
+        `wait` itself was ended, so that nothing is handed to nobody. `takes`: the kinds beside answers and reports that the
+        command knows what to do with; a plugin from before 0.7 names none, and never gets a message.
         """
         if first:
             with self.files():
                 self._arrive(session, pid)
                 self._save_sessions()
-        result = self._poll(session, waiter, first, seconds, gone)
-        self._save_taken([answer["id"] for answer in result["answers"] if answer["kind"] == REPORT], session)
+                # Claude starts `wait` again only after it has read what the one before printed.
+                if self.store.mark_seen(session):
+                    self._tell(history=True)
+        result = self._poll(session, waiter, first, seconds, gone, MESSAGE in takes)
+        self._save_taken([answer["id"] for answer in result["answers"] if answer["kind"] in HANDED], session)
         return result
 
-    def _poll(self, session, waiter, first, seconds, gone):
+    def _poll(self, session, waiter, first, seconds, gone, takes_messages):
         with self.changed:
             if session and not self.sessions.alive(session):
                 return self._nothing("replaced")  # its session is over
             if first or session not in self.waiters:  # not in there: this server has just taken over
                 self.waiters[session] = waiter, self.clock()
                 self.changed.notify_all()
-            deadline = self.clock() + seconds
-            while True:
-                self._require_running()
-                newest, started = self.waiters.get(session, (None, 0))
-                if newest != waiter:
-                    return self._nothing("replaced")
-                answers = [q for q in self.store.undelivered() if self._concerns(q, session) and q.get("read_by") != session]
-                if answers and gone():
-                    return self._nothing("replaced")
-                if answers and self._reap():
-                    self.publish()
-                    continue  # this may be a `wait` whose Claude has just ended: nobody would read them
-                if answers:
-                    self.taken.update({q["id"]: session for q in answers if q["kind"] == REPORT})
-                    return {"status": "answered", "answers": [
-                        dict(_pick(q, ANSWER_FIELDS), from_earlier_session=self._earlier(q, session)) for q in answers]}
-                # A session waits on: a report can come at any time.
-                if not session and not any(self._concerns(q, session) for q in self.store.open()):
-                    return self._nothing("nothing_pending")
-                now = self.clock()
-                if now - started >= WAIT_LEASE_SECONDS and not self.sessions.has_process(session):
-                    return self._nothing("wait_again")
-                if now >= deadline:
-                    return self._nothing("waiting")
-                self.changed.wait(deadline - now)
+            heard = self.hearing.setdefault(session, {"polls": 0, "back_until": 0, "takes_messages": False})
+            heard["polls"] += 1
+            if self.waiters[session][0] == waiter:
+                heard["takes_messages"] = takes_messages
+            self._tell_talk()
+            result = None
+            try:
+                result = self._answers(session, waiter, seconds, gone, takes_messages)
+                return result
+            finally:
+                heard["polls"] -= 1
+                # A `wait` that got nothing asks again at once: between its two requests it still listens.
+                heard["back_until"] = self.clock() + REPOLL_SECONDS if result and result["status"] == "waiting" else 0
+                if not self.stopping:
+                    self._tell_talk()
+
+    def _answers(self, session, waiter, seconds, gone, takes_messages):
+        deadline = self.clock() + seconds
+        while True:
+            self._require_running()
+            newest, started = self.waiters.get(session, (None, 0))
+            if newest != waiter:
+                return self._nothing("replaced")
+            answers = [q for q in self.store.undelivered() if self._concerns(q, session) and q.get("read_by") != session
+                       and (takes_messages or q["kind"] != MESSAGE) and not self._kept_back(q)]
+            if answers and gone():
+                return self._nothing("replaced")
+            if answers and self._reap():
+                self.publish()
+                continue  # this may be a `wait` whose Claude has just ended: nobody would read them
+            if answers:
+                self.taken.update({q["id"]: session for q in answers if q["kind"] in HANDED})
+                self.handed.update({q["id"]: self.clock() for q in answers if q["kind"] == MESSAGE})
+                return {"status": "answered", "answers": [self._answer(q, session) for q in answers]}
+            # A session waits on: a report can come at any time.
+            if not session and not any(self._concerns(q, session) for q in self.store.open()):
+                return self._nothing("nothing_pending")
+            now = self.clock()
+            if now - started >= WAIT_LEASE_SECONDS and not self.sessions.has_process(session):
+                return self._nothing("wait_again")
+            if now >= deadline:
+                return self._nothing("waiting")
+            self.changed.wait(deadline - now)
+
+    def _answer(self, question, session):
+        """What `wait` prints. `"kind": "message"` is the mark of the user's own word from an armed page: it comes from the
+        store, where only `send_message` writes it, and never from a text."""
+        fields = MESSAGE_FIELDS if question["kind"] == MESSAGE else ANSWER_FIELDS
+        return dict(_pick(question, fields), from_earlier_session=self._earlier(question, session))
 
     @staticmethod
     def _nothing(status):
@@ -305,9 +355,88 @@ class Hub:
                 self.publish()
             if session and not self.sessions.alive(session):
                 return
-            given_to_others = [q["id"] for q in self.store.undelivered() if q["kind"] == REPORT and session not in (None, self._owner(q))]
+            given_to_others = [q["id"] for q in self.store.undelivered() if q["kind"] in HANDED and session not in (None, self._owner(q))]
         with self.files():
             self.store.mark_delivered([number for number in ids if number not in given_to_others], session)
+            with self.changed:
+                for number in ids:
+                    self.handed.pop(number, None)
+            self._tell(history=True)
+
+    # --- messages of the user. Whether the caller may speak for him is decided before, see server.Handler ---
+
+    def send_message(self, text, window=None, send_id=""):
+        """On disk before the page is told that it was sent. `window`: the number of the window the user chose; None: the
+        one that holds the team of workers, else the first. `send_id`: see Store.send_message; what was sent before is
+        found before anything else is asked, because its window may be closed by now."""
+        text = validate_message(text)
+        self._contact()
+        with self.files():
+            message_id = self.store.sent_before(text, send_id)
+            if message_id is None:
+                with self.changed:
+                    if self._reap():
+                        self.publish()
+                    to = self._session_of(window)
+                message_id = self.store.send_message(text, to, send_id)
+                self._tell(history=True)
+        return {"id": message_id}
+
+    def withdraw_message(self, message_id):
+        """One of two: a `wait` prints it, or the page says that it was taken back. Never both."""
+        self._contact()
+        with self.files():
+            with self.changed:
+                # A `wait` got it a moment ago and is printing it: the page must not say that Claude will never see it.
+                if self._being_printed(message_id, self.clock()):
+                    raise already_taken(message_id)
+                self.pulling.add(message_id)  # the store learns it only after the lock is given back: no `wait` in between
+            try:
+                self.store.withdraw(message_id)
+            finally:
+                with self.changed:
+                    self.pulling.discard(message_id)
+            self._tell(history=True)
+
+    def bar(self, ids):
+        """Called with `changed` held, the moment the page key that sent these messages is taken away: nobody knows whose
+        word they are, so no `wait` hands one out from now on. Returns how many of them Claude has already. Afterwards,
+        and without the lock, somebody has to call `settle_barred`."""
+        now, reached = self.clock(), 0
+        for message in self.store.messages():
+            if message["id"] in ids and message["id"] not in self.barred and not message.get("withdrawn"):
+                self.barred[message["id"]] = was_read(message) or self._being_printed(message["id"], now)
+                reached += self.barred[message["id"]] and not message.get("suspect")
+        return reached
+
+    def settle_barred(self):
+        """What `bar` decided, on disk and on the pages. Could not be done: `look_after_files` tries again."""
+        with contextlib.suppress(OrcError, OSError), self.files():
+            self._distrust()
+
+    def _distrust(self):
+        """Called with `files` held."""
+        with self.changed:
+            barred = dict(self.barred)
+            if barred and self._reap():  # whoever holds one of them may have ended since anybody looked
+                self.publish()
+            alive = set(self.sessions.table)
+            taken = {number: self.taken[number] for number in barred if number in self.taken}
+        if barred:
+            self.store.distrust([number for number, reached in barred.items() if not reached],
+                                [number for number, reached in barred.items() if reached], taken, alive)
+            with self.changed:
+                for number in barred:
+                    del self.barred[number]
+            self._tell(history=True)
+
+    def reply(self, message_id, text):
+        """Claude's answer to a message."""
+        text = validate_reply(text)
+        self._contact()
+        with self.files():
+            self._require_received(message_id)
+            self.store.reply(message_id, text)
             self._tell(history=True)
 
     def resolve(self, question_id, text):
@@ -319,14 +448,29 @@ class Hub:
     def finish(self, question_id):
         self._contact()
         with self.files():
+            self._require_received(question_id)
             self.store.finish(question_id)
             self._tell(history=True)
 
     def discard(self, question_id):
         self._contact()
         with self.files():
+            if self.store.get(question_id)["kind"] == MESSAGE:
+                # Not sent on to `--done` either: for a message that no `wait` returned, the page would say that Claude
+                # is through with something Claude never saw.
+                raise OrcError("not_for_messages", "Tin nhắn của người dùng không đóng bằng `--outdated` được. Tin chưa nhận "
+                               "sẽ do `inbox wait` trả về. Tin đã nhận thì trả lời bằng `inbox reply`, hoặc dùng `inbox "
+                               "resolve --done` khi không có gì để nói.", id=question_id)
             self.store.discard(question_id)
             self._tell(history=True)
+
+    def _require_received(self, question_id):
+        """Claude can only be through with a message that a `wait` has returned. Called with `files` held."""
+        message = self.store.get(question_id)
+        with self.changed:
+            if message["kind"] == MESSAGE and not self._received(message):
+                raise OrcError("message_not_received", "Tin này chưa được `inbox wait` trả về nên chưa trả lời hay đánh dấu "
+                               "xong được. Hãy chạy `inbox wait`: lệnh đó trả tin về.", id=question_id)
 
     def questions(self, session):
         with self.changed:
@@ -413,8 +557,10 @@ class Hub:
                 self.publish()
 
     def summary(self):
+        # A message never counts in `waiting`: it is Claude who is waited for there, not the user.
+        windows, messages = self._talk()
         result = {"ended": self.over, "sessions": len(self.sessions.table), "waiting": len(self.store.open()) + len(self.attention),
-                  "report": _pick(self.store.form(), REPORT_FIELDS)}
+                  "report": _pick(self.store.form(), REPORT_FIELDS), "windows": windows, "messages": messages}
         verify = self.verify.shown(self.over)  # its own number: `waiting` is what the tab and the icon count
         if verify is not None:
             result["verify"] = verify
@@ -463,11 +609,12 @@ class Hub:
             idle_left = TICK_SECONDS if self.sessions.has_process() else self.last_contact + IDLE_SECONDS - now
             if not self.over and (idle_left <= 0 or (self.abandoned and not self.sessions.table)):
                 self.over = changed = True
-            if changed:
+            # What the page says about a message also changes with time alone, and the page has no timer for it.
+            if changed or self._talk() != self.talk_shown:
                 self.publish()
             return max(0.01, min([TICK_SECONDS, idle_left if idle_left > 0 else TICK_SECONDS]
                                  + [item["expires"] - now for item in self.attention if item["expires"] is not None]
-                                 + ([] if verify_left is None else [verify_left])))
+                                 + ([] if verify_left is None else [verify_left]) + self._talk_changes_in()))
 
     def close(self, replacing=False):
         """Refuse everything from now on."""
@@ -518,6 +665,7 @@ class Hub:
     def _sessions_changed(self):
         self.waiters = {session: value for session, value in self.waiters.items()
                         if not session or self.sessions.alive(session)}
+        self.hearing = {session: heard for session, heard in self.hearing.items() if self.sessions.alive(session)}
         self._drop_attention(lambda item: item["owned"] and not self.sessions.alive(item["session"]))
         self._number_windows()
 
@@ -534,16 +682,117 @@ class Hub:
 
     def _concerns(self, question, session):
         """A question left behind by a session that is over belongs to whoever is there now. Commands without a session id
-        cannot keep a report, so any session comes before them."""
-        if question["kind"] == REPORT and not session:
+        cannot keep a report or a message, so any session comes before them. A message is for the window the user chose
+        for as long as that window is there."""
+        if question["kind"] in HANDED and not session:
             return not self.sessions.table
         return self._owner(question) == session or not self.sessions.alive(self._owner(question))
 
     def _owner(self, question):
-        return self.taken.get(question["id"]) or owner(question)
+        known = self.taken.get(question["id"]) or owner(question)
+        return known or question.get("to", known)
+
+    def _kept_back(self, question):
+        """Not for any `wait`: the user is taking it back right now, or the page key that sent it was taken away a moment
+        ago. Once the store knows the latter, the message is not among what a `wait` looks at, see Saved.undelivered."""
+        return question["id"] in self.pulling or question["id"] in self.barred
+
+    def _received(self, message):
+        """A `wait` has returned this message, as far as anybody can know: it said so, or the session it went to is
+        still there. `taken` is never cleaned, so being in there proves nothing by itself; a command without a session id
+        is nobody whose end could be noticed."""
+        if message["delivered"] or "read_at" in message:
+            return True
+        holder = self.taken.get(message["id"], message.get("taken_by"))
+        return holder == "" or self.sessions.alive(holder)
 
     def _earlier(self, question, session):
-        return ownership(question, self._owner(question), session, self.sessions, self.started_at)["from_earlier_session"]
+        return _marks(question, self._owner(question), session, self.sessions, self.started_at)["from_earlier_session"]
+
+    # --- what the pages are told about the windows and the messages ---
+
+    def publish(self, history=False):
+        """Everything that changes goes through here. Remembers what the pages know about the messages, so that `tick` can
+        tell when time alone has changed it."""
+        self.talk_shown = self._talk()
+        self.tell_pages(history=history)
+
+    def _tell_talk(self):
+        if self._talk() != self.talk_shown:
+            self.publish()
+
+    def _talk(self):
+        """(windows, messages) as the pages see them: whom the user can write to, and how far each message got. Nothing in
+        here counts seconds, so it changes at a few moments only, see `_talk_changes_in`."""
+        now = self.clock()
+        holder = self.team.holder(self.sessions.table)
+        windows = [{"window": number, "actor": actor_key(session), "listening": self._listening(session, now),
+                    "takes_messages": self.hearing.get(session, {}).get("takes_messages", False),
+                    "holds_team": session == holder}
+                   for session, number in sorted(self.windows.items(), key=lambda item: item[1])]
+        messages = self.store.messages()
+        recent = [message["id"] for message in messages if message["delivered"]][-RECENT_MESSAGES:]
+        return windows, [self._message_shown(message, now) for message in messages
+                         if not message["delivered"] or message["id"] in recent]
+
+    def _message_shown(self, message, now):
+        status = delivery_of(message)
+        return {"id": message["id"], "text": message["text"], "created_at": message["created_at"],
+                "window": self.windows.get(message.get("read_by") or self._owner(message)), "status": status,
+                "handed_at": message.get("read_at"), "seen_at": message.get("seen_at"),
+                "unheard": self._unheard(message, now) if status == "sent" else None, "reply": message.get("reply"),
+                "from_earlier_session": left_behind(message, self.sessions), "send_id": message.get("send_id"),
+                "revoked": bool(message.get("revoked")), "suspect": bool(message.get("suspect"))}
+
+    def _unheard(self, message, now):
+        """Why nobody printed a message yet, once that takes long. None: too early to say, or somebody listens."""
+        if self.store.now() - message["created_at"] < MESSAGE_UNHEARD_SECONDS:
+            return None
+        if not self.sessions.table:
+            return "no_session"
+        if self._being_printed(message["id"], now):
+            return "busy"
+        target = self._owner(message)
+        heard = [self.hearing[session] for session in ([target] if self.sessions.alive(target) else self.sessions.table)
+                 if self._listening(session, now)]
+        if not heard:
+            return "not_waiting"
+        return None if any(entry["takes_messages"] for entry in heard) else "old_plugin"
+
+    def _listening(self, session, now):
+        """A `wait` of this session is connected, or was a moment ago and asks again."""
+        heard = self.hearing.get(session)
+        return bool(heard) and (heard["polls"] > 0 or now < heard["back_until"])
+
+    def _being_printed(self, message_id, now):
+        """A `wait` of a session that still runs, or of a command without a session id, got it and has not said yet that
+        it printed it. Not for ever: the `wait` may have been ended in between."""
+        holder = self.taken.get(message_id)
+        return (now - self.handed.get(message_id, now - MESSAGE_UNHEARD_SECONDS) < MESSAGE_UNHEARD_SECONDS
+                and (holder == "" or self.sessions.alive(holder)))
+
+    def _talk_changes_in(self):
+        """The seconds until `_talk` says something else without anything happening."""
+        now, wall = self.clock(), self.store.now()
+        self.handed = {number: at for number, at in self.handed.items() if now - at < MESSAGE_UNHEARD_SECONDS}
+        moments = [MESSAGE_UNHEARD_SECONDS - (wall - message["created_at"]) for message in self.store.messages()
+                   if delivery_of(message) == "sent"]
+        moments += [heard["back_until"] - now for heard in self.hearing.values() if not heard["polls"]]
+        moments += [at + MESSAGE_UNHEARD_SECONDS - now for at in self.handed.values()]
+        return [seconds for seconds in moments if seconds > 0]
+
+    def _session_of(self, window):
+        """The session a new message is for."""
+        if not self.windows:
+            raise OrcError("no_session", "Dự án này chưa có phiên Claude Code nào đang mở nên chưa nhận tin được. Hãy mở "
+                                         "Claude Code ở dự án đó.")
+        if window is None:
+            holder = self.team.holder(self.sessions.table)
+            return holder if holder in self.windows else min(self.windows, key=self.windows.get)
+        chosen = [session for session, number in self.windows.items() if number == window and not isinstance(window, bool)]
+        if not chosen:
+            raise OrcError("window_not_found", "Cửa sổ Claude Code đã chọn vừa đóng. Hãy chọn cửa sổ khác rồi gửi lại.")
+        return chosen[0]
 
     def _drop_attention(self, matches):
         kept = [item for item in self.attention if not matches(item)]
