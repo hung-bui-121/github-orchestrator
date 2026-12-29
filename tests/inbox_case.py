@@ -214,9 +214,11 @@ class HttpCase(BoardCase):
         """A POST of a page: browsers name the origin. `key`: of an armed tab."""
         return self.request("POST", path, body or {}, Origin=self.origin, X_Orc_Page=key)
 
-    def stream(self, key=None):
-        """(connection, next_message) of a page. `key`: of an armed tab."""
-        connection, response = self.open_url("GET", "/api/stream", X_Orc_Page=key)
+    def stream(self, key=None, activity=None):
+        """(connection, next_message) of a page. `key`: of an armed tab. `activity`: how much of what the sessions did the
+        page has seen, "" for nothing; None: a page from before 0.7, which does not ask for it."""
+        connection, response = self.open_url("GET", "/api/stream" + ("" if activity is None else "?activity=" + activity),
+                                             X_Orc_Page=key)
         self.assertEqual(response.status, 200)
 
         def next_message():
@@ -340,6 +342,21 @@ class CommandCase(unittest.TestCase):
         finally:
             connection.close()
 
+    def page_activity(self):
+        """What a page that connects now is told about the sessions: (actors, events)."""
+        info = self.info()
+        connection = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=5)
+        try:
+            connection.request("GET", "/api/stream?activity=", headers={client.TOKEN_HEADER: info["token"]})
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200)
+            state, told = (json.loads(response.readline().decode("utf-8")) for _ in range(2))
+            response.close()
+            self.assertEqual((state["type"], told["type"], told["reset"]), ("state", "activity", True))
+            return told["actors"], told["events"]
+        finally:
+            connection.close()
+
     def from_page(self, path, body, key=None):
         """(status, reply) of what a page of the running server sends; `key`: of a tab that may act for the user."""
         info = self.info()
@@ -349,6 +366,20 @@ class CommandCase(unittest.TestCase):
             connection.request("POST", path, json.dumps(body).encode("utf-8"), dict(headers, **({"X-Orc-Page": key} if key else {})))
             response = connection.getresponse()
             return response.status, json.loads(response.read().decode("utf-8"))
+        finally:
+            connection.close()
+
+    def hook_event(self, event, root=None, **data):
+        """What hooks/orc-send.py sends for one event of a Claude Code hook in this project; returns what the hook prints.
+        The hook script itself is run by test_hook_sender and test_inbox_commands."""
+        pointer = self.info(self.inbox_of(root or self.root))
+        connection = http.client.HTTPConnection("127.0.0.1", pointer["port"], timeout=10)
+        try:
+            connection.request("POST", "/api/hook", json.dumps(dict({"session_id": "s1"}, **data)).encode("utf-8"),
+                               {client.TOKEN_HEADER: pointer["token"], "X-Orc-Event": event})
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200)
+            return response.read()
         finally:
             connection.close()
 

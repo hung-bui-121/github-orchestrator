@@ -16,6 +16,7 @@ import socketserver
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -35,6 +36,8 @@ SEND_ID = re.compile(r"[0-9a-f]{32}")  # what a page calls one attempt to send a
 PAGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "inbox", "index.html")
 
 MAX_BODY = 1024 * 1024
+MAX_HOOK_BODY = 4 * MAX_BODY  # one event of a hook, see hooks/orc-send.py; the server cuts it down to what is kept
+EVENT_HEADER, SESSION_HEADER, PID_HEADER, DROPPED_HEADER = "X-Orc-Event", "X-Orc-Session", "X-Orc-Pid", "X-Orc-Dropped"
 # What is read and thrown away so that a refusal reaches the sender: more only for uploads with a valid token.
 MAX_DISCARD = 4 * MAX_BODY
 MAX_UPLOAD_DISCARD = max(media.MAX_BYTES.values())
@@ -217,6 +220,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with self.server.dashboard.serving():
                 try:
+                    if self.command == "POST" and self.path == "/api/hook":
+                        return self._hook()
                     if self.command == "POST":
                         self.unread = self._content_length()
                     uploading = self.command == "POST" and path == "/api/upload"
@@ -229,8 +234,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._check_token()
                     if self.path in FOR_ARMED_PAGES:
                         self._check_armed()
-                    if self.command == "GET" and self.path == "/api/stream":
-                        return self._stream()
+                    if self.command == "GET" and path == "/api/stream":
+                        return self._stream(self._parse_query(query))
                     if uploading:
                         self.discard_limit = MAX_UPLOAD_DISCARD
                         return self._json(200, self._upload(self._parse_query(query)))
@@ -247,6 +252,35 @@ class Handler(BaseHTTPRequestHandler):
                                dict(error.details, error=error.code, message=error.message))
         except (OSError, ClientGone):
             pass  # the other side went away
+
+    def _hook(self):
+        """One event of a Claude Code hook. The answer is a code that hooks/orc-send.py knows, see Hub.hook, or nothing
+        at all, whatever was wrong with the request: a hook must not fail. The token is the one of the project's pointer,
+        and what stands behind its dot is the project."""
+        reply = b""
+        try:
+            self.unread = self._content_length()
+            raw = self._read_body(MAX_HOOK_BODY)
+            self._check_source()
+            self._check_token()
+            if self.headers.get("Origin") is not None:
+                self._refuse(None)  # no hook names an origin: this one is from a web page
+            data = None if self.headers.get(DROPPED_HEADER) else _event(raw)
+            session, pid = self.headers.get(SESSION_HEADER, ""), self.headers.get(PID_HEADER, "")
+            if data and isinstance(data.get("session_id"), str):
+                session = data["session_id"]
+            reply = self.server.dashboard.hook(self.old_project, self.headers.get(EVENT_HEADER, ""), session,
+                                               int(pid) if pid.isascii() and pid.isdigit() and len(pid) < 16 else None,
+                                               data or {}, data is None)
+        except OrcError:
+            self._discard()
+        except (OSError, ClientGone):
+            raise
+        except Exception as error:  # a fault of ours. Its message may quote the event, and no log may hold any of that.
+            sys.stderr.write("".join(traceback.format_tb(error.__traceback__)) + type(error).__name__ + "\n")
+        self._headers(200, "text/plain; charset=utf-8", len(reply))
+        self.end_headers()
+        self.wfile.write(reply)
 
     def _check_source(self):
         """`Host` stops DNS rebinding, `Origin` stops other web sites the user has open."""
@@ -339,8 +373,8 @@ class Handler(BaseHTTPRequestHandler):
         while self.unread > 0:
             self._read(min(self.unread, CHUNK_BYTES))
 
-    def _read_body(self):
-        if self.unread > MAX_BODY:
+    def _read_body(self, limit=MAX_BODY):
+        if self.unread > limit:
             raise OrcError("body_too_large", "Nội dung gửi lên quá dài.")
         return self._read(self.unread)
 
@@ -387,10 +421,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(html)
 
-    def _stream(self):
+    def _stream(self, query):
         self._headers(200, "application/x-ndjson; charset=utf-8")
         self.end_headers()
-        self.server.dashboard.stream(self.connection, self.wfile.write, self.headers.get(PAGE_HEADER, ""))
+        self.server.dashboard.stream(self.connection, self.wfile.write, self.headers.get(PAGE_HEADER, ""), query.get("activity"))
 
 
 class Server(ThreadingHTTPServer):
@@ -418,6 +452,15 @@ class Server(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         if not isinstance(sys.exc_info()[1], OSError):
             super().handle_error(request, client_address)
+
+
+def _event(raw):
+    """What a hook got from Claude Code, or None when it is no JSON object: then the event counts as lost."""
+    try:
+        data = json.loads(raw.decode("utf-8", "replace"))
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 # --- process ---------------------------------------------------------------------------------------------------------

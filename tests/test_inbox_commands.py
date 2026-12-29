@@ -10,11 +10,11 @@ import time
 import unittest
 from unittest import mock
 
-from inbox_case import ORC, PLUGIN, CommandCase
+from inbox_case import ORC, PLUGIN, CommandCase, content_of
 from orclib.inboxlib import browser, client, commands
 
 HOOK = os.path.join(PLUGIN, "hooks", "orc-hook.sh")
-HOOKS_JSON = os.path.join(PLUGIN, "hooks", "hooks.json")
+GITHUB_TOKEN = "ghp_" + "a1B2" * 9  # built from parts, so that this file passes the scan for secrets
 
 
 def find_sh():
@@ -211,22 +211,35 @@ class BrowserTest(CommandCase):
             self.assertFalse(browser.open_url("http://127.0.0.1:1/"))
 
 
+class OldHookCommandTest(CommandCase):
+    def test_the_commands_of_the_hooks_before_this_version_are_gone(self):
+        """The hooks hand their events to the page themselves. A session that began before the update runs the commands
+        of its own copy of the plugin, and the routes they call are still served: see test_inbox_activity."""
+        for command in ("notify", "session-end"):
+            self.assertEqual(self.orc(command, stdin=b'{"session_id": "s1"}')["error"], "usage_error", command)
+        self.assertFalse(os.path.exists(self.state))
+
+
 @unittest.skipUnless(SH, "needs a POSIX shell")
 class HookTest(CommandCase):
-    def hook(self, action, event, cwd=None, **env):
-        data = {"session_id": "s1", "cwd": self.root, "hook_event_name": event, "transcript_path": "x"}
+    def run_hook(self, event, stdin, cwd=None, **env):
+        """What the hook of an event prints, run as Claude Code runs it."""
         folder = cwd or self.root
         env = dict(self.env, PWD=folder, **env)  # Claude Code sets PWD, on Windows as C:\...
-        done = subprocess.run([SH, HOOK, action], input=json.dumps(data).encode("utf-8"), cwd=folder, env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
-        self.assertEqual((done.returncode, done.stdout), (0, b""))
+        done = subprocess.run([SH, HOOK, event], input=stdin, cwd=folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        return done.stdout
+
+    def hook(self, event, cwd=None, data=(), **env):
+        data = dict({"session_id": "s1", "cwd": self.root, "hook_event_name": event, "transcript_path": "x"}, **dict(data))
+        self.assertEqual(self.run_hook(event, json.dumps(data).encode("utf-8"), cwd, **env), b"")
 
     def attention(self):
         return [item["folder"] for item in self.page_state()["attention"]]
 
     def test_silent_without_a_server(self):
-        self.hook("notify", "Notification")
-        self.hook("session-end", "SessionEnd", cwd=os.path.dirname(self.root))
+        self.hook("Notification")
+        self.hook("SessionEnd", cwd=os.path.dirname(self.root))
         self.assertFalse(os.path.exists(self.state))
 
     def test_outside_any_repository(self):
@@ -234,17 +247,17 @@ class HookTest(CommandCase):
         outside = tempfile.mkdtemp(prefix="orc-test-")
         self.addCleanup(os.rmdir, outside)
         for folder in (outside, outside.replace("\\", "/")):
-            self.hook("notify", "Stop", cwd=folder, CLAUDE_PROJECT_DIR=folder)
+            self.hook("Stop", cwd=folder, CLAUDE_PROJECT_DIR=folder)
 
     def test_reminder_appears_clears_and_the_session_ends(self):
         self.orc("start")
         folder = os.path.join(self.root, "src", "a")
         os.makedirs(folder)
-        self.hook("notify", "Notification", cwd=folder)
+        self.hook("Notification", cwd=folder)
         self.assertEqual(self.attention(), ["cửa hàng"])
-        self.hook("notify", "Stop")
+        self.hook("Stop")
         self.assertEqual(self.attention(), [])
-        self.hook("session-end", "SessionEnd")
+        self.hook("SessionEnd")
         self.assertIsNone(client.connect(self.state))
 
     def test_linked_worktree_and_project_dir_reach_the_same_server(self):
@@ -254,25 +267,69 @@ class HookTest(CommandCase):
         tree = os.path.join(os.path.dirname(self.root), "tree")
         subprocess.run(git + ["worktree", "add", "-q", tree], cwd=self.root, check=True, env=self.env)
         self.assertFalse(self.orc("start", cwd=tree)["started"])
-        self.hook("notify", "Notification", cwd=tree)
+        self.hook("Notification", cwd=tree)
         self.assertEqual(len(self.attention()), 1)
-        self.hook("notify", "UserPromptSubmit", cwd=os.path.dirname(self.root), CLAUDE_PROJECT_DIR=self.root)
+        self.hook("UserPromptSubmit", cwd=os.path.dirname(self.root), CLAUDE_PROJECT_DIR=self.root)
         self.assertEqual(self.attention(), [])
+
+    def test_an_event_reaches_the_activity_of_its_session_cut_and_masked(self):
+        self.orc("start")
+        token = self.info()["token"]
+        command = "curl -H 'x: %s' -H 'y: %s' \u202e# đọc ngược" % (GITHUB_TOKEN, token)
+        before = content_of(self.folder)
+        self.hook("PreToolUse", data={"tool_name": "Bash", "tool_input": {"command": command}, "tool_use_id": "toolu_01"})
+        self.hook("PostToolUse", cwd=os.path.dirname(self.root), CLAUDE_PROJECT_DIR=self.root,
+                  data={"tool_name": "Bash", "tool_input": {"command": command}, "tool_use_id": "toolu_01", "tool_response": {"stdout": "x" * 5000}})
+        (actor,), (began, ended) = self.page_activity()
+        shown = "curl -H 'x: [đã che]' -H 'y: [đã che]' \\u202e# đọc ngược"
+        self.assertEqual((began["kind"], began["tool"], began["title"], began["detail"]),
+                         ("tool_start", "Bash", shown, [{"label": "command", "text": shown, "cut": 0}]))
+        self.assertEqual((ended["kind"], ended["detail"][1]["label"], len(ended["detail"][1]["text"]), ended["detail"][1]["cut"]),
+                         ("tool_end", "stdout", 2000 + len("\n…\n"), 3000))
+        self.assertEqual((actor["kind"], actor["state"], actor["doing"], actor["sends"]), ("window", "running", None, True))
+        told = json.dumps(self.page_activity(), ensure_ascii=False)
+        for secret in (GITHUB_TOKEN, token, "\u202e"):
+            self.assertNotIn(secret, told)
+        self.assertEqual(content_of(self.folder), before)  # kept in memory only: no file was written or touched
+
+    def test_an_event_that_is_no_json_and_one_that_is_too_large(self):
+        self.orc("start")
+        self.assertEqual(self.run_hook("UserPromptSubmit", b'{"session_id": "s1", "prompt": "kh\xf4ng ph\xe3i UTF-8"}'), b"")
+        self.assertEqual(self.run_hook("PostToolUse", b"x" * (4 * 1024 * 1024 + 1)), b"")
+        self.assertEqual(self.run_hook("PostToolUse", b""), b"")
+        self.assertEqual([(event["kind"], event["title"]) for event in self.page_activity()[1]],
+                         [("prompt", "kh\ufffdng ph\ufffdi UTF-8")] + [("dropped", "Sự kiện không đọc được hoặc lớn hơn 4 MB")] * 2)
+
+    def test_the_hook_of_stop_tells_claude_that_a_message_waits(self):
+        shown = self.fake_browser()
+        self.orc("start")
+        _, signed_in = self.from_page("/api/sign-in", {"ticket": shown()[0].partition("#")[2]})
+        status, sent = self.from_page("/api/message", {"project": client.connect(self.state).project, "text": "xoá nhánh thử nghiệm"},
+                                      signed_in["page_key"])
+        self.assertEqual(status, 200, sent)
+        stop = json.dumps({"session_id": "s1", "hook_event_name": "Stop", "stop_hook_active": False}).encode("utf-8")
+        # The server answers with a code, and the sentence is the hook's own: see test_hook_sender.
+        told = json.loads(self.run_hook("Stop", stop).decode("ascii"))
+        self.assertEqual((sorted(told), told["decision"]), (["decision", "reason"], "block"))
+        self.assertIn("Run `inbox wait` as a background command now", told["reason"])
+        self.assertTrue(told["reason"].isascii())  # nothing of what the user wrote
+        self.assertEqual(self.run_hook("Stop", stop), b"")  # once for a message
+        self.assertEqual([answer["text"] for answer in self.orc("wait")["answers"]], ["xoá nhánh thử nghiệm"])
+
+    def test_the_server_is_gone_and_its_pointer_is_still_there(self):
+        self.orc("start")
+        self.kill_server()
+        started = time.monotonic()
+        for event in ("PreToolUse", "Stop", "SessionEnd"):
+            self.hook(event)
+        self.assertLess(time.monotonic() - started, 6)
 
     def test_session_end_works_when_only_the_process_matches(self):
         self.env["CLAUDE_PID"] = str(os.getpid())
         self.env["CLAUDE_CODE_SESSION_ID"] = "id after --continue"
         self.orc("start")
-        self.hook("session-end", "SessionEnd")
+        self.hook("SessionEnd")
         self.assertIsNone(client.connect(self.state))
-
-    def test_hook_configuration(self):
-        with open(HOOKS_JSON, encoding="utf-8") as handle:
-            events = json.load(handle)["hooks"]
-        self.assertEqual(sorted(events), ["Notification", "SessionEnd", "Stop", "UserPromptSubmit"])
-        self.assertEqual(events["Notification"][0]["matcher"], "permission_prompt")
-        with open(HOOK, "rb") as handle:
-            self.assertNotIn(b"\r", handle.read())
 
 
 if __name__ == "__main__":

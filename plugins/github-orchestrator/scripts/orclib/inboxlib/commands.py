@@ -1,4 +1,4 @@
-"""`orc.py inbox ...`: the question page as seen by Claude and by the plugin's hooks."""
+"""`orc.py inbox ...`: the question page as seen by Claude. The plugin's hooks talk to the page themselves, see hooks/."""
 import atexit
 import contextlib
 import json
@@ -78,8 +78,6 @@ def register(group_name, parser):
     text = reply_parser.add_mutually_exclusive_group(required=True)
     text.add_argument("--text-file", help="UTF-8 file with the answer")
     text.add_argument("--text", help="the same for simple text without shell characters")
-    add("notify", notify, "hook: reads the hook's JSON on stdin and updates the permission reminder")
-    add("session-end", session_end, "hook: reads the hook's JSON on stdin and unregisters the session")
     add("stop", stop, "take this project off the question page; the server stops with the last one")
 
 
@@ -251,34 +249,3 @@ def reply(args):
 
 def stop(args):
     return {"was_running": client.stop(Project())}
-
-
-# --- hooks -----------------------------------------------------------------------------------------------------------
-
-def _hook_input():
-    try:
-        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
-        return data["hook_event_name"], data["session_id"], data.get("cwd") or ""
-    except (ValueError, KeyError, TypeError, AttributeError):
-        raise OrcError("hook_input_invalid", "Lệnh này chỉ dành cho hook của Claude Code.")
-
-
-def _from_hook(path, body):
-    inbox = client.connect(Project().directory)
-    if inbox:
-        inbox.call(path, body)
-    return {"running": inbox is not None}
-
-
-def notify(args):
-    """Notification: Claude waits for a permission. Any other event means that the user is back."""
-    event, session, cwd = _hook_input()
-    if event == "Notification":
-        folder = cwd.replace("\\", "/").rstrip("/").rpartition("/")[2]
-        return _from_hook("notify", {"session": session, "folder": folder})
-    return _from_hook("clear", {"session": session})
-
-
-def session_end(args):
-    _, session, _ = _hook_input()
-    return _from_hook("session-end", {"session": session, "pid": claude_pid()})

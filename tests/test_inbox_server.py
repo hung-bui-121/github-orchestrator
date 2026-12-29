@@ -323,6 +323,13 @@ class PageFileTest(unittest.TestCase):
         self.assertEqual(html.count("<script>"), 1)
         self.assertEqual(html.count("<style>"), 1)
 
+    def test_no_function_of_the_page_takes_the_place_of_another(self):
+        """Of two functions with one name the later one is called everywhere, and nothing says so."""
+        with open(server_module.PAGE_PATH, encoding="utf-8") as handle:
+            names = re.findall(r"^(?:async )?function\*? (\w+)", handle.read(), re.MULTILINE)
+        self.assertGreater(len(names), 100)
+        self.assertEqual(sorted(name for name in set(names) if names.count(name) > 1), [])
+
     def test_limits_on_the_page_are_those_of_the_server(self):
         with open(server_module.PAGE_PATH, encoding="utf-8") as handle:
             page = handle.read()

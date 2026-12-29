@@ -12,6 +12,7 @@ import time
 
 from ..core import OrcError
 from . import browser, history
+from .activity import Activity
 from .control import TICKET_PREFIX, Control
 from .hub import TICK_SECONDS, Hub
 from .runfiles import Claim, locked
@@ -31,6 +32,7 @@ REOPEN_SECONDS = 5          # less than a `wait` looks for the server that takes
 RELEASE_SECONDS = 3
 READ_SECONDS = 2            # reading a project for the history
 TEAM_SECONDS = 1            # between two looks at the workers of the open projects
+ACTIVITY_LINE_EVENTS = 200  # so many records of what the sessions did go into one line of a stream
 SLOW_SECONDS = 5 * 60       # how long a project that was too slow is left out
 
 
@@ -63,6 +65,7 @@ class Dashboard:
         self.open_url = open_url
         self.can_open = browser.may_open()  # the server may start a browser: as it was started, for all of its life
         self.control = Control(clock)       # which pages may act for the user; guarded by `changed`
+        self.activity = Activity(clock, now)  # what the sessions are doing, in memory only; guarded by `changed`
         self.sent_with = {}                 # (project, message) -> `key_id` of the page key that sent it: in memory only
         self.revoked_keys = set()           # `key_id` of every key that was taken away because its ticket came twice
         self.alarm_since = None             # when that last happened, as the pages are told
@@ -179,7 +182,8 @@ class Dashboard:
                 store.clean_files(arriving=False)  # now nobody can send a file
             sessions = Sessions(store.sessions, self.clock, probe=self.probe)
             claim.point(self.address, project)
-            yield Hub(store, claim, sessions, self.changed, self._publish, self.clock, over)
+            yield Hub(store, claim, sessions, self.changed, self._publish, self.clock, over,
+                      lambda *record: self._keep(project, *record))
         finally:
             with self.changed:
                 on_page = any(hub.claim is claim for hub in [*self.hubs.values(), *self.leaving.values()])
@@ -223,6 +227,26 @@ class Dashboard:
             self._settle()
         self._hand_back()
 
+    def hook(self, project, event, session, pid, data, dropped):
+        """One event of a Claude Code hook, see Hub.hook; returns the code for the hook. Never waits for a project and
+        says nothing about one that is not open: a hook must not hold Claude up."""
+        with self.changed:
+            hub = None if self.stopping else self.hubs.get(project)
+            secrets = [self.address.get("token", ""), *self.control.secrets(), *self.tickets]
+        if hub is None:
+            return b""
+        reply = hub.hook(event, session, pid, data, dropped, secrets)
+        if event == "SessionEnd":
+            with self.changed:
+                self._settle()
+            self._hand_back()
+        return reply
+
+    def _keep(self, project, actor, facts, record):
+        """Called with the lock held. The state of the pages does not change: their streams send the record by itself."""
+        self.activity.add(project, actor, facts, record)
+        self.changed.notify_all()
+
     def close(self, project):
         """Take one project off the page, whatever is still open there."""
         self.hub(project)
@@ -238,6 +262,7 @@ class Dashboard:
         """Afterwards, and without the lock, somebody has to call `_hand_back`."""
         hub = self.leaving[project] = self.hubs.pop(project)
         hub.close()
+        self.activity.forget(project)
         self.known.mark({project: None})
         self._publish(history=True)
 
@@ -528,9 +553,11 @@ class Dashboard:
         self.page_opened_at = self.clock()
         return self._view_ticket()
 
-    def stream(self, connection, write, key=""):
+    def stream(self, connection, write, key="", cursor=None):
         """Send the whole state now and after every change, until the page goes away or the server stops. `key`: the
-        page key of an armed tab; its stream is what keeps the key alive."""
+        page key of an armed tab; its stream is what keeps the key alive. `cursor`: how much of what the sessions did the
+        page has seen, see activity.Activity; it gets the rest, and then every record as it comes, in lines of their own.
+        None: a page from before 0.7, which gets none."""
         page = Page(connection)
         with self.changed:
             self.pages = [p for p in self.pages if not hung_up(p.connection)]
@@ -545,25 +572,43 @@ class Dashboard:
         try:
             while True:
                 with self.changed:
-                    if not (self.stopping or page.paused) and seen == self.version:
+                    news = self._activity_for(cursor)
+                    if not (self.stopping or page.paused or news) and seen == self.version:
                         self.changed.wait(HEARTBEAT_SECONDS)
+                        news = self._activity_for(cursor)
                     if self.replacing:
                         return  # the page connects again and finds the new server
                     if self.stopping:
-                        message = {"type": "stopped"}
+                        messages = [{"type": "stopped"}]
                     elif page.paused:
-                        message = {"type": "paused"}
+                        messages = [{"type": "paused"}]
                     elif seen != self.version:
-                        seen, message = self.version, dict(self._state(), armed=self.control.is_armed(key))
+                        seen, messages = self.version, [dict(self._state(), armed=self.control.is_armed(key))]
                     else:
-                        message = None  # heartbeat: finds out about pages that vanished without closing
-                write((json.dumps(message, ensure_ascii=False) if message else "").encode("utf-8") + b"\n")
-                if message and message["type"] != "state":
+                        messages = news
+                        if news:
+                            cursor = "%s.%d" % (self.activity.epoch, news[-1]["seq"])
+                # Without any: a heartbeat, which finds out about pages that vanished without closing.
+                write(b"".join(json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n" for message in messages) or b"\n")
+                if messages and messages[-1]["type"] not in ("state", "activity"):
                     return
         finally:
             with self.changed:
                 self.pages = [p for p in self.pages if p is not page]
                 self.control.detach(page)
+
+    def _activity_for(self, cursor):
+        """The lines that bring a page from `cursor` to what the sessions have done by now; none when it has seen it all."""
+        if cursor is None:
+            return []
+        reset, actors, events = self.activity.since(cursor)
+        if not (reset or actors or events):
+            return []
+        head = {"type": "activity", "epoch": self.activity.epoch, "reset": reset, "since": self.activity.started}
+        parts = [events[start:start + ACTIVITY_LINE_EVENTS] for start in range(0, len(events), ACTIVITY_LINE_EVENTS)] or [[]]
+        # Each line says how far it brings the page, so that one that loses the stream in between asks for the rest only.
+        return [dict(head, seq=self.activity.seq if part is parts[-1] else part[-1]["seq"], actors=actors if part is parts[0] else [],
+                     events=part) for part in parts]
 
     def _state(self):
         projects, questions, attention = [], [], []
@@ -584,6 +629,8 @@ class Dashboard:
         """What has to be looked at from time to time; returns the seconds until the next check."""
         with self.changed:
             left = [hub.tick() for hub in self.hubs.values()]
+            if self.activity.expire():
+                self.changed.notify_all()  # a line of the activity tab says something else; the state does not
             self._let_closed_pages_go()
             if self.control.expire():
                 self._publish()
@@ -687,6 +734,8 @@ class Dashboard:
 
     def _publish(self, history=False):
         self.version += 1
+        for project, hub in self.hubs.items():
+            self.activity.know(project, *hub.actors())
         if history:
             self.history_version = max(self.history_version + 1, int(self.now() * 1000))
         self.changed.notify_all()

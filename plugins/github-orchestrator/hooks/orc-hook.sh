@@ -1,7 +1,7 @@
 #!/bin/sh
-# Usage: orc-hook.sh notify|session-end     (the hook's JSON arrives on stdin)
-# Passes a Claude Code event to the question page. It runs on every prompt of every project, so it looks for the
-# server with shell builtins only and starts Python just when there is one. Always silent, always exits 0.
+# Usage: orc-hook.sh <Event>     (the hook's JSON arrives on stdin; what orc-send.py tells Claude goes to stdout)
+# Passes a Claude Code event to the question page. It runs for every prompt and every tool call of every project, so it
+# looks for the server with shell builtins only and starts Python just when there is one. Always exits 0.
 
 # Sets $common to the git folder shared by all worktrees of the repository that contains the current folder.
 find_common_dir() {
@@ -34,7 +34,8 @@ running() {
 }
 
 # Claude may have moved to a folder outside the project it was started in.
-running || { cd "${CLAUDE_PROJECT_DIR:-.}" && running; } 2>/dev/null || exit 0
+# `cd` names the folder on stdout when it found it by CDPATH, and Claude Code reads what a hook prints.
+running || { cd "${CLAUDE_PROJECT_DIR:-.}" >/dev/null && running; } 2>/dev/null || exit 0
 
 info=
 while IFS= read -r line || [ -n "$line" ]; do
@@ -44,5 +45,5 @@ python=${info#*\"python\": \"}
 python=${python%%\"*}
 [ -x "$python" ] || python=$(command -v python3 || command -v python) || exit 0
 
-"$python" "${0%[/\\]*}/../scripts/orc.py" inbox "$1" >/dev/null 2>&1
+"$python" -I "${0%[/\\]*}/orc-send.py" "$common/orc/inbox/server.json" "$1" 2>/dev/null
 exit 0

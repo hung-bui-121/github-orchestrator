@@ -123,6 +123,13 @@ class Sessions:
         """As of the last `reap`."""
         return session in self.table
 
+    def of_process(self, pid):
+        """The session that this Claude process is known by, or None. Asks about the process only when one is known by
+        its number: every hook of every window in the folder comes by here."""
+        if not pid or not any(entry["pid"] == pid for entry in self.table.values()):
+            return None
+        return next(iter(self._same_process({"pid": pid, "stamp": self.probe(pid)})), None)
+
     def _still_there(self, session, entry):
         if entry["pid"]:
             return self.probe(entry["pid"]) in (None, entry["stamp"])  # None: in doubt, take nothing away from it

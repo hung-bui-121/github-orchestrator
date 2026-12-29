@@ -365,6 +365,9 @@ class RouteTest(HttpCase):
         self.clock.now += 10 * KEY_GRACE_SECONDS
         self.board.tick()
         self.assertEqual(self.as_page("/api/message", {"text": "một"}, key)[0], 200)
+        # Until the stream has nothing left to write: a write would notice the closed tab as well, and only sometimes.
+        while not state()["projects"][0]["messages"]:
+            pass
         response.close()
         # Noticed by whoever asks, long before a heartbeat finds out: the minute counts from when the tab was closed.
         wait_until(lambda: self.board.is_armed(key) and not self.board.control.any_armed(), HEARTBEAT_SECONDS / 3)
@@ -488,7 +491,8 @@ class RouteTest(HttpCase):
             found, data = self.as_page("/api/message", body, key)
             self.assertEqual((found, data["error"]), (status, code))
         self.assertEqual(self.as_page("/api/message", {"text": "x" * 4000, "window": 1}, key)[0], 200)
-        self.stream(key)
+        _, state = self.stream(key)
+        state()  # the server has the stream by now: without it, the key would be that of a tab that was closed long ago
         self.clock.now += QUIET_SECONDS  # the only session has not been heard of for too long
         found, data = self.as_page("/api/message", {"text": "x"}, key)
         self.assertEqual((found, data["error"]), (409, "no_session"))

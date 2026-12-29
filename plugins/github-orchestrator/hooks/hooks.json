@@ -1,32 +1,89 @@
 {
-  "description": "Question page: remind the user when Claude waits for a permission, stop the page with the last session",
+  "description": "Question page: show what the sessions of the project are doing, remind the user when Claude waits for a permission, tell Claude at the end of a turn that a message waits, stop the page with the last session",
   "hooks": {
-    "Notification": [
+    "SessionStart": [
       {
-        "matcher": "permission_prompt",
         "hooks": [
-          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" notify", "async": true}
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" SessionStart", "async": true}
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" notify", "async": true}
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" UserPromptSubmit", "async": true}
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|PowerShell|Monitor|Agent|Task|Skill|WebFetch|WebSearch|mcp__.*)$",
+        "hooks": [
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" PreToolUse", "async": true}
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" PostToolUse", "async": true}
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" PostToolUseFailure", "async": true}
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "hooks": [
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" PermissionDenied", "async": true}
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt",
+        "hooks": [
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" Notification", "async": true}
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" SubagentStart", "async": true}
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" SubagentStop", "async": true}
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" notify", "async": true}
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" Stop", "timeout": 10}
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" StopFailure", "async": true}
         ]
       }
     ],
     "SessionEnd": [
       {
         "hooks": [
-          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" session-end"}
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" SessionEnd"}
         ]
       }
     ]

@@ -861,6 +861,156 @@ def _is_question(item):
         and _all(answer.get("files", []), {"path": str, "name": str, "kind": str, "size": int})
 
 
+class NudgeTest(MessageCase):
+    """Claude ends its turn while a message of the user waits: the `Stop` hook makes it go on for one step. The hook only
+    reminds; what the user wrote reaches Claude through `inbox wait` and through nothing else. The server answers the
+    hook with a code, and the sentences that Claude reads are in hooks/orc-send.py: see test_hook_sender."""
+    WAIT = b"wait"
+
+    def stop(self, session="a", pid=None, **data):
+        """The code that the `Stop` hook of this session is answered."""
+        return self.board.hook(self.shop, "Stop", session, pid, dict(data, session_id=session), False)
+
+    def told(self, session="a", **data):
+        return self.stop(session, **data) or None
+
+    def test_a_message_waits_and_the_session_does_not_listen(self):
+        self.assertIsNone(self.told())
+        self.send("xoá nhánh thử nghiệm")
+        self.assertEqual(self.stop(), b"wait")  # a code and nothing of what the user wrote
+        self.assertIsNone(self.told())  # once for every message
+        self.send("thêm một tin")
+        self.assertEqual(self.told(), self.WAIT)
+        self.assertIsNone(self.told())
+
+    def test_not_while_its_wait_is_connected(self):
+        number = self.send()
+        self.assertEqual(self.wait(takes=())["status"], "waiting")  # of a plugin before 0.7: it listens, and takes none
+        self.assertIsNone(self.told())
+        self.pass_time(REPOLL_SECONDS)
+        self.assertEqual(self.told(), self.WAIT)  # the reminder was not used up
+        self.assertIsNone(self.told())
+        self.assertEqual(self.got(), [number])
+
+    def test_not_while_claude_goes_on_because_of_a_hook(self):
+        self.send()
+        self.assertIsNone(self.told(stop_hook_active=True))
+        self.assertEqual(self.told(stop_hook_active=False), self.WAIT)
+
+    def test_an_event_that_the_hook_could_not_read_keeps_the_reminder_for_the_next_one(self):
+        """The hook does not know whether Claude goes on because of a hook already, so it would say nothing."""
+        self.send()
+        self.assertEqual(self.board.hook(self.shop, "Stop", "a", None, {}, True), b"")
+        self.assertEqual(self.told(), self.WAIT)
+
+    def test_never_a_worker(self):
+        self.send()
+        del self.processes[10]
+        self.hub.tick()  # no window is left: whoever comes next would get the message
+        with mock.patch.object(self.hub.team, "worker_with", side_effect=lambda session: "worker-1" if session == "w" else None):
+            self.assertIsNone(self.told("w"))
+        self.hub.register("b", 20)
+        self.assertEqual(self.told("b"), self.WAIT)
+
+    def test_never_a_window_that_the_project_does_not_know(self):
+        """Any window of Claude Code that is open in the folder sends its `Stop` here."""
+        self.send()
+        for pid in (None, 99):
+            self.assertEqual(self.stop("stranger", pid), b"")
+        self.assertEqual(self.told(), self.WAIT)  # and the reminder is still there for the one that it is for
+
+    def test_only_the_window_it_is_for(self):
+        self.hub.register("b", 20)
+        self.send(window=1)
+        self.assertIsNone(self.told("b"))
+        self.assertIsNone(self.told("stranger"))
+        self.assertEqual(self.told("a"), self.WAIT)
+
+    def test_the_same_claude_under_another_id(self):
+        self.send()
+        self.assertEqual(self.stop("new id", 10), self.WAIT)
+
+    def test_not_for_a_message_that_is_being_printed_or_was_taken_back(self):
+        first, second, third = self.send("một"), self.send("hai"), self.send("ba")
+        self.hub.withdraw_message(second)
+        ticket, key = self.tab()
+        fourth = self.say(key, "bốn")
+        self.assertEqual(self.got(), [first, third, fourth])  # its `wait` has them and has not said yet that it printed them
+        self.pass_time(REPOLL_SECONDS)
+        self.assertCode("ticket_reused", self.board.sign_in, ticket)  # the fourth is nobody's word for sure any more
+        self.assertIsNone(self.told())
+        self.pass_time(MESSAGE_UNHEARD_SECONDS)  # that `wait` was ended before it could print anything
+        self.assertEqual(self.told(), self.WAIT)
+        self.assertEqual(self.got(), [first, third])
+
+    def test_not_for_a_message_that_is_on_its_way_out(self):
+        """The user is taking it back right now, or its key was taken away a moment ago: the store does not say so yet."""
+        first, second = self.send("một"), self.send("hai")
+        self.hub.pulling.add(first)
+        self.hub.barred[second] = False
+        self.assertIsNone(self.told())
+        self.hub.pulling.discard(first)
+        self.assertEqual(self.told(), self.WAIT)
+
+    def test_a_message_that_claude_got_and_never_closed(self):
+        first, second = self.send("xoá nhánh thử nghiệm"), self.send("hai")
+        self.assertEqual(self.printed(), [first, second])
+        self.assertEqual(self.stop(), b"close %d,%d" % (first, second))
+        self.assertIsNone(self.told())  # once for every message
+        third = self.send("ba")
+        self.wait()  # seen: Claude started `wait` again, which returns the third
+        self.hub.delivered([third], "a")
+        self.pass_time(REPOLL_SECONDS)
+        self.assertEqual(self.told(), b"close %d" % third)
+        self.assertIsNone(self.told())
+
+    def test_closed_messages_are_not_mentioned(self):
+        first, second, third = self.send("một"), self.send("hai"), self.send("ba")
+        self.printed()
+        self.hub.reply(first, "Xong.")
+        self.hub.finish(second)
+        self.assertEqual(self.told(), b"close %d" % third)
+
+    def test_the_ids_of_a_reminder_are_ascending_and_twenty_at_most(self):
+        """What hooks/orc-send.py takes for a code: anything else, and Claude is told nothing."""
+        numbers = [self.send("tin %d" % count) for count in range(3)]
+        self.printed()
+        kept = self.hub.store.messages()
+        more = [dict(kept[0], id=number) for number in range(100, 122)]  # the store keeps twenty: the code holds whatever it keeps
+        with mock.patch.object(self.hub.store, "messages", return_value=(kept + more)[::-1]):
+            self.assertEqual(self.told(), b"close " + b",".join(b"%d" % number for number in numbers + list(range(100, 117))))
+            self.assertEqual(self.told(), b"close " + b",".join(b"%d" % number for number in range(117, 122)))
+
+    def test_one_reminder_at_a_time_and_the_unread_message_first(self):
+        first = self.send("một")
+        self.printed()
+        second = self.send("hai")
+        self.pass_time(REPOLL_SECONDS)
+        self.assertEqual(self.told(), self.WAIT)
+        self.assertEqual(self.told(), b"close %d" % first)
+        self.assertIsNone(self.told())
+        self.assertEqual(self.got(), [second])
+
+    def test_what_another_window_got_is_not_this_ones_to_close(self):
+        self.hub.register("b", 20)
+        self.send(window=1)
+        self.printed("a")
+        self.assertIsNone(self.told("b"))
+        self.assertIsNotNone(self.told("a"))
+
+    def test_nothing_about_a_message_of_a_key_that_was_taken_away(self):
+        ticket, key = self.tab()
+        self.say(key)
+        self.printed()
+        self.assertCode("ticket_reused", self.board.sign_in, ticket)
+        self.assertIsNone(self.told())  # nobody knows whose word it is: Claude is not pushed to act on it
+
+    def test_the_hook_also_takes_the_reminder_of_a_permission_away(self):
+        self.hub.notify("a", "shop")
+        self.send()
+        self.assertEqual((self.told(), self.state()["attention"]), (self.WAIT, []))
+
+
 class OlderPluginTest(MessageCase):
     def test_a_plugin_of_0_6_reads_a_store_with_messages(self):
         sent, handed, seen, replied, done, withdrawn = [self.send("tin %d" % count) for count in range(6)]
@@ -976,8 +1126,7 @@ class LaterSessionsTest(CommandCase):
         self.assertEqual(self.earlier("s2"), [])
         # A second session beside the first one, which then ends; and a third one.
         self.assertEqual((self.start("s2"), self.earlier("s2")), ((0, 0), []))
-        ending = {"hook_event_name": "SessionEnd", "session_id": "s1"}
-        self.assertTrue(self.orc("session-end", stdin=json.dumps(ending).encode())["running"])
+        self.assertEqual(self.hook_event("SessionEnd", session_id="s1"), b"")
         for session in ("s2", "s3"):
             self.assertEqual((self.start(session), self.earlier(session)), ((0, 0), []))
             waiting = self.waiting(env={"CLAUDE_CODE_SESSION_ID": session})  # still runs: nothing was handed to it

@@ -442,6 +442,52 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
 #done-more { display: block; margin: 1.25rem auto 0; min-width: 12rem; font-weight: 600; }
 .one-project .past-project { display: none; }
 
+/* what the sessions do: who on the left, one line per event on the right; nothing here acts on a session */
+.activity { padding: 1rem 0.75rem 3rem; }
+.act-rail { margin-bottom: 1.25rem; }
+.act-project + .act-project { margin-top: 1rem; }
+.act-project h2 { padding: 0.375rem 0.75rem; border-top: 0.125rem solid var(--ink); font: 600 1.0625rem/1.4 var(--display); }
+.act-project > .hint { padding: 0.25rem 0.75rem; }
+.act-actor {
+  display: block; width: 100%; padding: 0.5rem 0.75rem; border: 0; border-left: 0.25rem solid transparent; border-radius: var(--radius);
+  background: none; text-align: left;
+}
+.act-actor:hover { background: var(--hover); }
+.act-actor:focus-visible { outline-offset: -0.1875rem; }
+.act-actor[aria-pressed="true"] { background: var(--sheet); border-left-color: var(--signal); }
+.act-name { display: block; font-weight: 600; line-height: 1.45; }
+.act-status { display: block; font-size: 0.875rem; color: var(--muted); }
+.act-status code, .act-detail pre { font: 0.875rem/1.55 Consolas, ui-monospace, Menlo, monospace; }
+.act-head { display: grid; gap: 0.5rem; padding-bottom: 0.625rem; }
+.act-head h2 { font: 600 1.0625rem/1.4 var(--display); }
+.act-log {
+  max-height: 70vh; overflow-y: auto; background: var(--sheet); border-radius: var(--radius); scrollbar-width: thin;
+  scrollbar-color: var(--control) transparent;
+}
+.act-log:focus-visible { outline-offset: -0.1875rem; }
+.act + .act { border-top: 0.0625rem solid var(--rule); }
+.act summary {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 0.75rem; align-items: baseline; padding: 0.4375rem 0.75rem;
+  font-size: 0.9375rem; line-height: 1.5; cursor: pointer;
+}
+.act summary::-webkit-details-marker { display: none; }
+.act summary:hover { background: var(--well); }
+.act summary:focus-visible { outline-offset: -0.1875rem; }
+.act summary > .icon { grid-area: 1 / 3; align-self: center; width: 1.125rem; height: 1.125rem; color: var(--muted); transition: transform 150ms; }
+.act[open] summary > .icon { transform: rotate(180deg); }
+.act-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.act-who { color: var(--muted); }
+.act-kind { grid-column: 1 / 3; font-weight: 600; }
+.act.is-bad .act-kind { color: var(--bad); }
+.act-title { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act[open] .act-title { white-space: normal; }
+.act-detail { padding: 0 0.75rem 0.875rem; }
+.act-detail h3 { margin-top: 0.625rem; font-size: 0.875rem; font-weight: 600; color: var(--muted); }
+.act-detail pre { max-height: 24rem; margin: 0.25rem 0 0; padding: 0.5rem 0.75rem; overflow: auto; background: var(--well); border-radius: var(--radius); }
+.act-empty { padding: 0.75rem; }
+.act-end { margin-top: 0.75rem; }
+.act-note { max-width: 60rem; margin-top: 0.75rem; }
+
 .viewer { max-width: 96vw; max-height: 96vh; padding: 1rem; border: 0; border-radius: var(--radius); background: var(--sheet); color: var(--ink); }
 .viewer::backdrop { background: rgb(6 11 15 / 0.8); }
 .viewer-top { display: flex; gap: 1rem; align-items: center; justify-content: space-between; margin-bottom: 0.75rem; }
@@ -505,6 +551,15 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
   form:has(.option input:checked) .run li::before { border-top-style: solid; }
   .done { padding: 1.25rem 1.5rem 5rem; }
   .done-tools { grid-template-columns: minmax(0, 1fr) 18rem; }
+  .activity { padding: 1.25rem 1.5rem 3rem; }
+  .act-head { grid-template-columns: minmax(0, 1fr) 18rem; align-items: center; }
+  .act-head > .hint { grid-column: 1 / -1; }
+  .act summary { grid-template-columns: 4.5rem 11rem 13rem minmax(0, 1fr) auto; }
+  .act summary > .icon { grid-area: auto; }
+  .act-kind, .act-title { grid-column: auto; }
+  .act-who, .act-kind { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .act[open] :is(.act-who, .act-kind) { white-space: normal; }
+  .act-detail { padding-left: 6rem; }
   .one-project .done-tools { grid-template-columns: minmax(0, 1fr); }
   .past-row { grid-template-columns: 3rem 9.5rem minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 0 1rem; padding-block: 0.4375rem; }
   .one-project .past-row { grid-template-columns: 3rem minmax(0, 1.2fr) minmax(0, 1fr) auto; }
@@ -522,14 +577,24 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
   .queue-toggle { display: none; }
   .yard { display: grid; grid-template-columns: 22.5rem minmax(0, 1fr); padding: 0 1.5rem; }
   .queue-area, .platform { padding: 1.25rem 0 2rem; }
+  .activity { display: grid; grid-template-columns: 22.5rem minmax(0, 1fr); gap: 0 1.5rem; align-items: start; padding: 0 1.5rem; }
+  .act-rail, .act-main { padding: 1.25rem 0 2rem; }
+  .act-rail { margin-bottom: 0; }
   .stop { border-radius: var(--radius) 0 0 var(--radius); }
 }
 /* On a normal screen list and question scroll on their own: the question stays in place while the list is searched. */
 @media (min-width: 64rem) and (min-height: 40rem) {
   body { overflow: hidden; }
   main { flex: 1; display: flex; flex-direction: column; min-height: 0; max-width: none; }
-  .banner, .yard, .done > * { width: 100%; max-width: 87rem; margin-inline: auto; }
-  .yard { flex: 1; min-height: 0; max-width: 90rem; }
+  .banner, .yard, .activity, .done > * { width: 100%; max-width: 87rem; margin-inline: auto; }
+  .yard, .activity { flex: 1; min-height: 0; max-width: 90rem; }
+  .activity { align-items: stretch; }
+  .act-rail, .act-main { min-height: 0; padding-bottom: 1rem; }
+  .act-rail { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--control) transparent; }
+  .act-main { display: flex; flex-direction: column; }
+  .act-main > * { flex: none; }
+  .act-main > .act-end { align-self: flex-start; }
+  .act-main > .act-log { flex: 1; min-height: 6rem; max-height: none; }
   .banner { flex: none; width: calc(100% - 3rem); }
   .queue-area, .platform { overflow-y: auto; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--control) transparent; }
   .platform { padding-bottom: 1rem; }
@@ -571,6 +636,7 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
     <div class="tabs" role="tablist" aria-label="Phần của trang">
       <button id="tab-open" class="tab" type="button" role="tab" aria-selected="true" aria-controls="panel-open">Câu hỏi từ Claude<span id="badge" class="badge" hidden></span><span id="badge-text" class="sr-only"></span></button>
       <button id="tab-done" class="tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-done">Đã xong</button>
+      <button id="tab-activity" class="tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-activity">Hoạt động</button>
     </div>
     <div class="tools">
       <p id="connection" class="connection" data-state="connecting"><span class="dot"></span><span id="connection-text">Đang kết nối…</span></p>
@@ -674,6 +740,22 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
     <div id="done-list"></div>
     <button id="done-more" class="button" type="button" hidden>Xem thêm</button>
   </div>
+  <div id="panel-activity" class="activity panel" role="tabpanel" aria-labelledby="tab-activity" hidden>
+    <nav id="activity-rail" class="act-rail" aria-label="Phiên Claude Code của từng dự án"></nav>
+    <section class="act-main" aria-labelledby="activity-title">
+      <div class="act-head">
+        <h2 id="activity-title"></h2>
+        <label id="activity-filter" class="filter" hidden><span class="sr-only">Xem hoạt động của dự án</span><select id="activity-project"></select></label>
+        <p id="activity-since" class="hint"></p>
+      </div>
+      <div id="activity-log" class="act-log" role="log" aria-live="off" aria-labelledby="activity-title" tabindex="0"></div>
+      <p id="activity-empty" class="hint act-empty"></p>
+      <button id="activity-end" class="button act-end" type="button" hidden>Về cuối</button>
+      <p class="hint act-note">Không thấy được: suy nghĩ của Claude, chữ Claude viết giữa các lần gọi tool, cửa sổ Claude Code chưa dùng plugin trong dự án này, và mọi thứ xảy ra lúc trang không chạy.</p>
+      <p class="hint act-note">Chỗ trông giống mật khẩu hay token được thay bằng “[đã che]”. Trang dò theo mẫu, nên mật khẩu hay token có dạng lạ vẫn có thể hiện ra ở đây.</p>
+      <p class="hint act-note">Chương trình khác trên máy này cũng gửi được dòng vào đây. Đừng coi một dòng ở tab này là bằng chứng rằng Claude đã làm việc đó.</p>
+    </section>
+  </div>
 </main>
 <p id="announcer" class="sr-only" role="status"></p>
 <dialog id="viewer" class="viewer" aria-labelledby="viewer-title">
@@ -695,6 +777,11 @@ const PLACE_KEY = "place";
 const SEND_TIMEOUT_MS = 15000;
 const SEARCH_DELAY_MS = 250;
 const CLOCK_MS = 20000;
+const ACTIVITY_EVENTS = 300;              // of every session, as the server keeps them; so are the next three
+const ACTIVITY_ACTOR_SIZE = 1024 * 1024;  // of one session, and
+const ACTIVITY_SIZE = 32 * 1024 * 1024;   // of all together: characters here, bytes there
+const ACTIVITY_ENDED_MS = 30 * 60 * 1000; // a session that ended stays so long
+const AT_END = 48;                        // so many pixels before the end of the timeline are still "at the end"
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_ANSWER = 10000;
 const MAX_MESSAGE = 4000;      // a message to the orchestrator; the server says the same
@@ -805,6 +892,18 @@ const TEAM_NOTES = {
   quiet: "Điều phối đang không chạy nên worker chưa nhận việc mới.",
 };
 
+/** What a session is doing, where its line needs no more than words. */
+const ACTOR_STATE_TEXT = { waiting_permission: "đang chờ bạn cho phép", ended: "đã đóng" };
+const SILENT_TEXT = "Phiên này không gửi hoạt động (bản plugin cũ, hoặc hook bị tổ chức chặn).";
+const QUIET_TEXT = "Có thể lượt đã bị dừng bằng Esc, hoặc một lệnh đang chạy rất lâu.";
+/** The kind of a line of the timeline; a call of a tool is named by the tool and by how far it is. */
+const EVENT_KIND_TEXT = { session_start: "Phiên", session_end: "Phiên", prompt: "Bạn gõ", waiting: "Chờ cho phép",
+  subagent_start: "Subagent bắt đầu", subagent_end: "Subagent xong", turn_end: "Cuối lượt", turn_failed: "Lượt hỏng", dropped: "Không nhận" };
+const CALL_ENDS = ["tool_end", "tool_failed", "auto_denied"];
+const TURN_ENDS = ["turn_end", "turn_failed", "session_end"];
+const CALL_STATE_TEXT = { tool_start: "đang chạy", tool_end: "xong", tool_failed: "lỗi", auto_denied: "bị chế độ tự động từ chối",
+  unknown: "không thấy kết quả" };
+
 /* ---------- state ---------- */
 
 const $ = (id) => document.getElementById(id);
@@ -824,6 +923,19 @@ const pressing = {
   sent: new Map(),     // key -> the id the server gave the press, or null on the way there: until a state has seen that press
   refused: new Map(),  // key -> why the server did not take the press
   told: new Set(),     // what was read out already: every outcome is said once
+};
+/** What the sessions are doing, as the stream told it. Kept while the page is open, within the bounds of the server. */
+const activity = {
+  epoch: "",           // of the server that told it, and
+  seq: 0,              // how far this page has seen: the next stream goes on from there
+  since: 0,            // since when the server keeps activity
+  actors: new Map(),   // "project/key" -> { actor: as the server sent it, list: [{ event, size }] the oldest first, size }
+  size: 0,
+  project: "",         // what the timeline shows: a project,
+  actor: "",           // and one of its sessions, or "" for all of them
+  buttons: new Map(),  // "project/key" -> the button of a session on the left
+  rows: new Map(),     // key of a row -> its node in the timeline
+  shown: null,         // the project and session that `rows` belong to
 };
 
 const isOffline = () => connection in BANNERS;
@@ -931,6 +1043,7 @@ function waitTime(item, fresh) {
     for (const node of document.querySelectorAll("[data-since]")) {
       node.textContent = waitText(Number(node.dataset.since), node.dataset.fresh);
     }
+    if (!$("panel-activity").hidden) showActivity(); // a session that ended long ago leaves
   }
 })();
 
@@ -1060,7 +1173,8 @@ async function readStream() {
     if (handedOver) return "handed";
     if (!token) return wasRobbed ? "reused" : "forbidden";
     const key = pageKey;
-    const response = await fetch("/api/stream", { headers: { "X-Orc-Token": token, ...(key && { "X-Orc-Page": key }) },
+    const seen = activity.epoch && `${activity.epoch}.${activity.seq}`;
+    const response = await fetch("/api/stream?activity=" + seen, { headers: { "X-Orc-Token": token, ...(key && { "X-Orc-Page": key }) },
       signal: ending.signal });
     if (response.status === 403) return "forbidden";
     if (!response.ok) return "lost";
@@ -1068,6 +1182,7 @@ async function readStream() {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let isBegun = false; // a server that knows nothing of what this page has seen tells everything again, in several lines
     for (;;) {
       const { done, value } = await reader.read();
       if (done) return "lost";
@@ -1076,6 +1191,11 @@ async function readStream() {
       buffer = lines.pop();
       for (const line of lines.filter(Boolean)) {
         const message = JSON.parse(line);
+        if (message.type === "activity") {
+          receiveActivity(message, message.reset && !isBegun);
+          isBegun ||= message.reset;
+          continue;
+        }
         if (message.type !== "state") return message.type;
         if (key && key === pageKey && !message.armed) pageKey = ""; // switched off, or the server is another one
         clearTimeout(late);
@@ -2271,8 +2391,8 @@ function showQueue() {
   }
 }
 
-function fillProjects(list, projects, value) {
-  const wanted = [["", "Mọi dự án"], ...projects.map((project) => [project.id, projectLabel(project, projects)])];
+function fillProjects(list, projects, value, all = [["", "Mọi dự án"]]) {
+  const wanted = [...all, ...projects.map((project) => [project.id, projectLabel(project, projects)])];
   const shown = JSON.stringify(wanted);
   if (list.dataset.shown !== shown) { // rebuilding would close a list that is open
     list.dataset.shown = shown;
@@ -2319,6 +2439,7 @@ function render() {
   $("loading").hidden = Boolean(place) || offline;
   if (snapshot) $("loading").textContent = "Chưa có dự án nào đang mở trong Claude Code.";
   showCount(waiting.length);
+  if (!$("panel-activity").hidden) showActivity();
 }
 
 /** A page that was loaded again and may not connect any more still holds what was typed in it. */
@@ -3068,6 +3189,9 @@ function applyState(state) {
   const wasAtRest = Boolean(place) && place.part === DESK && !openRows(place.project).length;
   const onPage = new Set(snapshot?.projects.map((project) => project.id));
   snapshot = state;
+  for (const [id, { actor }] of activity.actors) {
+    if (!state.projects.some((project) => project.id === actor.project)) forgetActor(id); // as the server does when a project leaves
+  }
   if (!unsavedTheme) showTheme(state.theme);
   for (const key of settled) if (!items.has(key)) settled.delete(key);
   tellPresses(state, isFirst);
@@ -3192,7 +3316,7 @@ async function settle(version) {
 
 /* ---------- tabs ---------- */
 
-const tabs = [$("tab-open"), $("tab-done")];
+const tabs = [$("tab-open"), $("tab-done"), $("tab-activity")];
 
 function showTab(tab, focus) {
   for (const other of tabs) {
@@ -3202,6 +3326,7 @@ function showTab(tab, focus) {
   }
   if (focus) tab.focus();
   if (tab === $("tab-done")) loadHistory("update");
+  else if (tab === $("tab-activity")) showActivity(true);
   else if (snapshot) render(); // what came in meanwhile is seen now
 }
 for (const [index, tab] of tabs.entries()) {
@@ -3213,6 +3338,225 @@ for (const [index, tab] of tabs.entries()) {
     showTab(tabs.at(target % tabs.length), true);
   });
 }
+
+/* ---------- what the sessions are doing ---------- */
+
+/** One line of the stream: the sessions whose line changed, and what happened since the line before.
+    `isNew`: the server tells everything it keeps, so what this page kept is thrown away first. */
+function receiveActivity(message, isNew) {
+  if (isNew) {
+    activity.actors.clear();
+    activity.size = 0;
+  }
+  Object.assign(activity, { epoch: message.epoch, seq: message.seq, since: message.since });
+  for (const actor of message.actors) {
+    const id = actor.project + "/" + actor.key;
+    activity.actors.set(id, { list: [], size: 0, ...activity.actors.get(id), actor });
+  }
+  for (const event of message.events) keepEvent(event);
+  if (!$("panel-activity").hidden) showActivity();
+}
+
+function keepEvent(event) {
+  const kept = activity.actors.get(event.project + "/" + event.actor);
+  if (!kept) return;
+  const size = JSON.stringify(event).length;
+  kept.list.push({ event, size });
+  kept.size += size;
+  activity.size += size;
+  while (kept.list.length > ACTIVITY_EVENTS || kept.size > ACTIVITY_ACTOR_SIZE) dropOldestEvent(kept);
+  while (activity.size > ACTIVITY_SIZE) { // the oldest of anybody
+    dropOldestEvent([...activity.actors.values()].filter((other) => other.list.length)
+      .reduce((oldest, other) => other.list[0].event.seq < oldest.list[0].event.seq ? other : oldest));
+  }
+}
+
+function dropOldestEvent(kept) {
+  const { size } = kept.list.shift();
+  kept.size -= size;
+  activity.size -= size;
+}
+
+function forgetActor(id) {
+  activity.size -= activity.actors.get(id).size;
+  activity.actors.delete(id);
+}
+
+const actorLabel = (actor) => actor.kind === "worker" ? actor.worker : "Điều phối" + (actor.window ? ` · cửa sổ ${actor.window}` : "");
+/** Windows by their number, then workers by their name. */
+const actorOrder = ({ actor: a }, { actor: b }) => (a.kind === "worker") - (b.kind === "worker") || (a.window ?? 0) - (b.window ?? 0) ||
+  (a.worker ?? "").localeCompare(b.worker ?? "", "vi", { numeric: true });
+
+/** "đang chạy: npm test (2 phút)": the clock of the page keeps the time right. */
+function actorStatus(actor) {
+  const line = (...children) => el("span", { className: "act-status" }, ...children);
+  if (actor.state === "ended") return line(ACTOR_STATE_TEXT.ended);
+  if (!actor.sends) return line(SILENT_TEXT);
+  if (actor.quiet) { // nobody tells when a turn is stopped: the line says what is known, and since when nothing was heard
+    const last = actor.state === "running" ? ["đang chạy", actor.doing && " ", actor.doing && el("code", { textContent: actor.doing })]
+      : [ACTOR_STATE_TEXT[actor.state]];
+    return Object.assign(line(`không thấy gì từ ${momentText(actor.heard)} · lần cuối: `, ...last), { title: QUIET_TEXT });
+  }
+  if (actor.state === "running") {
+    return line("đang chạy", actor.doing && ": ", actor.doing && el("code", { textContent: actor.doing }), " (", waitTime(actor, "dưới 1 phút"), ")");
+  }
+  if (actor.state === "idle") return line(actor.background ? `đã xong lượt, còn ${actor.background} việc nền` : "đã xong lượt");
+  return line(ACTOR_STATE_TEXT[actor.state] || actor.state);
+}
+
+/** Brings the tab in line with what is kept. Only called while the tab is shown. `toEnd`: whatever the user was looking at. */
+function showActivity(toEnd) {
+  for (const [id, { actor }] of activity.actors) {
+    if (actor.state === "ended" && Date.now() - actor.since * 1000 >= ACTIVITY_ENDED_MS) forgetActor(id); // as the server does
+  }
+  // In the order of the list of questions: nothing moves while the page is open.
+  const projects = snapshot ? [...snapshot.projects].sort((a, b) => projectOrder.indexOf(a.id) - projectOrder.indexOf(b.id)) : [];
+  if (!projects.some((project) => project.id === activity.project)) {
+    activity.project = (projects.find((project) => project.id === place?.project) || projects[0])?.id ?? "";
+    activity.actor = "";
+  }
+  if (!activity.actors.has(activity.project + "/" + activity.actor)) activity.actor = "";
+  showActors(projects);
+  showTimeline(projects.find((project) => project.id === activity.project), projects, toEnd);
+}
+
+/** The left side: every project with its sessions. A session is a button that narrows the timeline to it, and widens it again. */
+function showActors(projects) {
+  const groups = projects.map((project) => [project, [...activity.actors].filter(([, { actor }]) => actor.project === project.id)
+    .sort(([, a], [, b]) => actorOrder(a, b))]);
+  for (const id of activity.buttons.keys()) if (!activity.actors.has(id)) activity.buttons.delete(id);
+  for (const [id, { actor }] of activity.actors) {
+    const button = activity.buttons.get(id) || el("button", { type: "button", className: "act-actor" });
+    if (!activity.buttons.has(id)) {
+      activity.buttons.set(id, button);
+      button.addEventListener("click", () => {
+        const isChosen = button.getAttribute("aria-pressed") === "true";
+        [activity.project, activity.actor] = [actor.project, isChosen ? "" : actor.key];
+        showActivity(true);
+      });
+    }
+    button.setAttribute("aria-pressed", String(actor.project === activity.project && actor.key === activity.actor));
+    const shown = JSON.stringify(actor);
+    if (button.dataset.shown !== shown) { // a new node for the time would lose what the clock wrote
+      button.dataset.shown = shown;
+      button.replaceChildren(el("span", { className: "act-name", textContent: actorLabel(actor) }), actorStatus(actor));
+    }
+  }
+  const rail = $("activity-rail");
+  const shown = JSON.stringify(groups.map(([project, actors]) => [projectLabel(project, projects), actors.map(([id]) => id)]));
+  if (rail.dataset.shown === shown) return;
+  rail.dataset.shown = shown;
+  const focused = document.activeElement;
+  rail.replaceChildren(...groups.map(([project, actors]) => el("section", { className: "act-project" },
+    el("h2", { textContent: projectLabel(project, projects) }),
+    actors.length ? el("ul", {}, ...actors.map(([id]) => el("li", {}, activity.buttons.get(id))))
+      : el("p", { className: "hint", textContent: "Chưa thấy phiên nào." }))));
+  if (rail.contains(focused)) focused.focus({ preventScroll: true }); // the list was built anew around it
+}
+
+/** The rows of the sessions `ids`, the oldest first, by key. The call of a tool and how it ended are one row, where it began. */
+function timelineRows(ids) {
+  const events = ids.flatMap((id) => activity.actors.get(id).list.map(({ event }) => event)).sort((a, b) => a.seq - b.seq);
+  const rows = new Map();
+  const running = new Map(); // session -> its calls of which no end was seen
+  for (const event of events) {
+    const id = event.project + "/" + event.actor;
+    const isCall = event.kind === "tool_start" || CALL_ENDS.includes(event.kind);
+    const key = id + "/" + (isCall && event.call !== null ? "call " + event.call : event.seq);
+    const row = rows.get(key) || { key, id, at: event.at };
+    rows.set(key, row);
+    if (event.kind === "tool_start") {
+      row.at = event.at;
+      if (!row.event) running.set(id, [...running.get(id) || [], row]);
+    }
+    if (event.kind !== "tool_start" || !row.event) Object.assign(row, { event, state: event.kind }); // hooks do not arrive in order
+    if (TURN_ENDS.includes(event.kind)) { // the turn is over: a call that was cancelled never tells how it ended
+      for (const open of running.get(id) || []) if (open.state === "tool_start") open.state = "unknown";
+      running.delete(id);
+    }
+  }
+  return rows;
+}
+
+function fillRow(node, { at, event, state }, who) {
+  const when = new Date(at * 1000);
+  const isCall = state in CALL_STATE_TEXT;
+  const kind = isCall ? [event.tool, CALL_STATE_TEXT[state]].filter(Boolean).join(" · ") : EVENT_KIND_TEXT[event.kind] || "";
+  node.dataset.kind = state;
+  node.classList.toggle("is-bad", event.ok === false);
+  const isFocused = node.contains(document.activeElement);
+  node.replaceChildren(
+    el("summary", {},
+      el("time", { className: "act-time", dateTime: when.toISOString(),
+        textContent: when.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) }),
+      el("span", { className: "act-who", textContent: who }),
+      el("span", { className: "act-kind", textContent: kind }),
+      el("span", { className: "act-title", textContent: event.title }),
+      icon("down")),
+    el("div", { className: "act-detail" },
+      event.ms !== null && el("p", { className: "hint", textContent: "Thời gian chạy: " + (event.ms < 1000 ? "dưới 1 giây" : lengthText(event.ms / 1000)) }),
+      ...event.detail.flatMap((part) => [el("h3", { textContent: part.label }), el("pre", { className: "keep-lines", textContent: part.text }),
+        part.cut > 0 && el("p", { className: "hint", textContent: `đã cắt ${part.cut} ký tự` })]),
+      !event.detail.length && event.ms === null && el("p", { className: "hint", textContent: "Không có chi tiết." })));
+  if (isFocused) node.firstElementChild.focus({ preventScroll: true }); // the line was written anew under the keyboard
+}
+
+const isAtEnd = (log) => log.scrollHeight - log.scrollTop - log.clientHeight <= AT_END;
+
+function showTimeline(project, projects, toEnd) {
+  const log = $("activity-log");
+  const view = activity.project + "/" + activity.actor;
+  const ids = [...activity.actors.keys()].filter((id) => activity.actor ? id === view : id.startsWith(view));
+  if (activity.shown !== view) {
+    activity.shown = view;
+    activity.rows.clear();
+    log.replaceChildren();
+  }
+  const follows = toEnd || isAtEnd(log); // before anything is added
+  const rows = timelineRows(ids);
+  for (const [key, node] of activity.rows) {
+    if (rows.has(key)) continue;
+    node.remove();
+    activity.rows.delete(key);
+  }
+  let next = log.firstElementChild;
+  for (const row of rows.values()) {
+    const node = activity.rows.get(row.key) || el("details", { className: "act" });
+    activity.rows.set(row.key, node);
+    const who = [actorLabel(activity.actors.get(row.id).actor), row.event.agent].filter(Boolean).join(" · ");
+    const shown = [row.state, row.event.seq, row.at, who].join("/");
+    if (node.dataset.shown !== shown) { // a line that says the same is left alone, with what is selected in it
+      node.dataset.shown = shown;
+      fillRow(node, row, who);
+    }
+    if (node === next) next = next.nextElementSibling;
+    else log.insertBefore(node, next);
+  }
+  const chosen = activity.actors.get(view)?.actor;
+  $("activity-title").textContent = !project ? "Hoạt động"
+    : `Hoạt động của ${projectLabel(project, projects)} · ${chosen ? actorLabel(chosen) : "mọi phiên"}`;
+  $("activity-filter").hidden = projects.length < 2;
+  fillProjects($("activity-project"), projects, activity.project, []);
+  const since = new Date(activity.since * 1000);
+  $("activity-since").textContent = !activity.since ? "" : "Hoạt động chỉ được giữ từ lúc trang bắt đầu chạy (" + (since.toDateString() === new Date().toDateString()
+    ? since.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) : since.toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" })) + ").";
+  log.hidden = !rows.size;
+  $("activity-empty").textContent = rows.size ? "" : !project ? "Chưa có dự án nào đang mở trong Claude Code."
+    : chosen && !chosen.sends ? SILENT_TEXT : "Chưa có hoạt động nào được ghi lại.";
+  if (follows) log.scrollTop = log.scrollHeight;
+  $("activity-end").hidden = isAtEnd(log);
+}
+
+$("activity-project").addEventListener("change", () => {
+  [activity.project, activity.actor] = [$("activity-project").value, ""];
+  showActivity(true);
+});
+$("activity-log").addEventListener("scroll", () => { $("activity-end").hidden = isAtEnd($("activity-log")); });
+$("activity-log").addEventListener("toggle", () => { $("activity-end").hidden = isAtEnd($("activity-log")); }, true); // a row that opens moves the end away
+$("activity-end").addEventListener("click", () => {
+  $("activity-log").scrollTop = $("activity-log").scrollHeight;
+  $("activity-log").focus({ preventScroll: true }); // the button is gone now
+});
 
 /* ---------- what is done ---------- */
 

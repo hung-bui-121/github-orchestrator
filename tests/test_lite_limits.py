@@ -154,7 +154,7 @@ class FullCloneTest(helpers.RepoTestCase):
             self.ok("work", "begin", "--issue", 12)
             self.assertEqual(git.call_count, 1)
             self.ok("issue", "list")
-            self.ok("inbox", "notify")
+            self.ok("inbox", "list")
             self.assertEqual(git.call_count, 1)
         self.assertEqual(len(self.github.calls()), calls)
 

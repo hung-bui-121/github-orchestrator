@@ -56,6 +56,13 @@ REVOKED = "Đã thu hồi vì mã mở trang bị dùng hai lần. Nếu đây l
 SUSPECT = ("Tin này được gửi bằng khóa đã bị hủy và đã tới Claude trước khi phát hiện. Nếu không phải bạn gửi: sang Claude Code, "
            "bấm Esc để dừng Claude rồi nói lại việc cần làm.")
 VIEW_ONLY = "Thẻ này được mở bằng một địa chỉ đã đi qua Claude Code nên không bật điều khiển được."
+# The tab "Hoạt động": the lines of its timeline, the sessions on its left, and how far the timeline is from its end.
+ACT_ROWS = "[...document.querySelectorAll('#activity-log > details')].map((row) => row.querySelector('summary').innerText.replace(/\\s+/g, ' ').trim())"
+ACTORS = "[...document.querySelectorAll('#activity-rail .act-actor')].map((node) => node.innerText.replace(/\\s+/g, ' ').trim())"
+TO_END = "Math.round($('activity-log').scrollHeight - $('activity-log').scrollTop - $('activity-log').clientHeight)"
+SILENT = "Phiên này không gửi hoạt động (bản plugin cũ, hoặc hook bị tổ chức chặn)."
+BASH = {"tool_name": "Bash", "tool_input": {"command": "npm test"}, "tool_use_id": "toolu_01"}
+GITHUB_TOKEN = "ghp_" + "a1B2" * 9  # built from parts, so that this file passes the scan for secrets
 # How a tab stands that will never hold a key.
 VIEW_ONLY_LOOK = ("[$('talk-arm-title').textContent, $('talk-arm-go').textContent, $('talk-arm-go').checkVisibility(), pageKey, "
                   "$('talk-send').disabled, sessionStorage.getItem('view-only')]")
@@ -180,10 +187,10 @@ class PageCase(CommandCase):
         self.assertEqual(result["status"], "answered")
         return [item["answer"] for item in result["answers"]]
 
-    def hook(self, command, event, **options):
-        data = {"hook_event_name": event, "session_id": options.get("env", {}).get("CLAUDE_CODE_SESSION_ID", "s1"),
-                "cwd": options.get("cwd", self.root)}
-        return self.orc(command, stdin=json.dumps(data).encode("utf-8"), **options)
+    def hook(self, event, cwd=None, env=None, **data):
+        """One event of a hook of Claude Code, as the session of these options hands it to the page."""
+        session = (env or {}).get("CLAUDE_CODE_SESSION_ID", "s1")
+        return self.hook_event(event, cwd, **dict({"hook_event_name": event, "session_id": session, "cwd": cwd or self.root}, **data))
 
     def hand_over(self, **options):
         """What an update does: the running server ends, the next one takes its address."""
@@ -275,7 +282,7 @@ class PageCase(CommandCase):
         before = page.run(place)
         self.ask({"text": "Bốn?"})
         self.ask({"text": "Của game?"}, **game)
-        self.hook("notify", "Notification")
+        self.hook("Notification")
         page.wait("$('badge').textContent === '6'")
         self.assertEqual(page.run(place), before)
         self.assertEqual(page.run(LIST)[-2:], ["4 Bốn?", "5 Mở cửa sổ Claude Code của dự án shop và bấm cho phép"])
@@ -633,7 +640,7 @@ class PageCase(CommandCase):
             static permission = "granted";
             constructor(title, options) { told.push([title, options.body]); }
             addEventListener() {} }; })()""")
-        self.hook("notify", "Notification")
+        self.hook("Notification")
         title = "Mở cửa sổ Claude Code của dự án shop và bấm cho phép"
         page.wait(TITLE + " === '%s'" % title)
         self.assertEqual(page.run("[told, document.title]"),
@@ -641,9 +648,9 @@ class PageCase(CommandCase):
         page.run(VIEW + ".querySelector('.button.primary').click()")
         page.wait(LIST + "[0] === 'Đã cất lời nhắc'")
         self.assertTrue(page.run("$('badge').hidden"))
-        self.hook("notify", "Notification")
+        self.hook("Notification")
         page.wait(TITLE + " === '%s'" % title)
-        self.hook("notify", "UserPromptSubmit")  # the user is back in Claude Code
+        self.hook("UserPromptSubmit")  # the user is back in Claude Code
         page.wait("$('badge').hidden && !%s" % VIEW)
         self.assertEqual(page.run(LIST), ["Đã cất lời nhắc"])
 
@@ -654,7 +661,7 @@ class PageCase(CommandCase):
         self.ask({"text": "Của shop?"})
         self.ask({"text": "Của game?"}, **game)
         page.wait("$('badge').textContent === '2'")
-        self.hook("session-end", "SessionEnd", **game)
+        self.hook("SessionEnd", **game)
         page.wait("$('badge').textContent === '1'")
         self.assertEqual(page.run("document.querySelector('.project.is-ended').innerText.replace(/\\s+/g, ' ')"),
                          "game đã đóng phiên Điều phối Còn 1 câu chưa trả lời Báo lỗi Gửi lỗi cho dự án này")
@@ -706,14 +713,14 @@ class PageCase(CommandCase):
         page = self.open_page()
         self.show(page, 1)
         self.write(page, "chưa xong")
-        self.hook("session-end", "SessionEnd")  # nothing is open, so the whole server stops
+        self.hook("SessionEnd")  # nothing is open, so the whole server stops
         page.wait("connection === 'stopped'")
         self.assertIn("Phiếu báo lỗi của shop chưa được gửi", page.run("$('banner').innerText"))
         self.assertNotIn("có thể đóng trang", page.run("$('banner').innerText"))
         self.assertEqual(page.run("[document.activeElement.value, document.activeElement.checkVisibility(), %s.querySelector('.button.primary').disabled]" % FORM),
                          ["chưa xong", True, True])
         page = self.open_page()
-        self.hook("session-end", "SessionEnd")
+        self.hook("SessionEnd")
         page.wait("connection === 'stopped'")
         self.assertIn("Bạn có thể đóng trang này", page.run("$('banner').innerText"))
 
@@ -754,7 +761,7 @@ class PageCase(CommandCase):
         page = self.open_page()
         self.show(page, 1)
         self.write(page, "viết lúc hết phiên")
-        self.hook("session-end", "SessionEnd")
+        self.hook("SessionEnd")
         page.wait("connection === 'stopped'")
         self.orc("start", env={"CLAUDE_CODE_SESSION_ID": "s2"})
         self.reload(page)
@@ -913,7 +920,7 @@ class PageCase(CommandCase):
         self.assertEqual(page.run(WORKERS), ["worker-1 Chờ bạn cho phép một lệnh"])
         page.run("reminder = { worker_name: 'worker-1', worker_id: '1a2b3c4d' }; Object.defineProperty(navigator, 'clipboard', "
                  "{ value: { writeText: async (text) => { if (window.refuse) throw new Error(); window.copied = text; } } })")
-        self.hook("notify", "Notification")
+        self.hook("Notification")
         page.wait(TITLE + " === 'worker-1 đang chờ bạn cho phép một lệnh'")
         self.assertEqual(page.run("[$('badge').textContent, document.querySelectorAll('.worker button').length]"), ["1", 1])
         self.assertEqual(page.run(VIEW + ".querySelector('code').textContent"), "claude attach 1a2b3c4d")
@@ -928,7 +935,7 @@ class PageCase(CommandCase):
 
         for name, short_id in (("worker-2", None), ("worker-3", "1a; rm -rf ~")):  # in a window of the user; never a command that is none
             page.run("reminder = " + json.dumps({"worker_name": name, "worker_id": short_id}))
-            self.hook("notify", "Notification")
+            self.hook("Notification")
             page.wait(TITLE + " === 'Mở cửa sổ của %s và bấm cho phép'" % name)
             self.assertFalse(page.run("Boolean(%s.querySelector('code'))" % VIEW))
 
@@ -956,7 +963,7 @@ class PageCase(CommandCase):
         self.set_team(page, worker("worker-1", "working", (12, "Lưutiếntrình" * 7), 14, queue=[(15, "Tên dài của một việc khác", "liên quan #12")]),
                       worker("frontend-ten-rat-dai-cua-toi", "needs_user", (13, "Tên"), waiting_for="permission"))
         page.run("reminder = { worker_name: 'frontend-ten-rat-dai-cua-toi', worker_id: '1a2b3c4d' }")
-        self.hook("notify", "Notification")
+        self.hook("Notification")
         page.wait("$('badge').textContent === '1'")
         for width in (320, 767, 768, 1023, 1280, 1920):
             page.size(width, 800, dark=True)
@@ -1292,7 +1299,7 @@ class PageCase(CommandCase):
         checked = "$('verify-checked').textContent"
         page.run("$('verify-refresh').click()")
         page.wait(checked + ".endsWith('. Đang xem lại trên GitHub…')")  # the server says so: a session may take it any moment
-        self.assertEqual(page.run(SAID), "Đang xem lại danh sách trên GitHub.")
+        page.wait(SAID + " === 'Đang xem lại danh sách trên GitHub.'")  # said when the reply is there: before the state or after it
         page.run("$('verify-refresh').click()")  # too soon: nothing more is read for it
         page.wait(SAID + " === 'Vừa yêu cầu xem lại rồi. Chờ ít giây rồi bấm lại.'")
         page.run(WITH_CHANGES)
@@ -1751,11 +1758,11 @@ class PageCase(CommandCase):
         self.assertEqual([item["text"] for item in self.orc("wait", **other)["answers"]], ["Cho cửa sổ hai"])
         self.ask({"text": "Còn mở?"})
         page.wait("$('badge').textContent === '1'")
-        self.hook("session-end", "SessionEnd", **other)
+        self.hook("SessionEnd", **other)
         page.wait("!$('talk-windows').checkVisibility()")
         self.assertFalse(page.run("$('talk-text').disabled"))
         self.say(page, "viết dở", send=False)
-        self.hook("session-end", "SessionEnd")
+        self.hook("SessionEnd")
         page.wait("$('talk-text').disabled")
         self.assertEqual(page.run("[$('talk-locked').innerText, $('talk-send').disabled, $('talk-text').value, $('talk-arm').checkVisibility()]"),
                          ["Hãy mở Claude Code ở dự án này để nhắn điều phối.", True, "viết dở", False])
@@ -1821,6 +1828,331 @@ class PageCase(CommandCase):
                                       ".map((node) => node.className || node.id)"), [], width)
             self.assertTrue(page.run("document.documentElement.scrollWidth <= innerWidth"), width)
         self.assertNotEqual(page.run("getComputedStyle($('talk-label')).color"), light)
+
+
+    # --- what the sessions are doing ---
+
+    def see_activity(self, page):
+        page.run("$('tab-activity').click()")
+        self.assertEqual(page.run("[$('panel-activity').hidden, $('panel-open').hidden, $('tab-activity').getAttribute('aria-selected')]"),
+                         [False, True, "true"])
+
+    def rows(self, page):
+        """The lines of the timeline, each without its time."""
+        rows = page.run(ACT_ROWS)
+        for row in rows:
+            self.assertRegex(row, r"^\d\d:\d\d:\d\d ")
+        return [row[9:] for row in rows]
+
+    def test_the_activity_of_a_session_line_by_line(self):
+        page = self.open_page()
+        self.hook("UserPromptSubmit", prompt="Sửa lỗi đăng nhập " + SCRIPT)
+        self.hook("PreToolUse", **BASH)
+        page.wait("[...activity.actors.values()].some((kept) => kept.list.length === 2)")
+        # Nothing is built while nobody looks at the tab.
+        self.assertEqual(page.run("[$('activity-log').childElementCount, $('activity-rail').childElementCount]"), [0, 0])
+        self.see_activity(page)
+        self.assertEqual(self.rows(page), ["Điều phối Bạn gõ Sửa lỗi đăng nhập " + SCRIPT, "Điều phối Bash · đang chạy npm test"])
+        self.assertEqual(page.run(ACTORS), ["Điều phối đang chạy: npm test (dưới 1 phút)"])
+        self.assertEqual(page.run("[$('activity-title').textContent, $('activity-filter').hidden, $('activity-end').hidden, "
+                                  "$('activity-log').getAttribute('role'), $('activity-log').getAttribute('aria-live')]"),
+                         ["Hoạt động của shop · mọi phiên", True, True, "log", "off"])
+        self.assertRegex(page.run("$('activity-since').textContent"), r"^Hoạt động chỉ được giữ từ lúc trang bắt đầu chạy \(\d\d:\d\d\)\.$")
+        shown = page.run("$('panel-activity').innerText")
+        self.assertIn("Không thấy được: suy nghĩ của Claude, chữ Claude viết giữa các lần gọi tool, cửa sổ Claude Code chưa dùng plugin trong "
+                      "dự án này, và mọi thứ xảy ra lúc trang không chạy.", shown)
+        self.assertIn("mật khẩu hay token có dạng lạ vẫn có thể hiện ra ở đây", shown)
+        self.assertIn("Chương trình khác trên máy này cũng gửi được dòng vào đây. Đừng coi một dòng ở tab này là bằng chứng rằng Claude đã "
+                      "làm việc đó.", shown)
+
+        # A call and how it ended are one line. The line stays open and keeps the keyboard; a line that says the same as
+        # before is left alone, with what the user selected in it.
+        page.run("document.querySelectorAll('#activity-log summary')[1].focus()")
+        page.key("Enter")
+        page.wait("document.querySelectorAll('#activity-log details')[1].open")
+        page.run("getSelection().selectAllChildren(document.querySelector('#activity-log .act-title'))")
+        self.hook("PostToolUse", duration_ms=1500, tool_response={"stdout": "ok\n" + "x" * 3000, "stderr": ""}, **BASH)
+        page.wait(ACT_ROWS + "[1].includes('xong')")
+        self.assertEqual(self.rows(page)[1:], ["Điều phối Bash · xong npm test"])
+        self.assertEqual(page.run("[document.querySelectorAll('#activity-log details')[1].open, "
+                                  "document.activeElement === document.querySelectorAll('#activity-log summary')[1], String(getSelection())]"),
+                         [True, True, "Sửa lỗi đăng nhập " + SCRIPT])
+        detail = page.run("document.querySelector('#activity-log details[open] .act-detail').innerText")
+        for part in ("Thời gian chạy: 2 giây", "command", "npm test", "stdout", "ok", "đã cắt 1003 ký tự"):
+            self.assertIn(part, detail)
+        self.assertNotIn("stderr", detail)
+
+        # What a subagent does stands under its session with its name; what went wrong says so in words.
+        self.hook("PostToolUseFailure", tool_name="Bash", tool_input={"command": "echo " + GITHUB_TOKEN}, tool_use_id="toolu_02",
+                  error="Exit code 1", agent_id="a1", agent_type="reviewer")
+        page.wait(ACT_ROWS + ".length === 3")
+        self.assertEqual(self.rows(page)[2], "Điều phối · reviewer Bash · lỗi echo [đã che]")
+        self.assertEqual(page.run("[...document.querySelectorAll('#activity-log details')].map((row) => row.classList.contains('is-bad'))"),
+                         [False, False, True])
+        self.assertNotIn(GITHUB_TOKEN, page.run("document.body.innerText + JSON.stringify([...activity.actors.values()])"))
+
+        # The turn ends while a call never told how it ended, and something still runs in the background.
+        self.hook("PreToolUse", tool_name="Bash", tool_input={"command": "sleep 99"}, tool_use_id="toolu_03")
+        page.wait(ACTORS + "[0] === 'Điều phối đang chạy: sleep 99 (dưới 1 phút)'")
+        self.hook("Stop", last_assistant_message="Xong rồi.", background_tasks=[{"id": "b1"}])
+        page.wait(ACT_ROWS + ".length === 5")
+        self.assertEqual(self.rows(page)[3:], ["Điều phối Bash · không thấy kết quả sleep 99", "Điều phối Cuối lượt Xong rồi."])
+        self.assertEqual(page.run(ACTORS), ["Điều phối đã xong lượt, còn 1 việc nền"])
+        self.hook("PermissionDenied", tool_name="Bash", tool_input={"command": "rm -rf build"}, tool_use_id="toolu_04", reason="Không an toàn")
+        self.hook("StopFailure", error="rate_limit", error_details="429")
+        self.hook("Notification", message="Claude needs your permission to use Bash")
+        page.wait(ACTORS + "[0] === 'Điều phối đang chờ bạn cho phép'")
+        self.assertEqual(self.rows(page)[5:], ["Điều phối Bash · bị chế độ tự động từ chối rm -rf build", "Điều phối Lượt hỏng rate_limit",
+                                               "Điều phối Chờ cho phép Claude needs your permission to use Bash"])
+        self.assertFalse(page.run("Boolean(document.querySelector('main b')) || document.title.includes('hỏng')"))
+        # Nothing on the tab acts on a session: the only buttons are those that choose what is shown.
+        self.assertEqual(page.run("[...$('panel-activity').querySelectorAll('button, input, textarea, a')].map((node) => node.id || node.className)"),
+                         ["act-actor", "activity-end"])
+
+    def test_the_sessions_of_a_project_and_what_each_is_doing(self):
+        page = self.open_page()
+        self.see_activity(page)
+        self.assertEqual(page.run(ACTORS), ["Điều phối " + SILENT])  # the page knows it, and no event of it ever came
+        self.assertEqual(page.run("[$('activity-empty').textContent, $('activity-log').hidden]"), ["Chưa có hoạt động nào được ghi lại.", True])
+        other = {"env": {"CLAUDE_CODE_SESSION_ID": "s2"}}
+        page.run("document.querySelector('.act-actor').focus()")
+        self.orc("start", **other)
+        page.wait(ACTORS + ".length === 2")
+        # The list was built anew around the session that has the keyboard.
+        self.assertTrue(page.run("document.activeElement === document.querySelector('.act-actor')"))
+        heading = page.run("getSelection().selectAllChildren(document.querySelector('.act-project h2')); String(getSelection())")
+        self.assertEqual(heading, "shop")
+        self.hook("UserPromptSubmit", prompt="của cửa sổ hai", **other)
+        self.hook("UserPromptSubmit", prompt="của cửa sổ một")
+        page.wait(ACT_ROWS + ".length === 2")
+        self.assertEqual(page.run(ACTORS), ["Điều phối · cửa sổ 1 đang chạy (dưới 1 phút)", "Điều phối · cửa sổ 2 đang chạy (dưới 1 phút)"])
+        self.assertEqual(page.run("String(getSelection())"), heading)  # only what the sessions do changed: the list itself is left alone
+        self.assertEqual(self.rows(page), ["Điều phối · cửa sổ 2 Bạn gõ của cửa sổ hai", "Điều phối · cửa sổ 1 Bạn gõ của cửa sổ một"])
+
+        # A session is a button: it narrows the timeline to itself, and widens it again. With the keyboard.
+        buttons = "[...document.querySelectorAll('.act-actor')]"
+        page.run(buttons + "[1].focus()")
+        page.key("Enter")
+        self.assertEqual(self.rows(page), ["Điều phối · cửa sổ 2 Bạn gõ của cửa sổ hai"])
+        self.assertEqual(page.run("[$('activity-title').textContent, %s.map((node) => node.getAttribute('aria-pressed')), "
+                                  "document.activeElement === %s[1]]" % (buttons, buttons)),
+                         ["Hoạt động của shop · Điều phối · cửa sổ 2", ["false", "true"], True])
+        self.hook("UserPromptSubmit", prompt="lại của cửa sổ một")
+        self.hook("Stop", last_assistant_message="Xong.", **other)
+        page.wait(ACT_ROWS + ".length === 2")
+        self.assertEqual(self.rows(page)[1], "Điều phối · cửa sổ 2 Cuối lượt Xong.")
+        self.assertEqual(page.run("document.activeElement === %s[1]" % buttons), True)  # its line changed; the focus stays on it
+        page.key(" ")
+        self.assertEqual(len(self.rows(page)), 4)
+        self.assertEqual(page.run("[$('activity-title').textContent, %s.map((node) => node.getAttribute('aria-pressed'))]" % buttons),
+                         ["Hoạt động của shop · mọi phiên", ["false", "false"]])
+
+        # A window that closes; workers come after the windows; a session that ended long ago leaves, as on the server.
+        self.hook("SessionEnd", reason="other", **other)
+        page.wait(ACTORS + ".some((line) => line.endsWith('đã đóng'))")
+        self.assertEqual(page.run(ACTORS), ["Điều phối đang chạy (dưới 1 phút)", "Điều phối · cửa sổ 2 đã đóng"])
+        page.run(WITH_CLOCK)
+        page.run("""receiveActivity({ type: "activity", epoch: activity.epoch, seq: activity.seq, reset: false, since: activity.since, events: [], actors: [
+          { key: "w2", project: place.project, kind: "worker", window: null, worker: "worker-2", state: "running", doing: "npm run build",
+            since: Date.now() / 1000 - 125, background: 0, sends: true },
+          { key: "w10", project: place.project, kind: "worker", window: null, worker: "worker-10", state: "idle", doing: null,
+            since: Date.now() / 1000, background: 0, sends: true },
+          { key: "w1", project: place.project, kind: "worker", window: null, worker: "worker-1", state: "ended", doing: null,
+            since: Date.now() / 1000 - 29 * 60, background: 0, sends: false }] }, false)""")
+        self.assertEqual(page.run(ACTORS), ["Điều phối đang chạy (dưới 1 phút)", "Điều phối · cửa sổ 2 đã đóng", "worker-1 đã đóng",
+                                            "worker-2 đang chạy: npm run build (2 phút)", "worker-10 đã xong lượt"])
+        names = "[...document.querySelectorAll('.act-name')].map((node) => node.textContent)"
+        page.run("later(61 * 1000); showActivity()")
+        self.assertEqual(page.run(names), ["Điều phối", "Điều phối · cửa sổ 2", "worker-2", "worker-10"])
+        page.run("later(30 * 60 * 1000); showActivity()")
+        self.assertEqual(page.run(names), ["Điều phối", "worker-2", "worker-10"])
+        self.assertEqual(len(self.rows(page)), 2)  # what the window that closed did went with it
+
+    def test_a_session_of_which_nothing_was_heard_for_long(self):
+        """Nobody tells the page when the user stops a turn with Esc. After a quarter of an hour without a word of a session
+        that runs, the server marks it, and its line says since when nothing was heard and what was known last."""
+        page = self.open_page()
+        self.hook("PreToolUse", **BASH)
+        self.see_activity(page)
+        page.wait(ACTORS + "[0] === 'Điều phối đang chạy: npm test (dưới 1 phút)'")
+        self.assertEqual(page.run("[...activity.actors.values()].map((kept) => [kept.actor.quiet, typeof kept.actor.heard])"), [[False, "number"]])
+        # Ten past ten last night: read the next morning, the hour alone would look like this morning's.
+        def ten_past_ten(days_ago):
+            return page.run("(() => { const day = new Date(); day.setDate(day.getDate() - %d); return day.setHours(22, 10, 0, 0) / 1000; })()" % days_ago)
+        heard, since = ten_past_ten(1), "22:10 hôm qua"
+
+        def line(**known):
+            """The line of the session after the server said this of it."""
+            page.run("""(() => { const { actor } = [...activity.actors.values()][0];
+              receiveActivity({ type: "activity", epoch: activity.epoch, seq: activity.seq, reset: false, since: activity.since, events: [],
+                                actors: [{ ...actor, ...%s }] }, false); })()""" % json.dumps(known))
+            return page.run("[%s[0], document.querySelector('.act-status').title]" % ACTORS)
+        told = "Có thể lượt đã bị dừng bằng Esc, hoặc một lệnh đang chạy rất lâu."
+        self.assertEqual(line(quiet=True, heard=heard), ["Điều phối không thấy gì từ %s · lần cuối: đang chạy npm test" % since, told])
+        self.assertEqual(page.run("document.querySelector('.act-status code').textContent"), "npm test")
+        self.assertEqual(line(quiet=True, heard=heard, doing=None), ["Điều phối không thấy gì từ %s · lần cuối: đang chạy" % since, told])
+        self.assertEqual(line(quiet=True, heard=heard, doing=None, state="waiting_permission"),
+                         ["Điều phối không thấy gì từ %s · lần cuối: đang chờ bạn cho phép" % since, told])
+        midnight = page.run("new Date().setHours(0, 0, 0, 0) / 1000")
+        self.assertEqual(line(quiet=True, heard=midnight, state="running")[0], "Điều phối không thấy gì từ 00:00 hôm nay · lần cuối: đang chạy")
+        self.assertRegex(line(quiet=True, heard=ten_past_ten(3))[0],
+                         r"^Điều phối không thấy gì từ 22:10 ngày \d+/\d+/\d{4} · lần cuối: đang chạy$")
+        # A session that ended or whose turn is over is never marked; were it, the line would say what is known for sure.
+        self.assertEqual(line(quiet=True, heard=heard, doing=None, state="ended"), ["Điều phối đã đóng", ""])
+        # The next word of the session takes the mark away.
+        self.assertEqual(line(quiet=False, heard=time.time(), doing="npm test", state="running"),
+                         ["Điều phối đang chạy: npm test (dưới 1 phút)", ""])
+        self.hook("PostToolUse", duration_ms=5, tool_response={"stdout": "ok", "stderr": ""}, **BASH)
+        page.wait(ACTORS + "[0] === 'Điều phối đang chạy (dưới 1 phút)'")
+
+    def test_the_timeline_follows_its_end_and_keeps_what_the_server_keeps(self):
+        page = self.open_page()
+        page.size(1280, 800)
+        self.see_activity(page)
+        for number in range(40):
+            self.hook("UserPromptSubmit", prompt="câu %d" % number)
+        page.wait(ACT_ROWS + ".length === 40")
+        self.assertEqual(page.run("[%s < 2, $('activity-end').checkVisibility()]" % TO_END), [True, False])
+        # On a normal screen the timeline scrolls on its own, and what the tab says below it stays in view.
+        self.assertTrue(page.run("document.querySelectorAll('.act-note').length === 3 && "
+                                 "[...document.querySelectorAll('.act-note')].every((note) => note.getBoundingClientRect().bottom <= innerHeight) && "
+                                 "$('activity-log').scrollHeight > $('activity-log').clientHeight && document.documentElement.scrollHeight <= innerHeight"))
+        # A line that opens pushes the end away without anything being scrolled: the button is there at once, not with the
+        # next tick of the clock.
+        newest = "document.querySelector('#activity-log > details:last-child > summary').click()"
+        page.run("pause(300)")  # the timeline has told that it moved to its end: what follows is not the answer to that
+        page.run(newest)
+        self.assertTrue(page.run("pause(300).then(() => $('activity-end').checkVisibility())"))
+        page.run(newest + "; $('activity-log').scrollTop = $('activity-log').scrollHeight")
+        page.wait("!$('activity-end').checkVisibility()")
+        page.run("$('activity-log').scrollTop = 0")  # the user reads something earlier: nothing moves under his eyes
+        page.wait("$('activity-end').checkVisibility()")
+        self.hook("UserPromptSubmit", prompt="câu 40")
+        page.wait(ACT_ROWS + ".length === 41")
+        self.assertEqual(page.run("[$('activity-log').scrollTop, $('activity-end').checkVisibility()]"), [0, True])
+        page.run("$('activity-end').focus()")
+        page.key("Enter")
+        page.wait("!$('activity-end').checkVisibility()")
+        self.assertEqual(page.run("[%s < 2, document.activeElement.id]" % TO_END), [True, "activity-log"])
+        self.hook("UserPromptSubmit", prompt="câu 41")
+        page.wait(ACT_ROWS + ".length === 42")
+        self.assertLess(page.run(TO_END), 2)
+        page.run("document.querySelector('#activity-log > details:last-child > summary').click()")  # he reads the newest line: it stays where it is
+        page.wait("$('activity-end').checkVisibility()")
+        top = "Math.round(document.querySelector('#activity-log > details[open]').getBoundingClientRect().top)"
+        before = page.run(top)
+        self.hook("UserPromptSubmit", prompt="câu 42")
+        page.wait(ACT_ROWS + ".length === 43")
+        self.assertEqual(page.run(top), before)
+        # He looks at the questions and comes back: the tab opens at the newest, wherever he had been reading.
+        page.run("$('activity-log').scrollTop = 0; $('tab-open').click()")
+        self.see_activity(page)
+        self.assertEqual(page.run("[%s < 2, $('activity-end').checkVisibility()]" % TO_END), [True, False])
+
+        # So many lines of a session, as on the server.
+        for number in range(43, 310):
+            self.hook("UserPromptSubmit", prompt="câu %d" % number)
+        page.wait(ACT_ROWS + ".at(-1).endsWith('câu 309')")
+        rows = self.rows(page)
+        self.assertEqual((len(rows), rows[0]), (300, "Điều phối Bạn gõ câu 10"))
+        self.assertEqual(page.run("document.querySelector('#activity-log > details[open] .act-title').textContent"), "câu 41")
+
+        # And so much text of a session: a tab that saw everything keeps about what a new tab is told.
+        other = {"env": {"CLAUDE_CODE_SESSION_ID": "s2"}}
+        self.orc("start", **other)
+        for number in range(300):
+            self.hook("UserPromptSubmit", prompt="%03d " % number + "x" * 3996, **other)
+        page.wait(ACT_ROWS + ".at(-1).includes('Bạn gõ 299 x')")
+        count = "document.querySelectorAll('#activity-log > details').length"
+        new = self.tab_with_the_token(page)
+        self.see_activity(new)
+        new.wait(ACT_ROWS + ".at(-1)?.includes('Bạn gõ 299 x')")
+        kept, told = page.run(count) - 300, new.run(count) - 300
+        self.assertTrue(200 < told < 290, told)
+        self.assertLessEqual(abs(kept - told), 3, (kept, told))
+        self.assertEqual(new.run("[%s < 2, $('activity-end').checkVisibility()]" % TO_END), [True, False])  # a tab that opens begins at the end
+
+    def test_the_activity_of_several_projects(self):
+        game = self.second()
+        page = self.open_page()
+        self.orc("start", **game)
+        self.hook("UserPromptSubmit", prompt="của shop")
+        self.hook("UserPromptSubmit", prompt="của game", **game)
+        page.run("$('tab-open').focus()")
+        page.key("ArrowRight")
+        page.key("ArrowRight")
+        self.assertEqual(page.run("[document.activeElement.id, $('panel-activity').hidden, $('panel-done').hidden, $('tab-activity').tabIndex]"),
+                         ["tab-activity", False, True, 0])
+        page.wait(ACT_ROWS + ".length === 1")
+        self.assertEqual(self.rows(page), ["Điều phối Bạn gõ của shop"])
+        self.assertEqual(page.run("[...document.querySelectorAll('.act-project')].map((node) => node.innerText.replace(/\\s+/g, ' ').trim())"),
+                         ["shop Điều phối đang chạy (dưới 1 phút)", "game Điều phối đang chạy (dưới 1 phút)"])
+        choice = "[$('activity-filter').checkVisibility(), [...$('activity-project').options].map((option) => option.textContent), $('activity-project').selectedOptions[0]?.textContent]"
+        self.assertEqual(page.run(choice), [True, ["shop", "game"], "shop"])
+        page.run("$('activity-project').value = $('activity-project').options[1].value; $('activity-project').dispatchEvent(new Event('change'))")
+        self.assertEqual(self.rows(page), ["Điều phối Bạn gõ của game"])
+        self.assertEqual(page.run("$('activity-title').textContent"), "Hoạt động của game · mọi phiên")
+        page.run("document.querySelectorAll('.act-actor')[0].click()")  # a session of the other project brings its project along
+        self.assertEqual(self.rows(page), ["Điều phối Bạn gõ của shop"])
+        self.assertEqual(page.run("[$('activity-title').textContent, $('activity-project').selectedOptions[0].textContent]"),
+                         ["Hoạt động của shop · Điều phối", "shop"])
+        page.run("$('tab-activity').focus()")
+        page.key("ArrowRight")  # around to the first
+        self.assertEqual(page.run("[document.activeElement.id, $('panel-open').hidden]"), ["tab-open", False])
+        page.key("ArrowLeft")  # and back around to the last
+        self.assertEqual(page.run("[document.activeElement.id, $('panel-activity').hidden]"), ["tab-activity", False])
+
+        self.hook("SessionEnd", **game)  # nothing is open there, so the project leaves the page, and what it did goes with it
+        page.wait("document.querySelectorAll('.act-project').length === 1")
+        self.assertEqual(page.run("[[...activity.actors.values()].map((kept) => kept.actor.project === snapshot.projects[0].id), "
+                                  "$('activity-filter').checkVisibility()]"), [[True], False])
+        self.assertEqual(self.rows(page), ["Điều phối Bạn gõ của shop"])
+
+    def test_activity_is_kept_over_a_reload_and_not_by_the_next_server(self):
+        page = self.open_page()
+        self.hook("UserPromptSubmit", prompt="trước")
+        self.see_activity(page)
+        page.wait(ACT_ROWS + ".length === 1")
+        page.run("(() => { const real = receiveActivity; window.lines = []; "
+                 "receiveActivity = (message, isNew) => { lines.push([message.reset, message.events.length]); real(message, isNew); }; })()")
+        page.run("stream.abort()")  # the connection is lost for a moment: the page asks for what it has not seen, and gets that only
+        self.hook("UserPromptSubmit", prompt="trong lúc mất kết nối")
+        page.wait(ACT_ROWS + ".length === 2")
+        self.assertEqual(page.run("[...activity.actors.values()].map((kept) => kept.list.length)"), [2])
+        self.assertEqual(page.run("[lines.some(([reset]) => reset), lines.reduce((sum, [, events]) => sum + events, 0)]"), [False, 1])
+        self.reload(page)
+        self.see_activity(page)
+        page.wait(ACT_ROWS + ".length === 2")
+        self.assertEqual(self.rows(page), ["Điều phối Bạn gõ trước", "Điều phối Bạn gõ trong lúc mất kết nối"])
+        before = page.run("[activity.epoch, activity.since]")
+
+        self.hand_over()  # an update of the plugin: the next server has kept nothing
+        page.wait("connection === 'connected' && activity.epoch !== %s" % json.dumps(before[0]))
+        self.assertEqual(page.run("[%s, $('activity-empty').textContent, activity.since >= %r]" % (ACT_ROWS, before[1])),
+                         [[], "Chưa có hoạt động nào được ghi lại.", True])
+        page.wait(ACTORS + ".length === 1")
+        self.assertEqual(page.run(ACTORS), ["Điều phối " + SILENT])
+        self.hook("UserPromptSubmit", prompt="sau")
+        page.wait(ACT_ROWS + ".length === 1")
+        self.assertEqual(self.rows(page), ["Điều phối Bạn gõ sau"])
+
+    def test_the_activity_fits_on_a_narrow_dark_page(self):
+        page = self.open_page()
+        long = "Lưutiếntrình" * 40
+        self.hook("PostToolUse", tool_name="mcp__" + "x" * 80, tool_input={"command": long, "file_path": "/a/" + "b" * 300}, tool_use_id="toolu_01",
+                  tool_response=long * 3, agent_type="nguoi-kiem-tra" * 5)
+        self.hook("PreToolUse", tool_name="Bash", tool_input={"command": long}, tool_use_id="toolu_02")
+        self.see_activity(page)
+        page.wait(ACT_ROWS + ".length === 2")
+        page.run("for (const row of document.querySelectorAll('#activity-log > details')) row.open = true")
+        light = page.run("getComputedStyle($('activity-title')).color")
+        for width in (320, 767, 768, 1023, 1280, 1920):
+            page.size(width, 800, dark=True)
+            self.assertEqual(page.run("[...document.querySelectorAll('.tabs, .tabs *, #panel-activity, #panel-activity *')].filter((node) => { "
+                                      "const box = node.getBoundingClientRect(); return node.checkVisibility() && (box.right > innerWidth + 0.5 || box.width > innerWidth); })"
+                                      ".map((node) => node.className || node.id || node.tagName)"), [], width)
+            self.assertTrue(page.run("document.documentElement.scrollWidth <= innerWidth"), width)
+        self.assertNotEqual(page.run("getComputedStyle($('activity-title')).color"), light)
 
 
 def run_in_groups():

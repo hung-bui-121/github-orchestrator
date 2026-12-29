@@ -45,8 +45,7 @@ class ProjectsCase(CommandCase):
         return {entry["name"]: entry["ended"] for entry in self.page_state()["projects"]}
 
     def end(self, session, where):
-        data = {"hook_event_name": "SessionEnd", "session_id": session}
-        self.assertTrue(self.orc("session-end", stdin=json.dumps(data).encode(), **where)["running"])
+        self.assertEqual(self.hook_event("SessionEnd", where["cwd"], session_id=session), b"")
 
 
 class ProjectsTest(ProjectsCase):

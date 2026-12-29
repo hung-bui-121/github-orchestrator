@@ -5,6 +5,7 @@ import os
 import threading
 
 from ..core import OrcError
+from . import hookevents
 from .reportform import clean_names
 from .sessions import WAIT_LEASE_SECONDS, actor_key, left_behind, message_ownership, ownership
 from .store import HANDED, MESSAGE, already_taken, delivery_of, is_open_form, owner, was_read
@@ -22,6 +23,13 @@ WRITE_SECONDS = 10  # less than a command waits for its reply
 MESSAGE_UNHEARD_SECONDS = 60  # a message that nobody printed for so long gets a reason on the page
 REPOLL_SECONDS = 5            # a `wait` that got nothing asks again at once; without it for longer, nobody is listening
 RECENT_MESSAGES = 5           # so many messages that are done stay under the box of the page
+# What the hook of `Stop` is answered, see Hub._nudge: a code and never a text. hooks/orc-send.py has the sentence for
+# each, and prints nothing for an answer that is neither of them, so whoever answers in the place of this server tells
+# Claude nothing. Never the words of the user either: those reach Claude through `inbox wait` only.
+NUDGE_TO_WAIT = b"wait"       # a message waits and no `inbox wait` runs in the session
+NUDGE_TO_CLOSE = b"close %s"  # the session got these messages and never closed them: their ids, ascending, with commas
+NUDGE_IDS = 20                # so many ids in one answer; the smallest
+MAX_SESSION = 200             # a longer id of a session that the project does not know is none: it would be kept as it came
 
 # The parts a question may do without (holds, fields, files, show, submit) are left out when it does.
 OPEN_FIELDS = ("id", "text", "context", "issue", "kind", "worker", "holds", "options", "multi", "allow_text",
@@ -68,9 +76,10 @@ class Hub:
     `tell_pages(history=False)`: tells the pages and everybody who waits that something changed, see `publish`.
     """
 
-    def __init__(self, store, claim, sessions, changed, tell_pages, clock, over=False):
+    def __init__(self, store, claim, sessions, changed, tell_pages, clock, over=False, keep=lambda actor, facts, record: None):
+        """`keep`: takes what a session did for the activity tab, see activity.Activity.add; called with `changed` held."""
         self.store, self.claim, self.sessions = store, claim, sessions
-        self.changed, self.tell_pages, self.clock = changed, tell_pages, clock
+        self.changed, self.tell_pages, self.clock, self.keep = changed, tell_pages, clock, keep
         self.started_at = store.now()
         self.stopping = False
         self.replacing = False  # stopping, but a newer server takes over in a moment
@@ -82,6 +91,7 @@ class Hub:
         self.handed = {}        # message -> when a `wait` got it, until that `wait` says that it printed it
         self.pulling = set()    # messages that the user is taking back right now: on their way to the disk
         self.barred = {}        # message of a key that was taken away -> whether Claude has it; until the store says so
+        self.nudged = set()     # (why, message) for which a `Stop` hook has told Claude once
         # session -> {"polls": requests of a `wait` that are connected, "back_until": until when the next one is expected,
         # "takes_messages": what its newest `wait` said}
         self.hearing = {}
@@ -509,6 +519,78 @@ class Hub:
                     self.over = self.over or not self.sessions.table
                     self.publish()
             self._save_sessions()
+
+    # --- hooks of Claude Code ---
+
+    def hook(self, event, session, pid, data, dropped, secrets=()):
+        """One event of a hook, see hooks/orc-send.py. Returns the code that the hook is answered: nothing, but for a
+        turn that ends while a message waits, see NUDGE_TO_WAIT. Any window of Claude Code that is opened in the folder
+        sends its events here. Of one that is no session of this project only the reminder is kept, as before there was
+        an activity tab: that it waits for a permission, until it goes on."""
+        with self.changed:
+            known = self._known(session, pid)
+            stopping = self.stopping
+        if stopping or not session or (known is None and len(session) > MAX_SESSION):
+            return b""
+        reply = b""
+        if known is not None:
+            session, facts = known
+            record = hookevents.shape(event, data, dropped, secrets)  # without the lock: a large event takes a moment
+            with self.changed:
+                if self.stopping:
+                    return b""  # the next server may have read the files already
+                if record is not None:
+                    self.keep(actor_key(session), facts, record)
+                if event == "Stop" and facts["kind"] == "window" and not dropped:
+                    reply = self._nudge(session, data)  # of an event that the hook could not read it says nothing anyway
+        if event == "Notification":
+            cwd = data["cwd"] if isinstance(data.get("cwd"), str) else ""
+            self.notify(session, hookevents.name(cwd.replace("\\", "/").rstrip("/").rpartition("/")[2], secrets))
+        elif event in ("UserPromptSubmit", "Stop"):
+            self.clear(session)
+        elif event == "SessionEnd":
+            self.session_end(session, pid)
+        return reply
+
+    def actors(self):
+        """Who the activity tab can show now, see activity.Activity.know. Called with `changed` held."""
+        return ({actor_key(session): self._window(session).get("window") for session in self.windows},
+                [name for name, alive in self.team.alive.items() if alive])
+
+    def _known(self, session, pid):
+        """(the session as this project knows it, how the activity tab names it), or None. After /clear and --continue a
+        hook knows another id than the commands that ran before: then the process tells which window it is."""
+        if not session:
+            return None
+        worker = self.team.worker_with(session)
+        if worker:
+            return session, {"kind": "worker", "window": None, "worker": worker}
+        if not self.sessions.alive(session):
+            session = self.sessions.of_process(pid)
+        if session is None:
+            return None
+        return session, {"kind": "window", "window": self._window(session).get("window"), "worker": None}
+
+    def _nudge(self, session, data):
+        """The code for the `Stop` hook of a window, so that Claude does one more step, or nothing. A message that nobody
+        printed, while this session does not listen: run `inbox wait`. Else a message that it got and never closed: close
+        it. Each once per message, and never while Claude goes on because of a hook already."""
+        if data.get("stop_hook_active") is True:
+            return b""
+        now = self.clock()
+        mine = [m for m in self.store.messages() if not m.get("suspect") and not self._kept_back(m)]
+        self.nudged &= {(why, m["id"]) for m in mine for why in ("wait", "close")}
+        unheard = [m["id"] for m in mine if delivery_of(m) == "sent" and self._concerns(m, session)
+                   and not self._being_printed(m["id"], now) and ("wait", m["id"]) not in self.nudged]
+        unclosed = sorted(m["id"] for m in mine if delivery_of(m) in ("handed", "seen") and m.get("read_by") == session
+                          and ("close", m["id"]) not in self.nudged)[:NUDGE_IDS]
+        if unheard and not self._listening(session, now):
+            self.nudged.update(("wait", number) for number in unheard)
+            return NUDGE_TO_WAIT
+        if unclosed:
+            self.nudged.update(("close", number) for number in unclosed)
+            return NUDGE_TO_CLOSE % ",".join(str(number) for number in unclosed).encode("ascii")
+        return b""
 
     # --- page ---
 
