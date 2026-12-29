@@ -43,6 +43,7 @@ HIDDEN_CATEGORIES = frozenset(("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"))
 HIDDEN_MORE = ((0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180D), (0x180F, 0x180F), (0x2800, 0x2800),
                (0x3164, 0x3164), (0xFFA0, 0xFFA0), (0xFE00, 0xFE0F), (0xE0100, 0xE01EF))
 SHOWN = "\n\t "  # never hidden; nor is "\r" right before "\n"
+_BLANKS = re.compile(r"\s*")
 _ESCAPE = re.compile(r'''\\(["\\nrt])''')
 _ESCAPED = {'"': '"', "\\": "\\", "n": "\n", "r": "\r", "t": "\t"}
 # What a terminal takes for a colour or a movement: ESC [ ... and a last character, or ESC and one or two characters.
@@ -123,7 +124,7 @@ class _Cleaner:
         """One entry of `detail`. `key`: the name that an input gives the value. A value that only counts as a secret
         together with its name, like "password": "...", is masked as a whole: it is looked at as it would stand in JSON."""
         text = value if isinstance(value, str) else _compact(value)
-        if key is not None and _secret_by_name(key[:NAME[0]], text[:NAMED], isinstance(value, str)):
+        if key is not None and _secret_by_name(key[:NAME[0]], text, isinstance(value, str)):
             text = MASK
         if len(text) <= MASK_HEAD + MASK_TAIL:
             text, left_out = cut(self.safe(text), *limits)
@@ -151,11 +152,14 @@ def _compact(value):
     return _ESCAPE.sub(lambda found: _ESCAPED[found.group(1)], json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
 
-def _secret_by_name(key, head, quoted):
-    """A rule finds something that begins in the name and goes on into the value, in the line that the two make in JSON."""
+def _secret_by_name(key, text, quoted):
+    """A rule finds something that begins in the name and goes on into the value, in the line that the two make in JSON.
+    Of the value so much is looked at as NAMED says, from where it says something: a password is none the less a
+    password for a line break before it."""
     quote = '"' if quoted else ""
     named = '"%s": %s' % (key, quote)
-    line = (named + head).split("\n", 1)[0] + quote
+    start = _BLANKS.match(text).end()
+    line = (named + text[start:start + NAMED]).split("\n", 1)[0] + quote
     return any(found.start() < len(named) < found.end() for _, regex, _ in SHOWN_RULES for found in regex.finditer(line))
 
 

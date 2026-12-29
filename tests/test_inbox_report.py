@@ -411,7 +411,7 @@ class NamesFromGitHubTest(CommandCase):
         self.orc("start")
         waiting = self.waiting()
         report = self.page_state()["projects"][0]["report"]["id"]
-        client.connect(self.state).call("answer", {"id": report, "choices": [], "text": "", "files": [], "fields": WRITTEN})
+        self.at().call("answer", {"id": report, "choices": [], "text": "", "files": [], "fields": WRITTEN})
         self.assertEqual([answer["id"] for answer in self.finish(waiting)["answers"]], [report])
         for _ in range(2):
             self.assertTrue(self.orc("resolve", str(report), "--done")["ok"])
@@ -424,7 +424,7 @@ class NamesFromGitHubTest(CommandCase):
         self.assertEqual(self.assignees(), [])
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.root)
-        inbox, goes_on = client.connect(self.state), threading.Event()
+        inbox, goes_on = self.at(), threading.Event()
         self.addCleanup(goes_on.set)
         started = time.monotonic()
         with mock.patch.object(issuecmd, "people", side_effect=lambda *args: goes_on.wait(30)), \
@@ -476,7 +476,7 @@ class LiteCloneNamesTest(CommandCase):
         self.assertEqual([field["name"] for field in self.form()["fields"]], ["what", "expected", "steps", "environment", "severity"])
         waiting = self.waiting(cwd=self.lite)
         report = self.form()["id"]
-        client.connect(self.inbox_of(self.lite)).call("answer", {"id": report, "choices": [], "text": "", "files": [], "fields": WRITTEN})
+        self.at(self.lite).call("answer", {"id": report, "choices": [], "text": "", "files": [], "fields": WRITTEN})
         answer, = self.finish(waiting)["answers"]
         self.assertEqual((answer["id"], answer["answer"]["fields"]["what"]), (report, WRITTEN["what"]))
         self.assertTrue(self.orc("resolve", str(report), "--done", cwd=self.lite)["ok"])

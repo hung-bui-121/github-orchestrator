@@ -60,7 +60,7 @@ class MessageCommandTest(CommandCase):
         shown = self.fake_browser()
         self.orc("start")
         _, page = self.from_page("/api/sign-in", {"ticket": shown()[0].partition("#")[2]})
-        project = client.connect(self.state).project
+        project = self.at().project
         answer = os.path.join(self.folder, "trả lời.txt")
         with open(answer, "w", encoding="utf-8") as handle:
             handle.write("Đã làm xong.\n")

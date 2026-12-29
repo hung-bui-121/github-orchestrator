@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -22,18 +23,21 @@ import unittest
 from unittest import mock
 
 import helpers
+from orclib import VERSION
 from orclib.core import OrcError
-from orclib.inboxlib import client
+from orclib.inboxlib import client, proof
 from orclib.inboxlib.dashboard import Dashboard
 from orclib.inboxlib.hub import TICK_SECONDS
 from orclib.inboxlib.runfiles import INFO_NAME, LOCK_NAME, user_folder
-from orclib.inboxlib.server import Server
+from orclib.inboxlib.server import APP, Server
 
 REPO = os.path.dirname(helpers.TESTS_DIR)
 PLUGIN = os.path.join(REPO, "plugins", "github-orchestrator")
 ORC = os.path.join(helpers.SCRIPTS_DIR, "orc.py")
 FIRST_PROTOCOL_COMMIT = "6d17f5e"  # version 0.3.0, the last with one server per project
 VERSION_4_COMMIT = "cae3cb7"
+VERSION_6_COMMIT = "aa92006"  # 0.6.0, the last version that was released before the server had a key
+STAGE_2_COMMIT = "460ae6d"    # 0.7 before its server had a key, with the hooks that tell what Claude does
 PATIENCE_SECONDS = 20
 
 FIRST, SECOND, THIRD = 2, 3, 4  # ids of what is asked in a new project: 1 is its form for bug reports
@@ -75,6 +79,127 @@ def content_of(folder):
                     content = handle.read()
             found[path] = content, os.stat(path).st_mtime_ns
     return found
+
+
+class Asked:
+    """One request as a Stranger got it."""
+
+    def __init__(self, head, body):
+        self.line, *lines = head.decode("latin-1").split("\r\n")
+        self.method, self.path = self.line.split(" ")[:2]
+        self.headers = {name.lower(): value for name, _, value in (line.partition(": ") for line in lines)}
+        self.body = body
+
+    def header(self, name):
+        return self.headers.get(name.lower(), "")
+
+
+def answer_bytes(status, body, **headers):
+    """An answer as the server of the question page writes it."""
+    headers = dict({"Content_Type": "application/json; charset=utf-8", "Content_Length": len(body)}, **headers)
+    lines = ["%s: %s" % (name.replace("_", "-"), value) for name, value in headers.items()]
+    return ("HTTP/1.0 %d X\r\n%s\r\n\r\n" % (status, "\r\n".join(lines))).encode("latin-1") + body
+
+
+def proved(key, asked, status, said, **headers):
+    """The answer to `asked` with the proof that the holder of `key` owes for it: `said` (a dict) for these very bytes, as
+    the real server would. A greeting stays open when it asks for that."""
+    body = said if isinstance(said, bytes) else json.dumps(said, ensure_ascii=False).encode("utf-8")
+    nonce = asked.header("X-Orc-Nonce")
+    if asked.path == "/api/hello":
+        owed = proof.hello_proof(key, nonce, body)
+        if asked.header("Connection").lower() == "keep-alive":
+            headers = dict(headers, Connection="keep-alive")
+    else:
+        owed = proof.reply_proof(key, nonce, asked.method, asked.path, asked.header("X-Orc-Event"), asked.body, status, body)
+    return answer_bytes(status, body, X_Orc_Proof=owed, **headers)
+
+
+HELLO = {"app": APP, "version": VERSION, "protocol": 2}
+
+
+class Stranger:
+    """A program that listens where a command or a hook looks for the server of the question page, and writes down every
+    byte that reaches it: `received`, one entry for each connection, and `asked`, the requests among them.
+
+    `respond(asked)`: the bytes to send back, or None to close without a word. Without one it answers nothing. A
+    connection stays for the next request when the answer says "Connection: keep-alive", as the real server does after a
+    greeting. Pieces of bytes instead (a generator) are sent one after the other, as slowly as whoever makes them likes;
+    `sent` counts them. `port`: where to listen, for one that takes the place of a server that died."""
+
+    def __init__(self, respond=None, port=0):
+        self.respond = respond or (lambda asked: None)
+        self.received, self.asked, self.sent = [], [], 0
+        deadline = time.monotonic() + PATIENCE_SECONDS
+        while True:
+            try:
+                self.listener = socket.create_server(("127.0.0.1", port))
+                break
+            except OSError:  # the one that had the port is just ending
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.01)
+        self.port = self.listener.getsockname()[1]
+        self.connections = []
+        threading.Thread(target=self._listen, daemon=True).start()
+
+    def _listen(self):
+        while True:
+            try:
+                connection, _ = self.listener.accept()
+            except OSError:
+                return
+            self.connections.append(connection)
+            self.received.append(b"")
+            threading.Thread(target=self._serve, args=(connection, len(self.received) - 1), daemon=True).start()
+
+    def _serve(self, connection, number):
+        def more():
+            data = connection.recv(65536)
+            self.received[number] += data
+            return data
+        rest = b""
+        try:
+            connection.settimeout(PATIENCE_SECONDS)  # it may be closed already, with the test that is over
+            while True:
+                while b"\r\n\r\n" not in rest:
+                    data = more()
+                    if not data:
+                        return
+                    rest += data
+                head, _, rest = rest.partition(b"\r\n\r\n")
+                asked = Asked(head, b"")
+                length = int(asked.header("Content-Length") or 0)
+                while len(rest) < length:
+                    data = more()
+                    if not data:
+                        return
+                    rest += data
+                asked.body, rest = rest[:length], rest[length:]
+                self.asked.append(asked)
+                answer = self.respond(asked)
+                if answer is None:
+                    return
+                if not isinstance(answer, bytes):
+                    for piece in answer:
+                        connection.sendall(piece)
+                        self.sent += len(piece)
+                    return
+                connection.sendall(answer)
+                if b"\r\nConnection: keep-alive\r\n" not in answer.partition(b"\r\n\r\n")[0] + b"\r\n":
+                    return
+        except OSError:
+            pass
+        finally:
+            connection.close()
+
+    def close(self):
+        self.listener.close()
+        for connection in self.connections:
+            connection.close()
+
+    def all_bytes(self):
+        return b"".join(self.received)
 
 
 class Clock:
@@ -247,20 +372,32 @@ class CommandCase(unittest.TestCase):
         self.state = self.inbox_of(self.root)
         self.addCleanup(self.stop_server)
 
+    def running(self):
+        """The server of this test's user folder, found as a command finds it: by the file there and a greeting that the
+        server proves. None when there is none."""
+        return client.locate()[0]
+
+    def at(self, root=None):
+        """The same for talking about one project, which is open on that server; None when it is not."""
+        inbox = client.locate()[0]
+        return inbox and client._found(inbox, self.inbox_of(root or self.root))
+
     def stop_server(self):
         """Also one that was started for nothing and came up while the first was ending: it waits for a project."""
         def ended():
-            inbox = client.connect(self.user)
+            inbox, old = client.locate()
             if inbox:
                 with contextlib.suppress(OrcError):
                     inbox.call("stop", {})
+            if old:  # of a plugin from before the server had a key
+                client._retire(*old)
             try:
                 os.remove(os.path.join(self.user, "server.log"))  # Windows refuses as long as a server runs
             except PermissionError:
                 return False
             except OSError:
                 pass
-            return client.connect(self.user) is None
+            return client.locate() == (None, None)
         wait_until(ended)
         if os.path.isdir(self.user):
             client._wait_until_free(self.user)
@@ -314,7 +451,26 @@ class CommandCase(unittest.TestCase):
         return self.orc("ask", "--file", path, **options)
 
     def answer(self, question, text, root=None):
-        client.connect(self.inbox_of(root or self.root)).call("answer", {"id": question, "choices": [], "text": text})
+        if "hook_key" in self.info():
+            self.at(root).call("answer", {"id": question, "choices": [], "text": text})
+        else:
+            self.before_keys("answer", {"id": question, "choices": [], "text": text}, root)
+
+    def before_keys(self, path, body, root=None):
+        """What a server from before there were keys answers. It can prove nothing, so no command of this version talks to
+        it; a test asks it as its own commands do, through the pointer of the project."""
+        pointer = self.info(self.inbox_of(root or self.root))
+        token, _, project = pointer["token"].partition(".")
+        connection = http.client.HTTPConnection("127.0.0.1", pointer["port"], timeout=10)
+        try:
+            connection.request("POST", "/api/" + path, json.dumps(dict(body, project=project)).encode("utf-8"),
+                               {client.TOKEN_HEADER: token, "Content-Type": "application/json"})
+            response = connection.getresponse()
+            data = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(response.status, 200, data.get("error"))
+            return data
+        finally:
+            connection.close()
 
     def info(self, folder=None):
         """server.json of the user's folder, or the pointer in another one."""
@@ -326,6 +482,12 @@ class CommandCase(unittest.TestCase):
         process = self.popen("wait", **options)
         time.sleep(0.6)
         self.assertIsNone(process.poll())
+        return process
+
+    def listening(self, **options):
+        """A `wait` that the server has heard, however busy the machine is."""
+        process = self.popen("wait", **options)
+        wait_until(lambda: any(window["listening"] for project in self.page_state()["projects"] for window in project["windows"]))
         return process
 
     def page_state(self, port=None, token=None):
@@ -370,22 +532,29 @@ class CommandCase(unittest.TestCase):
             connection.close()
 
     def hook_event(self, event, root=None, **data):
-        """What hooks/orc-send.py sends for one event of a Claude Code hook in this project; returns what the hook prints.
-        The hook script itself is run by test_hook_sender and test_inbox_commands."""
-        pointer = self.info(self.inbox_of(root or self.root))
-        connection = http.client.HTTPConnection("127.0.0.1", pointer["port"], timeout=10)
+        """What hooks/orc-send.py sends for one event of a Claude Code hook in this project: to the server that the user's
+        folder names, signed with the key there; the pointer of the project says under which id the page has it. Returns
+        the code that the hook is answered, which came with the proof for this event. The hook script itself is run by
+        test_hook_sender and test_inbox_commands."""
+        info = self.info()
+        project = self.info(self.inbox_of(root or self.root))["token"].partition(".")[2]
+        body, nonce = json.dumps(dict({"session_id": "s1"}, **data)).encode("utf-8"), proof.new_nonce()
+        connection = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=10)
         try:
-            connection.request("POST", "/api/hook", json.dumps(dict({"session_id": "s1"}, **data)).encode("utf-8"),
-                               {client.TOKEN_HEADER: pointer["token"], "X-Orc-Event": event})
+            connection.request("POST", "/api/hook", body, {
+                client.TOKEN_HEADER: "%s.%s" % (info["token"], project), "X-Orc-Event": event, "X-Orc-Nonce": nonce,
+                "X-Orc-Sign": proof.event_sign(info["hook_key"], nonce, event, project, "", "", "", body)})
             response = connection.getresponse()
-            self.assertEqual(response.status, 200)
-            return response.read()
+            code = response.read()
+            owed = proof.reply_proof(info["hook_key"], nonce, "POST", "/api/hook", event, body, 200, code)
+            self.assertEqual((response.status, proof.same(response.getheader("X-Orc-Proof"), owed)), (200, True))
+            return code
         finally:
             connection.close()
 
     def kill_server(self):
         os.kill(self.info()["pid"], 9)
-        wait_until(lambda: client.connect(self.user) is None)
+        wait_until(lambda: self.running() is None)
 
     def claude(self):
         """A process that stands for a running Claude."""

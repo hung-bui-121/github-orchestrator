@@ -11,7 +11,7 @@ from unittest import mock
 
 from inbox_case import BoardCase, HttpCase, content_of
 from orclib import teamstate
-from orclib.inboxlib import activity, hookevents, server
+from orclib.inboxlib import activity, hookevents, proof, server
 from orclib.inboxlib.activity import ENDED_SECONDS, EVENTS_PER_ACTOR, QUIET_SECONDS, RECORD_BYTES, Activity
 from orclib.inboxlib.dashboard import ACTIVITY_LINE_EVENTS, HEARTBEAT_SECONDS
 from orclib.inboxlib.hub import ATTENTION_SECONDS
@@ -496,14 +496,15 @@ class HookTest(HookCase):
         self.assertEqual(self.board.open_control_page(), "opened")
         waiting_ticket = self.addresses[-1].partition("#")[2]
         self.board.address["token"] = "Zq3" * 11
-        secrets = [GITHUB_TOKEN, self.board.address["token"], key, ticket, waiting_ticket]
+        self.board.hook_key = "0f1e2d3c" * 8  # as server.Server gives it: the key by which the server proves itself
+        secrets = [GITHUB_TOKEN, self.board.address["token"], key, ticket, waiting_ticket, self.board.hook_key]
         text = "curl " + " ".join("-H 'x: %s'" % secret for secret in secrets)
         self.hook("PostToolUse", **dict(BASH, tool_input={"command": text}, tool_response={"stdout": text}))
         self.hook("UserPromptSubmit", prompt=text)
         kept = json.dumps(self.kept(), ensure_ascii=False)
         for secret in secrets:
             self.assertNotIn(secret, kept)
-        self.assertEqual(self.kept()[2][1]["title"], "curl " + " ".join(["-H 'x: %s'" % MASK] * 5))
+        self.assertEqual(self.kept()[2][1]["title"], "curl " + " ".join(["-H 'x: %s'" % MASK] * 6))
         self.hook("PreToolUse", **dict(BASH, tool_use_id="toolu_02", tool_input={"command": "echo " + GITHUB_TOKEN}))
         self.assertEqual(self.kept()[1][0]["doing"], "echo " + MASK)
 
@@ -709,12 +710,29 @@ class RouteTest(HttpCase):
         super().setUp()
         self.board.register(self.details(), "a")
 
-    def send(self, event="UserPromptSubmit", body=None, token=None, session="a", **headers):
-        """(status, body, headers) of the answer."""
+    def send(self, event="UserPromptSubmit", body=None, token=None, session="a", then=None, **headers):
+        """(status, body, its length as the answer says it) of the answer; `self.answered` has its headers. The event is
+        signed as hooks/orc-send.py signs it. `then`: what is changed after that, on the way: headers (None takes one
+        out, a function gets what was sent) and "body"."""
         body = json.dumps({"session_id": session, "prompt": "Sửa lỗi"}).encode() if body is None else body
-        sent = dict({"X_Orc_Token": "%s.%s" % (self.server.token, self.shop) if token is None else token, "X_Orc_Event": event}, **headers)
-        _, response = self.open_url("POST", "/api/hook", body, **sent)
-        return response.status, response.read(), response.getheader("Content-Length")
+        token = "%s.%s" % (self.server.token, self.shop) if token is None else token
+        sent = dict({"X_Orc_Token": token, "X_Orc_Event": event}, **headers)
+        self.nonce = proof.new_nonce()
+        sent.update(X_Orc_Nonce=self.nonce, X_Orc_Sign=self.sign(self.nonce, event, token.partition(".")[2], sent.get("X_Orc_Session", ""),
+                                                                 sent.get("X_Orc_Pid", ""), sent.get("X_Orc_Dropped", ""), body))
+        then = dict(then or {})
+        changed = then.pop("body", body)
+        sent.update({name: value(sent.get(name)) if callable(value) else value for name, value in then.items()})
+        _, self.answered = self.open_url("POST", "/api/hook", changed, **sent)
+        return self.answered.status, self.answered.read(), self.answered.getheader("Content-Length")
+
+    def sign(self, nonce, event, project, session, pid, dropped, body, key=None):
+        return proof.event_sign(key or self.server.hook_key, nonce, event, project, session, pid, dropped, body)
+
+    def proved(self, event, body, code):
+        """The answer came with the proof that the server owes for this event and this code."""
+        owed = proof.reply_proof(self.server.hook_key, self.nonce, "POST", "/api/hook", event, body, 200, code)
+        return proof.same(self.answered.getheader("X-Orc-Proof"), owed)
 
     def titles(self):
         with self.board.changed:
@@ -726,6 +744,70 @@ class RouteTest(HttpCase):
         self.assertEqual(pointer["token"], "t.%s" % self.shop)  # as BoardCase gives the address: "<token>.<project>"
         self.assertEqual(self.send(), (200, b"", "0"))
         self.assertEqual(self.titles(), ["Sửa lỗi"])
+        self.assertTrue(self.proved("UserPromptSubmit", json.dumps({"session_id": "a", "prompt": "Sửa lỗi"}).encode(), b""))
+
+    def test_an_event_that_the_hook_of_this_user_did_not_sign_changes_nothing(self):
+        """Every session, and every program that reads the folder of the project, has the token of the pointer. The key is
+        in the folder of the user. Without it: no record, no session on the tab, no reminder set or taken away, and the
+        reminder that a message waits is not used up."""
+        cafe = self.open("cafe")
+        self.hub.send_message("xoá nhánh thử nghiệm", None, "")
+        stop = json.dumps({"session_id": "a", "stop_hook_active": False}).encode()
+        asks = json.dumps({"session_id": "a", "message": "Claude needs your permission to use Bash", "notification_type": "permission_prompt"}).encode()
+        new = json.dumps({"session_id": "nobody yet", "prompt": "Sửa lỗi"}).encode()
+        short, other = proof.new_nonce()[:-1], "5c" * 32
+        shop_token = "%s.%s" % (self.server.token, self.shop)
+
+        def flipped(value):
+            return value[:-1] + ("0" if value[-1] != "0" else "1")
+
+        def seen():
+            with self.board.changed:
+                actors = self.board.activity.since("")[1]
+            return self.titles(), json.dumps(actors, sort_keys=True), json.dumps(self.state(), sort_keys=True)
+
+        before = seen()
+        forged = {
+            "not signed, as a plugin from before the key sends": {"then": {"X_Orc_Nonce": None, "X_Orc_Sign": None}},
+            "a number and no signature": {"then": {"X_Orc_Sign": None}},
+            "a signature and no number": {"then": {"X_Orc_Nonce": None}},
+            "an empty signature": {"then": {"X_Orc_Sign": ""}},
+            "one sign of it is wrong": {"then": {"X_Orc_Sign": flipped}},
+            "in capitals": {"then": {"X_Orc_Sign": str.upper}},
+            "by another key": {"then": {"X_Orc_Sign": lambda _: self.sign(self.nonce, "Stop", self.shop, "", "", "", stop, key=other)}},
+            "by the token in the place of the key": {"then": {"X_Orc_Sign": lambda _: self.sign(
+                self.nonce, "Stop", self.shop, "", "", "", stop, key=self.server.token.ljust(64, "0")[:64])}},
+            "the number changed": {"then": {"X_Orc_Nonce": proof.new_nonce()}},
+            "a number that is none, signed": {"then": {"X_Orc_Nonce": short, "X_Orc_Sign": self.sign(short, "Stop", self.shop, "", "", "", stop)}},
+            "a number in capitals, signed": {"then": {"X_Orc_Nonce": "AB" * 16, "X_Orc_Sign": self.sign("AB" * 16, "Stop", self.shop, "", "", "", stop)}},
+            "the proof of an answer in the place of a signature": {"then": {"X_Orc_Sign": lambda _: proof.reply_proof(
+                self.server.hook_key, self.nonce, "POST", "/api/hook", "Stop", stop, 200, b"")}},
+            "the name of the event changed": {"event": "SubagentStop", "then": {"X_Orc_Event": "Stop"}},
+            "the event changed": {"then": {"body": stop.replace(b"false", b"null ")}},
+            "one byte more": {"then": {"body": stop + b" "}},
+            "another event": {"then": {"body": asks}, "event": "Notification"},
+            "of a session that the page does not know": {"then": {"body": new}, "event": "UserPromptSubmit"},
+            "the session of the header changed": {"X_Orc_Session": "a", "then": {"X_Orc_Session": "b"}},
+            "a session of the header added": {"body": b"{}", "then": {"X_Orc_Session": "a"}},
+            "a session of the header taken away": {"body": b"{}", "X_Orc_Session": "a", "then": {"X_Orc_Session": None}},
+            "the process changed": {"X_Orc_Pid": "10", "then": {"X_Orc_Pid": "11"}},
+            "a process added": {"then": {"X_Orc_Pid": "10"}},
+            "for another project of the same page": {"token": "%s.%s" % (self.server.token, cafe), "then": {"X_Orc_Token": shop_token}},
+            "of this project, sent as another's": {"then": {"X_Orc_Token": "%s.%s" % (self.server.token, cafe)}},
+            "said to be too large to send": {"then": {"X_Orc_Dropped": "1"}},
+            "said to be whole": {"body": b"", "X_Orc_Dropped": "1", "then": {"X_Orc_Dropped": None, "body": stop}},
+        }
+        log = io.StringIO()
+        with mock.patch("sys.stderr", log):
+            for name, how in forged.items():
+                sent = dict({"event": "Stop", "body": stop}, **how)
+                self.assertEqual(self.send(**sent), (200, b"", "0"), name)
+                self.assertIsNone(self.answered.getheader("X-Orc-Proof"), name)
+        self.assertEqual((seen() == before, log.getvalue()), (True, ""))
+        # The hook of the user, right after: its `Stop` is still told that a message waits.
+        self.assertEqual(self.send("Stop", body=stop), (200, b"wait", "4"))
+        self.assertTrue(self.proved("Stop", stop, b"wait"))
+        self.assertEqual(self.send("Stop", body=stop), (200, b"", "0"))  # once
 
     def test_the_session_and_the_process_of_the_headers(self):
         self.board.hub(self.shop).sessions.table["a"] = {"pid": 10, "stamp": "s10"}
@@ -779,9 +861,8 @@ class RouteTest(HttpCase):
             status, body, length = self.send("Stop", body=b'{"session_id": "a", "stop_hook_active": false}', X_Orc_Pid="10")
         self.assertEqual((status, body, length), (200, b"close 3,7", "9"))
         hook.assert_called_once_with(self.shop, "Stop", "a", 10, {"session_id": "a", "stop_hook_active": False}, False)
-        _, response = self.open_url("POST", "/api/hook", b"{}", X_Orc_Token="%s.%s" % (self.server.token, self.shop), X_Orc_Event="Stop")
-        self.assertEqual((response.getheader("Content-Type"), response.getheader("Content-Length"), response.read()),
-                         ("text/plain; charset=utf-8", "0", b""))
+        self.assertEqual(self.send("Stop", body=b"{}"), (200, b"", "0"))
+        self.assertEqual((self.answered.getheader("Content-Type"), self.proved("Stop", b"{}", b"")), ("text/plain; charset=utf-8", True))
 
     def test_an_error_is_never_printed_by_a_hook(self):
         self.board.stop()

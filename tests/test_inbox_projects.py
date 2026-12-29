@@ -297,6 +297,30 @@ class TroubleTest(TwoCase):
         held.close()
         self.open()
 
+    def test_whose_pointer_is_there_chooses_the_words_and_nothing_else(self):
+        """The lock says that a process has the project; a file cannot say that. Only then is the pointer looked at: one
+        of a server that is not this one is that of a server of another user folder. This server has the token "t"."""
+        self.board.close(self.shop)
+        held = runfiles.acquire_lock(self.place(), 0)
+        self.addCleanup(held.close)
+        pointers = (('{"port": 1, "token": "other.0123456789ab", "pid": 1}', True), ('{"token": "tt.0123456789ab"}', True),
+                    ('{"token": ".0123456789ab"}', True), ('{"token": "t.0123456789ab"}', False), ('{"token": "t.other"}', False),
+                    ('{"token": "other"}', False), ('{"token": "t"}', False), ('{"token": 7}', False), ('{"port": 1}', False),
+                    ("{", False), ("[1]", False), ('"other.x"', False), (None, False))
+        with mock.patch.object(runfiles, "CLAIM_SECONDS", 0):
+            for pointer, elsewhere in pointers:
+                if pointer is None:
+                    os.remove(os.path.join(self.place(), "server.json"))
+                else:
+                    with open(os.path.join(self.place(), "server.json"), "w", encoding="utf-8") as handle:
+                        handle.write(pointer)
+                refused = self.assertCode("project_locked", self.register)
+                self.assertEqual(refused.details, dict({"directory": self.place()}, **({"elsewhere": True} if elsewhere else {})), pointer)
+                self.assertEqual("thư mục dữ liệu khác" in refused.message, elsewhere, pointer)
+                self.assertEqual("Hãy thử lại sau ít phút" in refused.message, not elsewhere, pointer)
+        held.close()
+        self.open()  # the lock is free: whatever the pointer said, the project is opened
+
 
 class GivenAwayTest(TwoCase):
     def test_an_ended_project_can_be_moved_and_answered(self):

@@ -1080,7 +1080,7 @@ class LiteCloneTest(CommandCase):
         shown = self.fake_browser()
         self.assertEqual((self.orc("start", cwd=lite)["opened_page"], len(shown())), (True, 1))
         _, signed_in = self.from_page("/api/sign-in", {"ticket": shown()[0].partition("#")[2]})
-        project = client.connect(self.inbox_of(lite)).project
+        project = self.at(lite).project
         waiting = self.waiting(cwd=lite)
         status, sent = self.from_page("/api/message", {"project": project, "text": "Bug #12 còn không?"}, signed_in["page_key"])
         self.assertEqual(status, 200, sent)
@@ -1111,7 +1111,7 @@ class LaterSessionsTest(CommandCase):
         ticket = shown()[0].partition("#")[2]
         _, signed_in = self.from_page("/api/sign-in", {"ticket": ticket})
         waiting = self.waiting()
-        status, sent = self.from_page("/api/message", {"project": client.connect(self.state).project, "text": "Chạy lại test"},
+        status, sent = self.from_page("/api/message", {"project": self.at().project, "text": "Chạy lại test"},
                                       signed_in["page_key"])
         self.assertEqual(status, 200, sent)
         self.assertEqual([answer["id"] for answer in self.finish(waiting)["answers"]], [sent["id"]])

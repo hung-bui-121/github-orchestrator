@@ -72,6 +72,7 @@ class Dashboard:
         self.alarm_reached = 0              # how many messages of such keys Claude had by then; until the user has read it
         self.settings, self.known = Settings(folder), KnownProjects(folder, now)
         self.address = {}       # what commands need to reach this server; set by server.Server
+        self.hook_key = ""      # by which that server proves itself, see proof.py; kept here to be masked, never told
         self.changed = threading.Condition()
         self.version = 0
         self.history_version = int(now() * 1000)  # a time, so that the next server does not repeat a number
@@ -175,7 +176,7 @@ class Dashboard:
         """A new hub; released again unless it is on the page in the end."""
         with self.changed:
             self._wait_for(lambda: project not in self.leaving, project)
-        claim = Claim(directory)
+        claim = Claim(directory, self.address.get("token", ""))
         try:
             store = Store(directory, self.now)
             with contextlib.suppress(OrcError, OSError):  # could not be done: tried again in an hour
@@ -217,6 +218,18 @@ class Dashboard:
                                project=project)
             return self.hubs[project]
 
+    def find(self, directory):
+        """The id of the project whose folder this is, for a command that wants to talk about it. Only of one that is on
+        the page: the commands of any other project have no server. Its pointer is looked at as for `register`: a
+        project that was deleted and is back at the same place is not the one that is open."""
+        if not os.path.isabs(directory):
+            raise OrcError("bad_request", "`directory` phải là đường dẫn đầy đủ.")
+        project = self.known.identify(directory)
+        self.hub(project)
+        if self._still_open(project) is None:
+            self.hub(project)  # says that it is not open
+        return {"project": project}
+
     def ask(self, project, *args, opener=None):
         result = self.hub(project).ask(*args)
         return dict(result, **self._page_for(opener))
@@ -232,7 +245,7 @@ class Dashboard:
         says nothing about one that is not open: a hook must not hold Claude up."""
         with self.changed:
             hub = None if self.stopping else self.hubs.get(project)
-            secrets = [self.address.get("token", ""), *self.control.secrets(), *self.tickets]
+            secrets = [self.address.get("token", ""), self.hook_key, *self.control.secrets(), *self.tickets]
         if hub is None:
             return b""
         reply = hub.hook(event, session, pid, data, dropped, secrets)

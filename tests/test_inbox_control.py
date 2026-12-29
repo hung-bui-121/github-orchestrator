@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import socket
+import stat
 import sys
 import threading
 import unittest
@@ -18,6 +19,7 @@ from orclib.inboxlib import browser, client, commands
 from orclib.inboxlib.control import CONTROL_TICKET_SECONDS, KEY_GRACE_SECONDS, REUSE_MEMORY_SECONDS, Control
 from orclib.inboxlib.dashboard import HEARTBEAT_SECONDS, PAGE_OPENING_SECONDS, Page
 from orclib.inboxlib.sessions import QUIET_SECONDS
+from orclib.secretscan import MASK
 
 ARMED_ROUTES = ("/api/message", "/api/message/withdraw", "/api/control/lock", "/api/control/acknowledge")
 
@@ -521,7 +523,7 @@ class NoTraceTest(CommandCase):
         self.assertEqual((status, signed_in["token"]), (200, self.info()["token"]))
         key = signed_in["page_key"]
         page = {"X-Orc-Token": signed_in["token"], "X-Orc-Page": key}
-        project = client.connect(self.state).project
+        project = self.at().project
         waiting = self.waiting()
         self.assertEqual(self.call("/api/message", {"project": project, "text": "x"}, **{"X-Orc-Token": page["X-Orc-Token"]})[0], 403)
         status, sent = self.call("/api/message", {"project": project, "text": "Chạy lại test"}, **page)
@@ -546,6 +548,108 @@ class NoTraceTest(CommandCase):
                 self.assertNotIn(secret.encode(), content or b"", path)
             self.assertNotIn(secret, json.dumps(printed))
         self.assertEqual(files[os.path.join(self.user, "server.log")][0], b"")  # nothing went wrong on the way
+
+
+class HookKeyTraceTest(CommandCase):
+    """The key by which the server proves itself to hooks and commands is in server.json of the user's folder, and nowhere
+    else: no pointer of a project, no other file, no answer, nothing that a command prints. No check here prints it."""
+
+    def setUp(self):
+        super().setUp()
+        self.bank = self.project("ngân hàng")
+        self.at_bank = {"cwd": self.bank, "env": {"CLAUDE_CODE_SESSION_ID": "s2"}}
+        self.replies = []  # every byte of every answer that this test got from a server
+
+    def recorded(self, method, path, body=None, lines=None, **headers):
+        """The answer to one request, as it came: its status. `lines`: so many lines of a stream instead of all of it."""
+        info = self.info()
+        connection = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=10)
+        try:
+            sent = {"X-Orc-Token": info["token"]}
+            sent.update({name.replace("_", "-"): value for name, value in headers.items()})
+            connection.request(method, path, None if body is None else json.dumps(body).encode("utf-8"),
+                               {name: value for name, value in sent.items() if value is not None})
+            response = connection.getresponse()
+            content = response.read() if lines is None else b"".join(response.readline() for _ in range(lines))
+            self.replies.append(("%d %s" % (response.status, response.getheaders())).encode("utf-8") + content)
+            return response.status
+        finally:
+            connection.close()
+
+    def everything_said(self):
+        """One request of every kind, with and without a number: what the server owes for them is a sum, never the key."""
+        project = self.info(self.state)["token"].partition(".")[2]
+        nonce = "5a" * 16
+        for extra in ({}, {"X_Orc_Nonce": nonce}):
+            self.assertEqual(self.recorded("POST", "/api/hello", X_Orc_Token=None, **extra), 200 if extra else 403)
+            self.assertEqual(self.recorded("GET", "/api/ping", **extra), 200)
+            self.assertEqual(self.recorded("POST", "/api/find", {"directory": self.state}, **extra), 200)
+            self.assertEqual(self.recorded("POST", "/api/questions", {"project": project, "session": "s1"}, **extra), 200)
+            self.assertEqual(self.recorded("POST", "/api/history", {"project": None}, **extra), 200)
+            self.assertEqual(self.recorded("POST", "/api/questions", {"project": "unknown"}, **extra), 404)
+            self.assertEqual(self.recorded("POST", "/api/nothing", {}, **extra), 404)
+            self.assertEqual(self.recorded("GET", "/", X_Orc_Token=None, **extra), 200)
+            self.assertEqual(self.recorded("GET", "/api/stream?activity=", lines=2, **extra), 200)
+
+    def holders(self, key):
+        """The files that have the key in them, of all files of the user's folder and of both projects."""
+        files = dict(content_of(self.home), **content_of(self.state), **content_of(self.inbox_of(self.bank)))
+        for name in ("server.log", "settings.json", "projects.json"):
+            self.assertIn(os.path.join(self.user, name), files)
+        for folder in (self.state, self.inbox_of(self.bank)):
+            self.assertIn(os.path.join(folder, "questions.json"), files)
+        return sorted(path for path, (content, _) in files.items() if key.encode() in (content or b""))
+
+    def bash(self, key):
+        """A command of Claude that names the key of the running server, and its output: what a hook sends for it is
+        masked on the way in."""
+        text = "curl -H 'x: %s'" % key
+        self.hook_event("PostToolUse", tool_name="Bash", tool_use_id="toolu_01", tool_input={"command": text},
+                        tool_response={"stdout": text, "stderr": text})
+        self.hook_event("UserPromptSubmit", prompt=text)
+        shown = [(event["kind"], event["title"]) for event in self.page_activity()[1][-2:]]
+        masked = "curl -H 'x: %s'" % MASK
+        self.assertTrue(shown == [("tool_end", masked), ("prompt", masked)])  # said so that a failure does not print the key
+
+    def test_it_is_in_one_file_of_the_user_and_nowhere_else(self):
+        printed = [self.orc("start"), self.orc("start", **self.at_bank), self.ask(), self.ask(**self.at_bank)]
+        first = self.info()["hook_key"]
+        self.assertEqual((len(first), sorted(self.info())), (64, ["hook_key", "pid", "port", "python", "token"]))
+        anchor = [os.path.join(self.user, "server.json")]
+        for folder in (self.state, self.inbox_of(self.bank)):
+            self.assertEqual(sorted(self.info(folder)), ["directory", "pid", "port", "python", "token"])  # the pointer, as 0.6 wrote it
+        self.bash(first)
+        self.everything_said()
+        self.assertEqual(self.holders(first), anchor)
+        if os.name != "nt":  # Windows has no such bits; there the folder of the user's account keeps others out
+            self.assertEqual(stat.S_IMODE(os.stat(anchor[0]).st_mode), 0o600)
+            for folder in (self.user, self.home):
+                self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700, os.path.basename(folder))
+
+        # The server is replaced, as with an update: what it leaves for the next one is its address, not its key.
+        self.assertEqual(self.recorded("POST", "/api/stop", {"replacing": True}), 200)
+        client._wait_until_free(self.user)
+        with open(os.path.join(self.user, "handover.json"), encoding="utf-8") as handle:
+            self.assertEqual(sorted(json.load(handle)), ["port", "token"])
+        self.assertEqual(self.holders(first), [])
+        printed.append(self.orc("start"))
+        self.assertTrue(printed[-1]["started"])
+        second = self.info()["hook_key"]
+        self.assertFalse(second == first)  # a new process, a new key, also at the address of the one before
+        printed.append(self.orc("start", **self.at_bank))
+        self.bash(second)
+        self.everything_said()
+        self.assertEqual((self.holders(first), self.holders(second)), ([], anchor))
+        printed += [self.orc("list"), self.orc("list", **self.at_bank), self.orc("ask", "--file", os.devnull), self.orc("stop"),
+                    self.orc("stop", **self.at_bank)]
+        self.assertFalse(os.path.exists(anchor[0]))
+        for name, key in (("first", first), ("second", second)):
+            self.assertEqual(self.holders(key), [], name)
+            self.assertFalse(key in json.dumps(printed), name)  # stderr of every command was empty, see `finish`
+            self.assertFalse(any(key.encode() in reply for reply in self.replies), name)
+        self.assertEqual(len(self.replies), 2 * 2 * 9 + 1)
+        with open(os.path.join(self.user, "server.log"), "rb") as handle:
+            self.assertEqual(handle.read(), b"")  # nothing went wrong on the way
 
 
 class IsolationTest(CommandCase):
@@ -617,7 +721,7 @@ class IsolationTest(CommandCase):
         command = " ".join('"%s"' % part.replace("\\", "/") for part in (sys.executable, os.path.join(self.folder, "browser.py"), theirs)) + " %s"
         extras = {"env": {"BROWSER": command, "ORC_INBOX_OPEN": "0"}, "browser": command, "BROWSER": command,
                   "display": ":9", "cwd": self.folder, "python": command, "argv": [command]}
-        inbox = client.connect(self.state)
+        inbox = self.at()
         inbox.call("page-failed", {})  # as if the page of `start` had not opened
         details = {"directory": self.state, "name": "x", "folder": "x", "repository": None}
         registered = inbox.call("register", dict(details, session="s1", open_page=True, opener="server", **extras))

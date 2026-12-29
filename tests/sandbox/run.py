@@ -667,11 +667,21 @@ def again(scenario, make):
 
 
 def page_of(clone):
-    """What the open question page of this clone sends: the plugin's own client reaches the server that `inbox start` left running."""
+    """What the open question page of this clone sends: the plugin's own client reaches the server that `inbox start` left
+    running. It finds that server as the commands of the clone do, in the user folder that the clone runs with."""
     if SCRIPTS not in sys.path:
         sys.path.insert(0, SCRIPTS)
     from orclib.inboxlib import client
-    page = client.connect(os.path.join(clone.path, ".git", "orc", "inbox"))
+    ours = os.environ.get("ORC_HOME")
+    os.environ["ORC_HOME"] = clone.environment()["ORC_HOME"]
+    try:
+        page = client.locate()[0]
+        page = page and client._found(page, os.path.join(clone.path, ".git", "orc", "inbox"))
+    finally:
+        if ours is None:
+            del os.environ["ORC_HOME"]
+        else:
+            os.environ["ORC_HOME"] = ours
     assert page, "no question page runs for " + clone.name
     return page
 

@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 import helpers
-from inbox_case import ORC, QUESTION, BoardCase, Clock, CommandCase, HttpCase, remove_tree, wait_until
+from inbox_case import ORC, QUESTION, VERSION_6_COMMIT, BoardCase, Clock, CommandCase, HttpCase, remove_tree, wait_until
 from orclib import config, verification
 from orclib.core import OrcError
 from orclib.inboxlib import client, verifywork
@@ -20,7 +20,6 @@ from orclib.inboxlib.validation import MAX_LABEL, MAX_VERIFY_ROWS, validate_veri
 from orclib.inboxlib.verifylist import (CLAIM_SECONDS, NOTE_SECONDS, PAGE_REFRESH_SECONDS, REFRESH_LEASE_SECONDS, REFRESH_SECONDS,
                                         RETRY_SECONDS, RUN_SECONDS, TAKE_SECONDS, VerifyList)
 
-VERSION_6_COMMIT = "aa92006"  # 0.6.0, the last version before this part of the page
 CLOSED = {"outcome": "closed", "state": "closed", "status": None, "cause": None, "message": "", "number": None, "closed_now": False}
 
 
@@ -610,7 +609,7 @@ class CarrierCase(CommandCase):
                 if call["args"][:2] in (["issue", "list"], ["issue", "view"]) or "timelineItems" in " ".join(call["args"])]
 
     def page(self, path, body):
-        return client.connect(self.state).call(path, body)
+        return self.at().call(path, body)
 
     def carried(self):
         """The whole way of one press, with a `wait` that goes on waiting. Returns the `wait`."""
@@ -662,7 +661,7 @@ class CarrierTest(CarrierCase):
         self.page("verify/refresh", {})
         wait_until(lambda: self.numbers() == [1, 4])
         self.github.fail("api graphql", "error connecting to github.com")
-        wait_until(lambda: client.connect(self.state).call("verify/refresh", {}) is not None and self.verify()["problem"] == "offline",
+        wait_until(lambda: self.at().call("verify/refresh", {}) is not None and self.verify()["problem"] == "offline",
                    seconds=40)
         self.assertEqual((self.numbers(), self.verify()["stale"]), ([1, 4], True))
         self.assertIsNone(waiting.poll())
@@ -824,7 +823,7 @@ class Version6Test(CommandCase):
     def test_it_reads_a_store_with_a_verified_bug(self):
         old, _ = self.old_plugin(VERSION_6_COMMIT)
         self.orc("start")
-        inbox = client.connect(self.state)
+        inbox = self.at()
         inbox.call("verify/list", report(7))
         press = inbox.call("verify", {"number": 7})["id"]
         self.assertEqual(inbox.call("verify/next", {"watcher": "w"})["press"], {"id": press, "number": 7})
@@ -839,7 +838,7 @@ class Version6Test(CommandCase):
         waiting = self.waiting(script=old)
         self.answer(question, "Lan")
         self.assertEqual([item["id"] for item in self.finish(waiting)["answers"]], [question])
-        found = client.connect(self.state).call("history", {"project": None, "text": "#7"})["items"]
+        found = self.before_keys("history", {"text": "#7"})["items"]
         self.assertEqual([(item["issue"], item["answer"]["text"]) for item in found], [(7, "Đã kiểm tra, đóng bug")])
 
 

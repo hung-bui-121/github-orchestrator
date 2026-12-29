@@ -407,6 +407,17 @@ class MaskTest(unittest.TestCase):
         self.assertEqual(texts(shaped("PreToolUse", tool_name="mcp__auth__login", tool_input=lines)),
                          {"pass" + "word": MASK, "note": "pass" + "word:\nhai tu"})
 
+    def test_a_value_that_begins_with_blanks_is_looked_at_from_where_it_says_something(self):
+        """A line break before the password would leave the name alone in its line, and the password shown."""
+        for blanks in ("\n", "\r\n", "\n\n  \t", "  ", "\t\n ", "\n" * 5000):
+            named = {"pass" + "word": blanks + "hunter2", "to" + "ken": blanks + "hai tu\nba bon", "note": blanks + "hunter2"}
+            shown = texts(shaped("PreToolUse", tool_name="mcp__auth__login", tool_input=named))
+            self.assertEqual((shown["pass" + "word"], shown["to" + "ken"]), (MASK, MASK), repr(blanks[:8]))
+            self.assertIn("hunter2", shown["note"])  # the name makes the secret, not the blanks
+        # Nothing but blanks is no secret.
+        empty = texts(shaped("PreToolUse", tool_name="mcp__auth__login", tool_input={"pass" + "word": " \n "}))
+        self.assertNotIn(MASK, empty["pass" + "word"])
+
     def test_a_token_right_behind_a_terminal_code(self):
         """A colour ends in a letter, "\\x1b[32m": the token behind it must not read as one word with that letter."""
         for code in ("\x1b[32m", "\x1b[1;31m", "\x1b[m", "\x1b[2K", "\x1b[?25h", "\x1b[2 q", "\x1b(B", "\x1bM", "\x1b]0;tên\x1b\\"):

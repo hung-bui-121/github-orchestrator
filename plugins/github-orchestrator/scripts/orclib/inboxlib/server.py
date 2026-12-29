@@ -22,8 +22,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .. import VERSION, media
 from ..core import OrcError, write_json
+from . import proof
 from .dashboard import Dashboard, hung_up
-from .runfiles import HANDOVER_NAME, INFO_NAME, acquire_lock, handed_over, remove
+from .proof import NONCE_HEADER, PROOF_HEADER, SIGN_HEADER
+from .runfiles import HANDOVER_GRACE_SECONDS, HANDOVER_NAME, INFO_NAME, acquire_lock, handed_over, remove
 from .uploads import CHUNK_BYTES, ClientGone
 
 APP = "github-orchestrator-inbox"
@@ -47,7 +49,8 @@ CONTENT_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif",
 SOCKET_TIMEOUT = 30
 
 # Raise when commands and server of different versions can no longer talk. `ping` and `stop` must keep working across
-# all versions: they are how a newer command replaces an older server.
+# all versions: they are how a newer command replaces an older server. `hello`, like `ping` and `stop`, must keep working
+# across all versions: it is how a command knows that it talks to the server of its user at all.
 PROTOCOL = 2
 # Protocol 1 knew one server per project. Its commands get their refusal from this server, but what was started before the
 # update may finish: a `wait` in the background, and the hooks of a session that is still open. See Handler._from_before.
@@ -149,6 +152,7 @@ def _details(body):
 
 class Handler(BaseHTTPRequestHandler):
     old_project = ""  # set when a command of protocol 1 talks to us
+    kept = False      # this connection was left open after a greeting, for the one request that follows it
     server_version = "orc"
     sys_version = ""
     timeout = SOCKET_TIMEOUT
@@ -168,6 +172,7 @@ class Handler(BaseHTTPRequestHandler):
         for_commands = {
             "/api/register": lambda b: board.register(_details(b), _str(b, "session"), _pid(b), b.get("open_page") is True,
                                                       _opener(b)),
+            "/api/find": lambda b: board.find(_str(b, "directory")),
             "/api/page-failed": lambda b: board.page_failed(),
             "/api/ask": lambda b: board.ask(_str(b, "project"), _str(b, "session"), b.get("questions"), _pid(b),
                                             _str(b, "folder"), opener=_opener(b)),
@@ -217,15 +222,20 @@ class Handler(BaseHTTPRequestHandler):
     def _serve(self, routes):
         path, _, query = self.path.partition("?")
         self.unread, self.discard_limit = 0, MAX_DISCARD
+        self.sent = None  # the body of the request, once all of it was read: what an answer with a proof is tied to
         try:
             with self.server.dashboard.serving():
                 try:
                     if self.command == "POST" and self.path == "/api/hook":
                         return self._hook()
+                    if self.command == "POST" and self.path == "/api/hello":
+                        return self._hello()
                     if self.command == "POST":
                         self.unread = self._content_length()
                     uploading = self.command == "POST" and path == "/api/upload"
                     raw = self._read_body() if self.command == "POST" and not uploading else None
+                    if not uploading:
+                        self.sent = raw or b""
                     self._check_source()
                     if self.command == "GET" and self.path == "/":
                         return self._page()
@@ -253,10 +263,34 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ClientGone):
             pass  # the other side went away
 
+    def _hello(self):
+        """A greeting. Whoever sends a number gets the proof that this server holds the key in the user's folder, see
+        proof.hello_proof, and what a command needs to know before it says anything else. No token is asked for: who has
+        not proved anything yet must never be shown one, and anybody may have a proof for a number of their own. Sent
+        with "Connection: keep-alive", the connection stays for one more request: the hook sends its event to the very
+        one that answered here. Whatever is wrong: an error, and no proof."""
+        self.unread = self._content_length()
+        self._read_body()
+        self._check_source()
+        nonce = self.headers.get(NONCE_HEADER)
+        if self.headers.get("Origin") is not None or not proof.is_nonce(nonce):
+            self._refuse(None)
+        payload = json.dumps({"app": APP, "version": VERSION, "protocol": PROTOCOL}).encode("utf-8")
+        self._headers(200, "application/json; charset=utf-8", len(payload))
+        self.send_header(PROOF_HEADER, proof.hello_proof(self.server.hook_key, nonce, payload))
+        if self.headers.get("Connection", "").lower() == "keep-alive" and not self.kept:
+            self.send_header("Connection", "keep-alive")
+            self.kept, self.close_connection = True, False
+        self.end_headers()
+        self.wfile.write(payload)
+
     def _hook(self):
         """One event of a Claude Code hook. The answer is a code that hooks/orc-send.py knows, see Hub.hook, or nothing
-        at all, whatever was wrong with the request: a hook must not fail. The token is the one of the project's pointer,
-        and what stands behind its dot is the project."""
+        at all, whatever was wrong with the request: a hook must not fail. The token is that of the server, and what
+        stands behind its dot is the project. The token alone is not enough: every session can read it in the pointer
+        of its project. The event has to be signed with the key of the user's folder, see proof.event_sign, over
+        everything that says whose event it is and what it says. Only an event that was taken is answered with a proof:
+        nobody learns from a refusal which part was right."""
         reply = b""
         try:
             self.unread = self._content_length()
@@ -265,11 +299,17 @@ class Handler(BaseHTTPRequestHandler):
             self._check_token()
             if self.headers.get("Origin") is not None:
                 self._refuse(None)  # no hook names an origin: this one is from a web page
-            data = None if self.headers.get(DROPPED_HEADER) else _event(raw)
+            event, dropped = self.headers.get(EVENT_HEADER, ""), self.headers.get(DROPPED_HEADER, "")
             session, pid = self.headers.get(SESSION_HEADER, ""), self.headers.get(PID_HEADER, "")
+            nonce = self.headers.get(NONCE_HEADER)
+            wanted = proof.event_sign(self.server.hook_key, nonce or "", event, self.old_project, session, pid, dropped, raw)
+            if not (proof.is_nonce(nonce) and proof.same(self.headers.get(SIGN_HEADER), wanted)):
+                self._refuse(None)  # also the hook of a plugin from before events were signed: it is not heard
+            self.sent = raw
+            data = None if dropped else _event(raw)
             if data and isinstance(data.get("session_id"), str):
                 session = data["session_id"]
-            reply = self.server.dashboard.hook(self.old_project, self.headers.get(EVENT_HEADER, ""), session,
+            reply = self.server.dashboard.hook(self.old_project, event, session,
                                                int(pid) if pid.isascii() and pid.isdigit() and len(pid) < 16 else None,
                                                data or {}, data is None)
         except OrcError:
@@ -279,6 +319,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as error:  # a fault of ours. Its message may quote the event, and no log may hold any of that.
             sys.stderr.write("".join(traceback.format_tb(error.__traceback__)) + type(error).__name__ + "\n")
         self._headers(200, "text/plain; charset=utf-8", len(reply))
+        self._prove(200, reply)
         self.end_headers()
         self.wfile.write(reply)
 
@@ -407,9 +448,18 @@ class Handler(BaseHTTPRequestHandler):
         if length is not None:
             self.send_header("Content-Length", str(length))
 
+    def _prove(self, status, reply):
+        """The header that ties this answer to its request and to the key of this server, see proof.reply_proof: for a
+        request that came with a number and was read to its end, whatever the answer says. Between the headers."""
+        nonce = self.headers.get(NONCE_HEADER)
+        if self.sent is not None and proof.is_nonce(nonce):
+            self.send_header(PROOF_HEADER, proof.reply_proof(self.server.hook_key, nonce, self.command, self.path,
+                                                             self.headers.get(EVENT_HEADER, ""), self.sent, status, reply))
+
     def _json(self, status, data):
         payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self._headers(status, "application/json; charset=utf-8", len(payload))
+        self._prove(status, payload)
         self.end_headers()
         self.wfile.write(payload)
 
@@ -439,6 +489,10 @@ class Server(ThreadingHTTPServer):
         self.dashboard = dashboard
         self.page = page or load_page()
         self.token = token or secrets.token_urlsafe(24)
+        # New with every process, also when port and token are those of the server before: a proof is one of this
+        # process. It is no part of `dashboard.address`, which goes into the pointer of every project (Claim.point):
+        # the key is written into server.json of the user's folder and nowhere else, see `main`.
+        self.hook_key = dashboard.hook_key = proof.new_key()
         super().__init__(("127.0.0.1", port), Handler)
         # Forward slashes on Windows: the hook script reads this path without a JSON parser.
         python = sys.executable.replace("\\", "/") if os.name == "nt" else sys.executable
@@ -483,7 +537,7 @@ def _bind(dashboard, address):
 
 
 def main(folder):
-    info = os.path.join(folder, INFO_NAME)
+    info, handover, late = os.path.join(folder, INFO_NAME), os.path.join(folder, HANDOVER_NAME), None
     # Locked with the file present: another server is running. Without the file it is about to end, so wait for that.
     lock = acquire_lock(folder, give_up=lambda: os.path.exists(info))
     if lock is None:
@@ -494,15 +548,25 @@ def main(folder):
     dashboard.settings.save(port=server.server_port)
     threading.Thread(target=server.serve_forever, args=(0.1,), daemon=True).start()
     try:
-        write_json(info, dashboard.address)
+        write_json(info, dict(dashboard.address, hook_key=server.hook_key))  # the anchor of commands and hooks
         dashboard.reopen(address is not None)
-        # Last: as long as it is there, a `wait` of another project looks for this server.
-        remove(os.path.join(folder, HANDOVER_NAME))
+        # As long as what was handed over is there, a `wait` goes on looking for this server. It stays for a while after
+        # the server has come: a `wait` that was in the middle of a look by then asks for it only once that look is over.
+        if address:
+            late = threading.Timer(HANDOVER_GRACE_SECONDS, remove, [handover])
+            late.start()
+        else:
+            remove(handover)
         dashboard.run_until_stopped(lambda: os.path.exists(info))
     finally:
+        if late:  # first of all: a removal that came from here on would take away what this server leaves behind
+            late.cancel()
+            late.join()
         if dashboard.replacing:
             with contextlib.suppress(OSError):
-                write_json(os.path.join(folder, HANDOVER_NAME), {"port": server.server_port, "token": server.token})
+                write_json(handover, {"port": server.server_port, "token": server.token})
+        else:
+            remove(handover)
         remove(info)
         dashboard.drain()
         server.shutdown()

@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import tempfile
 import threading
 import time
@@ -10,8 +11,9 @@ import unittest
 from unittest import mock
 
 from inbox_case import QUESTION, BoardCase, HttpCase, wait_until
-from orclib import media
+from orclib import VERSION, media
 from orclib.core import OrcError
+from orclib.inboxlib import proof
 from orclib.inboxlib import server as server_module
 from orclib.inboxlib.dashboard import MAX_PAGES
 from orclib.inboxlib.server import MAX_BODY, load_page
@@ -309,6 +311,287 @@ class PageTest(HttpCase):
         self.assertEqual(self.request("POST", "/api/stop", {})[0], 200)
         self.assertEqual(page(), {"type": "stopped"})
         self.assertIsNone(page())
+
+
+NONCE = "0a1b2c3d4e5f6071" * 2
+
+
+class ProofCase(HttpCase):
+    """The server shows that it holds the key of the user's folder: to whoever greets it, and with every answer to a
+    request that came with a number. See orclib/inboxlib/proof.py; the three sums themselves are in test_proof."""
+
+    def talk(self, *requests):
+        """What the server answers to requests that are sent one after the other on ONE connection, each when the answer
+        to the one before it is there: [(status, headers, body)], and None for each that the server did not take any more."""
+        connection = socket.create_connection(("127.0.0.1", self.server.server_port), 10)
+        self.addCleanup(connection.close)
+        connection.settimeout(10)
+        answers = []
+        for request in requests:
+            try:
+                connection.sendall(request)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = connection.recv(65536)
+                    if not chunk:
+                        raise ConnectionError()
+                    data += chunk
+                head, _, body = data.partition(b"\r\n\r\n")
+                status, *lines = head.decode("latin-1").split("\r\n")
+                headers = dict(line.split(": ", 1) for line in lines)
+                while len(body) < int(headers["Content-Length"]):
+                    body += connection.recv(65536)
+                answers.append((int(status.split(" ")[1]), headers, body))
+            except OSError:
+                answers.append(None)
+        self.left_open = True
+        try:  # whether the server keeps the connection for more
+            connection.settimeout(0.5)
+            self.left_open = connection.recv(1) != b""
+        except socket.timeout:
+            pass
+        except OSError:
+            self.left_open = False
+        return answers
+
+    def greeting(self, nonce=NONCE, body=b"", **headers):
+        """The bytes of a greeting as hooks/orc-send.py and the commands send it."""
+        sent = {"Host": "127.0.0.1:%d" % self.server.server_port, "X-Orc-Nonce": nonce, "Content-Length": len(body)}
+        sent.update({name.replace("_", "-"): value for name, value in headers.items()})
+        lines = ["%s: %s" % (name, value) for name, value in sent.items() if value is not None]
+        return ("POST /api/hello HTTP/1.1\r\n" + "\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body
+
+    def proved(self, method, path, body=None, nonce=NONCE, **headers):
+        """(status, the header with the proof, the proof this server owes for exactly this request and this answer)."""
+        payload = body if body is None or isinstance(body, bytes) else json.dumps(dict({"project": self.shop}, **body)).encode("utf-8")
+        _, response = self.open_url(method, path, payload, X_Orc_Nonce=nonce, **headers)
+        answer = response.read()
+        owed = proof.reply_proof(self.server.hook_key, nonce or "", method, path, headers.get("X_Orc_Event", ""), payload or b"",
+                                 response.status, answer)
+        return response.status, response.getheader("X-Orc-Proof"), owed
+
+
+class HelloTest(ProofCase):
+    def test_anybody_is_greeted_and_gets_the_proof_for_the_number_sent(self):
+        (status, headers, body), = self.talk(self.greeting())
+        self.assertEqual((status, json.loads(body)), (200, {"app": server_module.APP, "version": VERSION, "protocol": 2}))
+        self.assertEqual(headers["X-Orc-Proof"], proof.hello_proof(self.server.hook_key, NONCE, body))
+        self.assertTrue(proof.is_key(self.server.hook_key))
+        # Another number, another proof; and no proof is one for an answer of another kind.
+        other = "f" * 32
+        (_, again, same_body), = self.talk(self.greeting(other))
+        self.assertEqual((same_body, again["X-Orc-Proof"]), (body, proof.hello_proof(self.server.hook_key, other, body)))
+        self.assertNotEqual(again["X-Orc-Proof"], headers["X-Orc-Proof"])
+        self.assertNotEqual(headers["X-Orc-Proof"], proof.reply_proof(self.server.hook_key, NONCE, "POST", "/api/hello", "", b"", 200, body))
+        # Nothing of the server's own gets out with it.
+        told = json.dumps(headers).encode() + body
+        for name, secret in (("token", self.server.token), ("key", self.server.hook_key)):
+            self.assertFalse(secret.encode() in told, name)  # said so that a failure does not print it
+        # A token changes nothing, right or wrong: none is asked for.
+        for token in (self.server.token, "wrong", self.server.token + "." + self.shop):
+            (status, headers, _), = self.talk(self.greeting(X_Orc_Token=token))
+            self.assertEqual((status, headers["X-Orc-Proof"]), (200, proof.hello_proof(self.server.hook_key, NONCE, body)))
+
+    def test_no_web_page_is_greeted(self):
+        for origin in (self.origin, "https://evil.example", "null"):
+            (status, headers, body), = self.talk(self.greeting(Origin=origin))
+            self.assertEqual((status, json.loads(body)["error"], "X-Orc-Proof" in headers), (403, "forbidden", False), origin)
+        (status, headers, _), = self.talk(self.greeting(Host="evil.example"))
+        self.assertEqual((status, "X-Orc-Proof" in headers), (403, False))
+
+    def test_what_is_no_number_gets_no_proof(self):
+        for nonce in (NONCE[:-1], NONCE + "0", NONCE.upper(), "g" + NONCE[1:], NONCE[:-1] + " ", "", None, "0" * 31 + "\xe9"):
+            (status, headers, body), = self.talk(self.greeting(nonce))
+            self.assertEqual((status, "X-Orc-Proof" in headers), (403, False), nonce)
+            self.assertNotIn(b"version", body)
+        # A greeting that does not say how long it is, or that is too long, is none.
+        (status, headers, _), = self.talk(self.greeting(Content_Length=None))
+        self.assertEqual((status, "X-Orc-Proof" in headers), (400, False))
+        (status, headers, _), = self.talk(self.greeting(body=b" " * (MAX_BODY + 1)))
+        self.assertEqual((status, "X-Orc-Proof" in headers), (413, False))
+        _, response = self.open_url("GET", "/api/hello", X_Orc_Nonce=NONCE)  # and only a POST is one
+        self.assertEqual((response.status, response.getheader("X-Orc-Proof") is None), (404, False))
+
+    def test_the_connection_stays_for_the_one_request_that_follows(self):
+        ping = ("GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Orc-Token: %s\r\n\r\n" % (self.server.server_port, self.server.token)).encode()
+        kept = self.greeting(Connection="keep-alive")
+        hello, second, third = self.talk(kept, ping, ping)
+        self.assertEqual((hello[0], hello[1]["Connection"], second[0], json.loads(second[2])["app"], third),
+                         (200, "keep-alive", 200, server_module.APP, None))
+        # However it is written, and with a body, which is read and not looked at.
+        hello, second = self.talk(self.greeting(Connection="Keep-Alive", body=b'{"x": 1}'), ping)
+        self.assertEqual((hello[0], hello[1].get("X-Orc-Proof"), second[0]),
+                         (200, proof.hello_proof(self.server.hook_key, NONCE, hello[2]), 200))
+        # Not for a greeting after a greeting: one request, and the server lets go.
+        first, again, third = self.talk(kept, kept, ping)
+        self.assertEqual((first[0], again[0], "Connection" in again[1], third), (200, 200, False, None))
+        # Without the word, or with another one, the connection ends with the answer.
+        for headers in ({}, {"Connection": "close"}, {"Connection": "upgrade"}):
+            hello, second = self.talk(self.greeting(**headers), ping)
+            self.assertEqual((hello[0], "Connection" in hello[1], second, self.left_open), (200, False, None, False), headers)
+        # A greeting that was refused keeps nothing open.
+        refused, second = self.talk(self.greeting(NONCE[:-1], Connection="keep-alive"), ping)
+        self.assertEqual((refused[0], second), (403, None))
+        # No other request keeps a connection, whatever it asks for.
+        first, second = self.talk(ping.replace(b"\r\n\r\n", b"\r\nConnection: keep-alive\r\n\r\n"), ping)
+        self.assertEqual((first[0], second), (200, None))
+
+
+class FindTest(ProofCase):
+    def find(self, directory, **headers):
+        return self.request("POST", "/api/find", {"directory": directory}, **headers)
+
+    def test_a_command_learns_the_id_of_its_project_from_the_server(self):
+        place = self.place()
+        self.assertEqual(self.find(place), (200, {"project": self.shop}))
+        spellings = [place + os.sep, place.replace(os.sep, "/"), os.path.join(place, "..", "inbox"),
+                     os.path.join(os.path.dirname(place), ".", "inbox")]
+        for other in (place.upper(), place.swapcase()):
+            if os.path.exists(other):  # a drive that takes both for one folder
+                spellings.append(other)
+        for spelling in spellings:
+            self.assertEqual(self.find(spelling), (200, {"project": self.shop}), spelling)
+        bank = self.open("bank")
+        self.assertEqual(self.find(self.place("bank")), (200, {"project": bank}))
+        self.assertNotEqual(bank, self.shop)
+
+    def test_a_folder_that_is_not_on_the_page(self):
+        os.makedirs(self.place("other"))
+        for directory in (self.place("other"), self.place("nowhere"), os.path.dirname(self.place()), self.folder):
+            status, data = self.find(directory)
+            self.assertEqual((status, data["error"]), (404, "project_not_open"), directory)
+        for directory in ("", "inbox", os.path.join("shop", ".git", "orc", "inbox")):
+            self.assertEqual(self.find(directory)[1]["error"], "bad_request", directory)
+        self.assertEqual(self.request("POST", "/api/find", {"directory": 7})[1]["error"], "bad_request")
+        self.assertEqual(self.request("POST", "/api/find", {})[1]["error"], "bad_request")
+        self.assertEqual(list(self.board.hubs), [self.shop])  # asking opens nothing
+
+    def test_it_is_for_commands(self):
+        for headers in ({"X_Orc_Token": None}, {"X_Orc_Token": "x"}, {"Origin": self.origin}, {"Origin": "https://evil.example"},
+                        {"Host": "evil.example"}):
+            status, data = self.find(self.place(), **headers)
+            self.assertEqual((status, data["error"]), (403, "forbidden"), headers)
+        _, response = self.open_url("GET", "/api/find")
+        self.assertEqual(response.status, 404)
+
+    def test_a_project_whose_pointer_is_gone_is_not_the_one_that_is_open(self):
+        """It was deleted, and what is at its place now is another project: as `register` sees it."""
+        os.remove(os.path.join(self.place(), "server.json"))
+        status, data = self.find(self.place())
+        self.assertEqual((status, data["error"]), (404, "project_not_open"))
+        self.assertEqual(self.board.hubs, {})
+
+    def test_once_the_server_stops(self):
+        self.board.stop()
+        status, data = self.find(self.place())
+        self.assertEqual((status, data["error"]), (503, "inbox_stopped"))
+
+
+class ReplyProofTest(ProofCase):
+    def test_an_answer_to_a_request_with_a_number_is_tied_to_it(self):
+        for method, path, body in (("POST", "/api/questions", {"session": "a"}), ("POST", "/api/find", {"directory": self.place()}),
+                                   ("GET", "/api/ping", None),
+                                   ("POST", "/api/ask", {"session": "a", "questions": [QUESTION]}), ("POST", "/api/history", {"project": None, "text": "ữ"})):
+            status, given, owed = self.proved(method, path, body)
+            self.assertEqual((status, given), (200, owed), path)
+
+    def test_also_when_it_is_an_error(self):
+        """What an error says changes what a command does, so it has to be the server's own word too."""
+        for method, path, body, headers, status, error in (
+                ("POST", "/api/questions", {"project": "unknown"}, {}, 404, "project_not_open"),
+                ("POST", "/api/find", {"directory": self.place("nowhere")}, {}, 404, "project_not_open"),
+                ("POST", "/api/answer", b"{", {}, 400, "bad_request"), ("POST", "/api/nothing", {}, {}, 404, "not_found"),
+                ("GET", "/api/nothing", None, {}, 404, "not_found"), ("POST", "/api/done", {"id": 99}, {}, 404, "question_not_found"),
+                ("GET", "/api/ping?x=1&y=%C3%A9", None, {}, 404, "not_found"),  # the address as it was sent, with what follows the "?"
+                ("POST", "/api/questions", {}, {"X_Orc_Token": "wrong"}, 403, "forbidden"),
+                ("POST", "/api/questions", {}, {"Origin": self.origin}, 403, "forbidden"),
+                ("POST", "/api/message", {"text": "x"}, {"Origin": self.origin}, 403, "control_required"),
+                ("POST", "/api/register", {}, {"X_Orc_Token": self.server.token + "." + self.shop}, 409, "plugin_outdated")):
+            found, given, owed = self.proved(method, path, body, **headers)
+            self.assertEqual((found, given), (status, owed), (path, error))
+            self.assertEqual(self.request(method, path, body, **headers)[1]["error"], error)
+        self.board.stop()
+        found, given, owed = self.proved("POST", "/api/questions", {"session": "a"})
+        self.assertEqual((found, given), (503, owed))
+
+    def test_the_proof_is_of_this_request_and_this_answer_only(self):
+        body = {"session": "a"}
+        _, given, _ = self.proved("POST", "/api/questions", body)
+        payload = json.dumps(dict({"project": self.shop}, **body)).encode("utf-8")
+        answer = json.dumps({"questions": []}).encode("utf-8")
+        parts = {"key": self.server.hook_key, "nonce": NONCE, "method": "POST", "path": "/api/questions", "event": "", "request": payload,
+                 "status": 200, "reply": answer}
+        self.assertEqual(given, proof.reply_proof(**parts))
+        for part, other in (("nonce", "f" * 32), ("method", "GET"), ("path", "/api/questions?"), ("event", "Stop"),
+                            ("request", payload + b" "), ("status", 201), ("reply", answer + b" "), ("key", proof.new_key())):
+            self.assertNotEqual(given, proof.reply_proof(**dict(parts, **{part: other})), part)
+        # The name of an event, when the request has one, is a part of it.
+        status, given, owed = self.proved("POST", "/api/questions", body, X_Orc_Event="Stop")
+        self.assertEqual((status, given), (200, owed))
+        self.assertNotEqual(given, proof.reply_proof(**parts))
+
+    def test_without_a_number_there_is_no_proof(self):
+        for nonce in (None, "", NONCE[:-1], NONCE.upper(), NONCE + "0", "x" * 32):
+            for method, path, body in (("POST", "/api/questions", {"session": "a"}), ("GET", "/api/ping", None), ("POST", "/api/nothing", {})):
+                _, given, _ = self.proved(method, path, body, nonce=nonce)
+                self.assertIsNone(given, (nonce, path))
+
+    def test_a_request_that_was_not_read_to_its_end_gets_none(self):
+        status, given, _ = self.proved("POST", "/api/ask", b" " * (MAX_BODY + 1))
+        self.assertEqual((status, given), (413, None))
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.putrequest("POST", "/api/questions")  # it does not say how long it is
+        for name, value in (("X-Orc-Token", self.server.token), ("X-Orc-Nonce", NONCE)):
+            connection.putheader(name, value)
+        connection.endheaders()
+        response = connection.getresponse()
+        self.assertEqual((response.status, response.getheader("X-Orc-Proof")), (400, None))
+
+    def test_neither_the_page_nor_a_stream_nor_a_file_carries_one(self):
+        for path, status in (("/", 200), ("/api/stream", 200), ("/api/stream?activity=", 200)):
+            _, response = self.open_url("GET", path, X_Orc_Nonce=NONCE)
+            self.assertEqual((response.status, response.getheader("X-Orc-Proof")), (status, None), path)
+        image, png = os.path.join(self.folder, "a.png"), b"\x89PNG\r\n\x1a\n" + b"p" * 300
+        with open(image, "wb") as handle:
+            handle.write(png)
+        question, = self.hub.ask("a", [dict(QUESTION, show=[{"path": image, "alt": "x"}], files={"max": 3})], folder=self.folder)["ids"]
+        _, response = self.open_url("GET", "/api/file?project=%s&id=show-%d-0" % (self.shop, question), X_Orc_Nonce=NONCE)
+        self.assertEqual((response.status, response.getheader("X-Orc-Proof")), (200, None))
+        # An upload: its body is a file, which the server writes down as it comes and does not keep to sum it up.
+        for body, status in ((png, 200), (b"no picture at all", 400)):
+            _, response = self.open_url("POST", "/api/upload?project=%s&question=%d&name=b.png" % (self.shop, question), body, X_Orc_Nonce=NONCE)
+            self.assertEqual((response.status, response.getheader("X-Orc-Proof")), (status, None), body[:4])
+
+    def test_what_commands_of_before_ask_is_answered_as_before(self):
+        status, ping = self.request("GET", "/api/ping")
+        self.assertEqual((status, ping), (200, {"app": server_module.APP, "pid": os.getpid(), "version": VERSION, "protocol": 2}))
+        self.assertEqual(server_module.PROTOCOL, 2)
+        status, ping = self.request("GET", "/api/ping", X_Orc_Token=self.server.token + "." + self.shop)  # as a plugin before 0.4 asks
+        self.assertEqual((status, ping["protocol"]), (200, 1))
+
+    def test_the_key_is_kept_apart_from_what_every_pointer_gets(self):
+        """`Dashboard.address` is copied into the pointer of every project: the key must be no part of it."""
+        key = self.server.hook_key
+        self.assertEqual(sorted(self.board.address), ["pid", "port", "python", "token"])
+        self.assertFalse(key in json.dumps(self.board.address))  # said so that a failure does not print the key
+        self.assertEqual(self.board.hook_key, key)
+        self.open("bank")
+        for name in ("shop", "bank"):
+            with open(os.path.join(self.place(name), "server.json"), encoding="utf-8") as handle:
+                pointer = json.load(handle)
+            self.assertEqual(sorted(pointer), ["directory", "pid", "port", "python", "token"], name)  # as 0.6 wrote it
+            self.assertFalse(key in json.dumps(pointer), name)
+        for folder, _, names in os.walk(self.folder):
+            for name in names:
+                if name != "server.lock":
+                    with open(os.path.join(folder, name), "rb") as handle:
+                        self.assertFalse(key.encode() in handle.read(), name)
+        # A second server has a key of its own, also on the port and with the token of the first.
+        other = server_module.Server(self.board, self.server.page, 0, self.server.token)
+        self.addCleanup(other.server_close)
+        self.assertFalse(other.hook_key == key)
+        self.assertEqual(other.token, self.server.token)
 
 
 class PageFileTest(unittest.TestCase):

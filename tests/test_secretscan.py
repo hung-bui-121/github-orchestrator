@@ -36,18 +36,24 @@ SHOWN = (
     ("--db-password X1", "--db-password %s"), ("--session-token X1", "--session-token %s"), ("--db_password=X1", "--db_password=%s"),
     ("--aws-secret-access-key X1", "--aws-secret-access-key %s"), ("--ssl-key-store-password X1", "--ssl-key-store-password %s"),
     ("-uadmin:X1", "-uadmin:%s"), ("-u admin:12345678", "-u admin:%s"), ("--user=admin:1234", "--user=admin:%s"),
+    # "-u=" before a pair in quotes or without them.
+    ('-u="bob:hunter2"', '-u="bob:%s"'), ("-u='bob:hunter2'", "-u='bob:%s'"), ("curl -u=bob:X1 http://x", "curl -u=bob:%s http://x"),
+    # A sign that stands alone between the name and the value is no value.
+    ("--db-password = hunter2", "--db-password = %s"), ("--password = X1 --host db", "--password = %s --host db"), ("--token : X1", "--token : %s"),
+    ("--password   =   X1", "--password   =   %s"),
 )
 # What the rules for commits and those for reports find in these lines: (by the first, by the second). As it was before
 # there were rules for command lines.
 GENERIC, WITH_PASSWORD = (["generic_secret"], ["generic_secret"]), (["generic_secret"], ["generic_secret", "password"])
 FOUND_BEFORE = {'PASSWORD="nhiều từ"': GENERIC, 'PASSWORD="ab\\"cd1234"': WITH_PASSWORD, '{"password": "ab\\"cd1234"}': WITH_PASSWORD,
-                '{"password":"ab"cd1234"}': WITH_PASSWORD, "PASSWORD='ab'cd1234' x": WITH_PASSWORD}
+                '{"password":"ab"cd1234"}': WITH_PASSWORD, "PASSWORD='ab'cd1234' x": WITH_PASSWORD, "--db-password = hunter2": WITH_PASSWORD}
 LEFT = ("--password-stdin", "--token-file f", "--password $PW", "--password --host db", "-u 1000:1000", "-u admin:", "git push -u origin x",
         "mysql -P 3306", "mysql --port=3306", "ls -p", "grep -p", "PWD=/home/u", "OLDPWD=/a", "X_PASS=$Y",
         # A word that only has such a name in it, and a name that tells what kind of secret it is or where it lies.
         'passed="all"', "compass: 'north'", "bypass = 'all'", 'secretary: "Ann Lee"', "tokenType: 'a'", '"token_type":"Bearer"',
         'password_file: "/a b"', 'PASSWORD_FILE="/a b"', 'token_uri="https://x y"', "tokenUrl: 'x y'", "secretsPath: 'a b'", 'secretName: "my tls"',
-        "--ask-pass site.yml", "--no-password db", "--skip-password db", "--with-token x", "-u 0:0", "--user 1000:1000")
+        "--ask-pass site.yml", "--no-password db", "--skip-password db", "--with-token x", "-u 0:0", "--user 1000:1000",
+        "-u=1000:1000", "git push -u=origin x", "-u=admin:", "--password = $PW", "--password = = x", "--password = ")
 # What people write into a bug report, with the rule that finds it there; as it was before the bounds of that rule.
 REPORTED = ["mk: Hunter2!x", "mk = Hunter2!x", "mk:Hunter2!x", 'mk: "Hunter2!x"', "mk: `Hunter2!x`", "**mk**: **Hunter2!x**", "mật khẩu: Hunter2!x",
             "mật khẩu của tôi là: Hunter2!x", "mat khau : 'Hunter2!x'", "pwd:" + " " * 50 + "Hunter2!x", "pass: " + "*" * 10 + "Hunter2!x",
@@ -159,7 +165,7 @@ class CommandRuleTests(unittest.TestCase):
             self.assertEqual(len(names), 1, line)
             found.setdefault(names[0], []).append(line)
         self.assertEqual({name: len(lines) for name, lines in found.items()},
-                         {"quoted_value": 15, "option_value": 11, "user_password": 6, "glued_password": 3, "env_password": 2, "payment_key": 3})
+                         {"quoted_value": 15, "option_value": 15, "user_password": 9, "glued_password": 3, "env_password": 2, "payment_key": 3})
         self.assertEqual([name for name, _, _ in secretscan.COMMAND_RULES], list(found))
         for _, regex, _ in secretscan.COMMAND_RULES:
             self.assertIn("keep", regex.groupindex)
@@ -191,7 +197,8 @@ class TimeTests(unittest.TestCase):
                 "x", " ", "=", ":", "-", "1", "a1", "é", 'mk"', "pass", "-p", " -p ", "password password ",
                 "mk:`", "mk:*", 'mk:"', "mk: ", "--db-password ", "--a-b-c-token ", "--a-", "a-", "--ask-", "-ua:", "-u", "-u 1:1 ", "--user=",
                 "mysql -p'", "A_PASS='", "PASSWORD='", 'PASSWORD="a', "password: '", "token", "tokens", "tokentoken=", 'secretsecretsecret="',
-                "compass", "bypass", "token_type", "tokenType: '", "\"'", "passpass", "token_", 'token="a token=\'b ', "password='a b'x ")
+                "compass", "bypass", "token_type", "tokenType: '", "\"'", "passpass", "token_", 'token="a token=\'b ', "password='a b'x ",
+                "-u=", '-u="', "-u=a:", "-u=1:1 ", "-u==", "--password = ", "--password : ", "--token =", "--a-token = = ", "--password    ")
 
     def lines(self, size):
         """One line each, `size` long: every beginning of a secret again and again, and one long word behind each."""
@@ -203,7 +210,9 @@ class TimeTests(unittest.TestCase):
             # A value without an end is read once, also when the quote that opens it is never closed.
             'password="' + "a" * size, "password='" + "a " * (size // 2), "--token '" + "a" * size, "-u a:" + "b" * size, "-u" + "a" * size,
             "-u " + "1" * size, "--" + "a-" * (size // 2), "--" + "a" * size, "A_PWD=" + "x" * size, "sk_live_" + "a" * size,
-            "mysql -p" + "a" * size, "mysql -p'" + "a" * size, "secret" * (size // 6) + '="' + "a" * size, 'token="a' * (size // 8) + "'"]
+            "mysql -p" + "a" * size, "mysql -p'" + "a" * size, "secret" * (size // 6) + '="' + "a" * size, 'token="a' * (size // 8) + "'",
+            "-u=" + "a" * size, '-u="' + "a" * size, "-u=" + "1" * size, "--password = " + "x" * size, "--password" + " " * size + "= x",
+            "--password =" + " " * size + "x", "--password = '" + "a" * size]
 
     @staticmethod
     def rows(size):

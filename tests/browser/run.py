@@ -60,7 +60,7 @@ VIEW_ONLY = "Thẻ này được mở bằng một địa chỉ đã đi qua Cla
 ACT_ROWS = "[...document.querySelectorAll('#activity-log > details')].map((row) => row.querySelector('summary').innerText.replace(/\\s+/g, ' ').trim())"
 ACTORS = "[...document.querySelectorAll('#activity-rail .act-actor')].map((node) => node.innerText.replace(/\\s+/g, ' ').trim())"
 TO_END = "Math.round($('activity-log').scrollHeight - $('activity-log').scrollTop - $('activity-log').clientHeight)"
-SILENT = "Phiên này không gửi hoạt động (bản plugin cũ, hoặc hook bị tổ chức chặn)."
+SILENT = "Phiên này không gửi hoạt động (bản plugin cũ, hook bị tổ chức chặn, hoặc Claude Code và trang dùng hai thư mục dữ liệu khác nhau)."
 BASH = {"tool_name": "Bash", "tool_input": {"command": "npm test"}, "tool_use_id": "toolu_01"}
 GITHUB_TOKEN = "ghp_" + "a1B2" * 9  # built from parts, so that this file passes the scan for secrets
 # How a tab stands that will never hold a key.
@@ -180,7 +180,7 @@ class PageCase(CommandCase):
         page.type(text)
 
     def send_people(self, people, root=None):
-        client.connect(self.inbox_of(root or self.root)).call("people", {"people": people})
+        self.at(root).call("people", {"people": people})
 
     def answers(self, **options):
         result = self.orc("wait", **options)
@@ -194,7 +194,7 @@ class PageCase(CommandCase):
 
     def hand_over(self, **options):
         """What an update does: the running server ends, the next one takes its address."""
-        client.connect(self.user).call("stop", {"replacing": True})
+        self.running().call("stop", {"replacing": True})
         client._wait_until_free(self.user)
         return self.orc("start", **options)
 
@@ -468,12 +468,12 @@ class PageCase(CommandCase):
         self.show(page, 1)
         report = page.run("snapshot.projects[0].report.id")
         elsewhere = {"choices": [], "text": "", "fields": {"what": "từ thẻ khác", "severity": "minor"}, "files": []}
-        client.connect(self.state).call("answer", dict(elsewhere, id=report))
+        self.at().call("answer", dict(elsewhere, id=report))
         page.wait("snapshot.projects[0].report.id !== %d && formOf(snapshot.projects[0].id).item.id !== %d" % (report, report))
         self.assertTrue(page.run("Boolean(%s.querySelector('form'))" % FORM))  # nothing was typed: simply the next form
         self.write(page, "của tôi")
         report = page.run("snapshot.projects[0].report.id")
-        client.connect(self.state).call("answer", dict(elsewhere, id=report))
+        self.at().call("answer", dict(elsewhere, id=report))
         page.wait(FORM + ".innerText.includes('đã được gửi ở nơi khác')")
         self.assertEqual(page.run(FORM + ".querySelector('.draft').textContent"), "Chuyện gì xảy ra? của tôi")
         page.run(FORM + ".querySelector('.unsent button').click()")
@@ -747,7 +747,7 @@ class PageCase(CommandCase):
         page.wait(FORM + "?.querySelector('textarea')?.value === 'lỗi của game'")
 
         report = page.run("formOf(place.project).item.id")
-        client.connect(self.inbox_of(game["cwd"])).call("answer", {"id": report, "choices": [], "text": "", "files": [],
+        self.at(game["cwd"]).call("answer", {"id": report, "choices": [], "text": "", "files": [],
                                                                     "fields": {"what": "từ thẻ khác", "severity": "minor"}})
         page.wait(FORM + ".innerText.includes('đã được gửi ở nơi khác')")
         self.reload(page)
@@ -788,7 +788,7 @@ class PageCase(CommandCase):
             return real(path, options); }; })()""")
         report = page.run("snapshot.projects[0].report.id")
         page.run(SEND)
-        client.connect(self.state).call("answer", {"id": report, "choices": [], "text": "", "files": [],
+        self.at().call("answer", {"id": report, "choices": [], "text": "", "files": [],
                                                     "fields": {"what": "từ thẻ khác", "severity": "minor"}})
         page.wait(FORM + ".innerText.includes('đã được gửi ở nơi khác')")
         self.assertIn("của tôi", page.run(FORM + ".querySelector('.draft').textContent"))
@@ -1088,8 +1088,8 @@ class PageCase(CommandCase):
         self.ask(*[{"text": "Câu số %d?" % number} for number in range(1, 21)], **game)
         self.ask(*[{"text": "Câu số %d?" % number} for number in range(21, 41)], **game)
         for number in range(1, 41):
-            client.connect(self.inbox_of(game["cwd"])).call("answer", {"id": number + 1, "choices": [], "text": "đáp %d" % number})
-        connection = client.connect(self.state)
+            self.at(game["cwd"]).call("answer", {"id": number + 1, "choices": [], "text": "đáp %d" % number})
+        connection = self.at()
         connection.call("answer", {"id": FIRST, "choices": [1], "text": "nhưng giữ điểm"})
         self.orc("resolve", str(SECOND), "--answer", SCRIPT)
         page = self.open_page(self.address_again())
@@ -1127,7 +1127,7 @@ class PageCase(CommandCase):
 
         def asked():
             self.orc("start")
-            client.connect(self.user).call("page-failed", {})
+            self.running().call("page-failed", {})
             found.extend(self.orc("start")["warnings"])
             return found
         wait_until(asked)
@@ -1138,11 +1138,11 @@ class PageCase(CommandCase):
     def listed(self, *bugs, root=None, **values):
         """What a session read from GitHub."""
         report = dict({"enabled": True, "login": "an", "can_write": True, "truncated": False, "issues": list(bugs)}, **values)
-        client.connect(self.inbox_of(root or self.root)).call("verify/list", report)
+        self.at(root).call("verify/list", report)
 
     def carry(self, outcome, **values):
         """What an `inbox wait` does with the press that waits: it takes it, and says what became of it. Returns its number."""
-        inbox = client.connect(self.state)
+        inbox = self.at()
         press = inbox.call("verify/next", {"watcher": "w"})["press"]
         inbox.call("verify/result", dict({"id": press["id"], "outcome": outcome, "state": "closed" if outcome == "closed" else "open"},
                                          **values))
@@ -1347,7 +1347,7 @@ class PageCase(CommandCase):
         self.assertEqual(([item["press"] for item in verify["issues"]], [note["number"] for note in verify["notes"]]), ([None], [7]))
         other.run("$('verify-refresh').click()")
         other.wait("$('verify-checked').textContent.endsWith('Đang xem lại trên GitHub…')")
-        self.assertEqual(client.connect(self.state).call("verify/next", {"watcher": "w"}), {"refresh": True, "press": None})
+        self.assertEqual(self.at().call("verify/next", {"watcher": "w"}), {"refresh": True, "press": None})
         self.listed(bug(9, "Điểm sai"), bug(15, "Mới sửa"))
         other.wait(BUGS + ".length === 2 && !$('verify-checked').textContent.includes('Đang xem lại')")
         page.wait(BUGS + ".length === 2")
@@ -1560,7 +1560,7 @@ class PageCase(CommandCase):
         found = []
 
         def told():
-            client.connect(self.user).call("page-failed", {})
+            self.running().call("page-failed", {})
             found.extend(self.orc("start", env={"ORC_INBOX_OPEN": "0"})["warnings"])
             return found
         wait_until(told)

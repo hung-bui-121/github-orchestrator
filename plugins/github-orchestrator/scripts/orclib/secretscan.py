@@ -46,12 +46,14 @@ _NO_NAME = r"(?!(?:(?<=com)|(?<=by))pass|%ss?[_-]?(?:type|file|path|ur[il]|name)
 COMMAND_RULES = (
     # In small letters a name goes on with "s" at most: "tokens", but neither "passed" nor "secretary".
     ("quoted_value", re.compile(r"""(?i)(?P<keep>%s%s(?-i:s?(?![a-z]))\w{0,20}["']?\s{0,3}[:=]\s{0,3})%s""" % (_NO_NAME, _NAME, _Q)), True),
-    # Up to three words before the name, as in --db-password; --no-password and the like take no value.
-    ("option_value", re.compile(r"""(?i)(?P<keep>(?<![\w-])--?(?!(?:ask|no|skip|with)[-_])(?:[a-z0-9]{1,20}[-_]){0,3}%s(?:=|\s{1,4}))"""
-                                r"""(?![-$%%<])(?:%s|[^\s"']+)""" % (_NAME, _Q)), True),
-    # "-u 1000:1000" names a user and a group by number; any other pair is a user and a password.
-    ("user_password", re.compile(r"""(?P<keep>(?<![\w-])(?:-u\s{0,4}|(?:--user|--proxy-user)(?:=|\s{1,4}))["']?"""
-                                 r"""(?!\d{1,100}:\d{1,10}(?:["']|\s|$))[^\s:"']{1,100}:)[^\s"']+"""), True),
+    # Up to three words before the name, as in --db-password; --no-password and the like take no value. A "=" or ":"
+    # that stands alone belongs to what is kept, as in "--password = X", and is never the value.
+    ("option_value", re.compile(r"""(?i)(?P<keep>(?<![\w-])--?(?!(?:ask|no|skip|with)[-_])(?:[a-z0-9]{1,20}[-_]){0,3}%s(?:=|\s{1,4}(?:[=:]\s{1,4})?))"""
+                                r"""(?![-$%%<]|[=:]\s)(?:%s|[^\s"']+)""" % (_NAME, _Q)), True),
+    # "-u 1000:1000" names a user and a group by number; any other pair is a user and a password. No user begins with
+    # "=": without that, "-u=1000:1000" would be read again as the user "=1000".
+    ("user_password", re.compile(r"""(?P<keep>(?<![\w-])(?:-u(?:=|\s{0,4})|(?:--user|--proxy-user)(?:=|\s{1,4}))["']?"""
+                                 r"""(?!=|\d{1,100}:\d{1,10}(?:["']|\s|$))[^\s:"']{1,100}:)[^\s"']+"""), True),
     ("glued_password", re.compile(r"""(?P<keep>\b(?:mysql|mysqldump|mysqladmin|mysqlsh|mariadb|mariadb-dump)(?:\.exe)?(?![\w-])"""
                                   r"""[^\n|;&]{0,300}?\s-p|\bsshpass\s{1,4}-p\s{0,4})(?:%s|(?![\s"'])[^\s"']+)""" % _Q), True),
     ("env_password", re.compile(r"""(?P<keep>[A-Za-z0-9]_(?i:pwd|pass)=)(?![\s$%<"'])[^\s"']+"""), True),

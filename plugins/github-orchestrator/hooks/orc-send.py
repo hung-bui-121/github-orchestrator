@@ -1,25 +1,39 @@
 """Usage: orc-send.py POINTER EVENT     (the hook's JSON arrives on stdin)
 
 Hands one event of a Claude Code hook to the question page. Started by orc-hook.sh for every event of a session, so it
-loads nothing but these four modules, which Python has loaded anyway: the server reads the JSON.
+loads nothing but these six modules: the server reads the JSON.
 
-It never prints a byte that came over the network. Whoever listens on the port of the pointer may be anybody, and Claude
-reads what a hook prints. The server answers with a code, the sentences are here, and only the hook of `Stop` says one of
-them. Whatever else happens, it prints nothing and ends with 0: a hook that fails would disturb Claude.
+Where the page is, it reads in the folder of the user: server.json there has the port, the token and a key. POINTER, the
+file in the folder of the project, can be written by anybody who can write to that folder. It says one thing only: under
+which id the page has the project. Before one byte of the event leaves, whoever listens on the port has to prove that it
+holds the key, and the event goes out on that very connection, with a sum that only a holder of the key can make.
+
+It never prints a byte that came over the network. The server answers with a code, the sentences are here, and only the
+hook of `Stop` says one of them, and only when the answer came with the proof for this very event. Whatever else happens,
+it prints nothing and ends with 0: a hook that fails would disturb Claude.
+
+Whatever it does with the event, it reads all of it first: Claude Code is writing it, and must never find that the hook
+has left. So it ends when stdin is closed, and not before.
 """
+import hashlib
+import hmac
 import os
 import socket
 import sys
 import time
 
 MAX_BODY = 4 * 1024 * 1024  # a larger event is not sent; the page says that one was left out
+MAX_FILE = 16 * 1024        # what is read of server.json and of the pointer: all that counts stands in their first lines
 MAX_REPLY = 4096            # headers and code; the longest code has 205 bytes
 MAX_VALUE = 200
 MAX_IDS = 20
 CONNECT_SECONDS = 0.3       # the server is on this machine: it answers at once or it is gone
-REPLY_SECONDS = 5           # for sending the event and reading the whole answer, however slowly it comes
+HELLO_SECONDS = 1           # for the proof; whoever has the port of a server that died may never answer
+REPLY_SECONDS = 5           # for all of it: the proof, sending the event and reading the whole answer, however slowly it comes
 # Nothing else may stand in a header: the token and the ids are made of these.
 PLAIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+HEX = frozenset("0123456789abcdef")
+KEY_LENGTH, SUM_LENGTH, MAX_PROJECT = 64, 64, 64
 # What Claude is told when its turn ends, for the codes "wait" and "close <ids>". Without a quote or a backslash: they
 # are put into JSON as they stand.
 NUDGE_TO_WAIT = ("The user sent a message on the question page and no `inbox wait` runs in this session. Run `inbox wait` as a "
@@ -28,6 +42,26 @@ NUDGE_TO_CLOSE = ("`inbox wait` returned a message of the user from the question
                   "id %s. When you are through with it, close it: `inbox reply <id> --text-file=<file>` with a short answer, "
                   "or `inbox resolve <id> --done` when there is nothing to say. Not through with it yet: leave it open.")
 BLOCK = '{"decision": "block", "reason": "%s"}'
+
+
+def user_dir():
+    """Where the plugin keeps what belongs to this user: the rules of orclib.core.user_dir(), of which this file can load
+    nothing. None for an ORC_HOME that is no full path: it would name another folder wherever a hook happens to run."""
+    home = os.environ.get("ORC_HOME")
+    if home:
+        # On Windows a full path names its drive or its server. "/x" is another folder on every drive, which os.path.isabs
+        # says only since Python 3.13. The one place where the two functions differ on purpose: the commands take it.
+        full = os.path.isabs(home) and (sys.platform != "win32" or bool(os.path.splitdrive(home)[0]))
+        return os.path.abspath(home) if full else None
+    if sys.platform == "win32":
+        parent = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    elif sys.platform == "darwin":
+        parent = os.path.join(os.path.expanduser("~"), "Library", "Application Support")
+    else:
+        parent = os.environ.get("XDG_STATE_HOME", "")
+        if not os.path.isabs(parent):
+            parent = os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(parent, "github-orchestrator")
 
 
 def between(text, start, stops):
@@ -39,37 +73,128 @@ def between(text, start, stops):
     return rest[:length]
 
 
-def read_pointer(path):
-    """(port, token) from server.json of the project, as `core.write_json` wrote it. No JSON parser: see above."""
+def read_text(path):
+    """The start of a file. Never all of it: a pointer of any size costs a hook the same."""
     with open(path, encoding="utf-8") as handle:
-        text = handle.read()
-    return int(between(text, '"port": ', ",}\r\n ")), between(text, '"token": "', '"')
+        return handle.read(MAX_FILE)
 
 
-def exchange(port, request):
-    """What the server answers with status 200, and b"" when there is no such answer or not all of it in time."""
-    with socket.create_connection(("127.0.0.1", port), CONNECT_SECONDS) as connection:
-        until = time.monotonic() + REPLY_SECONDS
-        connection.settimeout(REPLY_SECONDS)
-        connection.sendall(request)
-        reply = b""
-        while len(reply) <= MAX_REPLY:
-            left = until - time.monotonic()
-            if left <= 0:
-                break
-            connection.settimeout(left)  # one limit for all of it: an answer that comes byte by byte is none
-            chunk = connection.recv(MAX_REPLY + 1 - len(reply))
-            if not chunk:
-                head, _, body = reply.partition(b"\r\n\r\n")
-                status, *headers = head.split(b"\r\n")
-                whole = b"Content-Length: %d" % len(body) in headers  # as the server writes it; half an answer is none
-                return body if whole and status.split(b" ")[1:2] == [b"200"] else b""
-            reply += chunk
-    return b""
+def read_server(folder):
+    """(port, token, key) from server.json of the user's folder, as `core.write_json` wrote it. No JSON parser: see above.
+    A server from before there were keys has none: that is no server for a hook."""
+    text = read_text(os.path.join(folder, "inbox", "server.json"))
+    return int(between(text, '"port": ', ",}\r\n ")), between(text, '"token": "', '"'), between(text, '"hook_key": "', '"')
+
+
+def read_project(pointer):
+    """The id under which the page has the project: what stands behind the first dot of the token in its pointer. Nothing
+    else of that file is used, neither its port nor its token nor its python."""
+    return between(read_text(pointer), '"token": "', '"').partition(".")[2]
 
 
 def plain(value):
     return len(value) <= MAX_VALUE and PLAIN.issuperset(value)
+
+
+# --- the three sums of orclib/inboxlib/proof.py; a test compares them ---
+
+def _digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sum(key, *lines):
+    return hmac.new(key.encode("ascii"), "\n".join(lines).encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def hello_proof(key, nonce, reply):
+    return _sum(key, "orc-hello", nonce, _digest(reply))
+
+
+def reply_proof(key, nonce, method, path, event, request, status, reply):
+    return _sum(key, "orc-reply", nonce, "%s %s" % (method, path), event, _digest(request), str(status), _digest(reply))
+
+
+def event_sign(key, nonce, event, project, session, pid, dropped, request):
+    return _sum(key, "orc-event", nonce, event, project, session, pid, dropped, _digest(request))
+
+
+# --- the connection ---
+
+def parts(reply):
+    """(status, proof, the length it announces or None, body) of an answer, as the server writes its headers."""
+    head, _, body = reply.partition(b"\r\n\r\n")
+    status, *headers = head.split(b"\r\n")
+    proof, length = b"", None
+    for header in headers:
+        if header.startswith(b"X-Orc-Proof: "):
+            proof = header[len(b"X-Orc-Proof: "):]
+        elif header.startswith(b"Content-Length: "):
+            digits = header[len(b"Content-Length: "):]
+            length = int(digits) if digits.isdigit() and digits == b"%d" % int(digits) else None
+    return b"".join(status.split(b" ")[1:2]), proof, length, body
+
+
+def proved(given, wanted):
+    return len(given) == SUM_LENGTH and hmac.compare_digest(given, wanted.encode("ascii"))
+
+
+def receive(connection, until, room):
+    """The next bytes, at most `room`; b"" when the other side has closed or the time is up."""
+    left = until - time.monotonic()
+    if left <= 0 or room <= 0:
+        return b""
+    connection.settimeout(left)  # one limit for all of it: an answer that comes byte by byte is none
+    return connection.recv(room)
+
+
+def greeted(connection, port, key, until):
+    """Whether the other side proves that it holds the key. It is sent a number and nothing else: no token, no name of an
+    event, no id, no byte of the event. Its answer is read by the length it announces, since the connection stays."""
+    nonce = os.urandom(16).hex()
+    connection.sendall(("POST /api/hello HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Orc-Nonce: %s\r\nContent-Length: 0\r\n"
+                        "Connection: keep-alive\r\n\r\n" % (port, nonce)).encode("ascii"))
+    reply = b""
+    while True:
+        status, proof, length, body = parts(reply)
+        if b"\r\n\r\n" in reply and (length is None or len(body) >= length):
+            return status == b"200" and length == len(body) and proved(proof, hello_proof(key, nonce, body))
+        chunk = receive(connection, until, MAX_REPLY + 1 - len(reply))
+        if not chunk:
+            return False
+        reply += chunk
+
+
+def answered(connection, until):
+    """All that the other side says before it closes, or b"" when that is more than an answer can be or takes too long."""
+    reply = b""
+    while len(reply) <= MAX_REPLY:
+        chunk = receive(connection, until, MAX_REPLY + 1 - len(reply))
+        if not chunk:
+            return reply if until > time.monotonic() else b""
+        reply += chunk
+    return b""
+
+
+def exchange(port, token, key, event, project, session, pid, dropped, body):
+    """The code that the server answers to the event, and b"" when it is not the server, does not answer with status 200,
+    not all of it in time, or not with the proof for this event. One connection for the proof and for the event: who
+    proved itself is the one that gets the event."""
+    with socket.create_connection(("127.0.0.1", port), CONNECT_SECONDS) as connection:
+        started = time.monotonic()
+        if not greeted(connection, port, key, started + min(HELLO_SECONDS, REPLY_SECONDS)):
+            return b""
+        nonce = os.urandom(16).hex()
+        headers = [("Host", "127.0.0.1:%d" % port), ("X-Orc-Token", "%s.%s" % (token, project)), ("X-Orc-Event", event),
+                   ("X-Orc-Session", session), ("X-Orc-Pid", pid), ("Content-Type", "application/json"),
+                   ("Content-Length", len(body)), ("Connection", "close")] + ([("X-Orc-Dropped", dropped)] if dropped else [])
+        headers += [("X-Orc-Nonce", nonce), ("X-Orc-Sign", event_sign(key, nonce, event, project, session, pid, dropped, body))]
+        request = "POST /api/hook HTTP/1.1\r\n" + "".join("%s: %s\r\n" % header for header in headers) + "\r\n"
+        connection.settimeout(max(started + REPLY_SECONDS - time.monotonic(), 0.001))
+        connection.sendall(request.encode("ascii") + body)
+        status, proof, length, code = parts(answered(connection, started + REPLY_SECONDS))
+        whole = length == len(code)  # half an answer is none
+        right = proved(proof, reply_proof(key, nonce, "POST", "/api/hook", event, body, 200, code))
+        return code if whole and status == b"200" and right else b""
 
 
 def goes_on(body):
@@ -100,21 +225,31 @@ def sentence(code):
     return BLOCK % (NUDGE_TO_CLOSE % ", ".join(str(number) for number in numbers))
 
 
+def drain():
+    """Read what is left of the event, and throw it away."""
+    while sys.stdin.buffer.read(1 << 16):
+        pass
+
+
 def main(pointer, event):
-    port, token = read_pointer(pointer)
-    if not port or not token or not plain(token) or not plain(event):
+    folder = user_dir()
+    if folder is None or not plain(event):
+        return
+    port, token, key = read_server(folder)
+    if not port or not token or not plain(token) or "." in token or len(key) != KEY_LENGTH or not HEX.issuperset(key):
+        return
+    project = read_project(pointer)
+    if not 1 <= len(project) <= MAX_PROJECT or not plain(project) or "." in project:
         return
     # The event names its session itself; these two help the server when a session got a new id. Left out when odd.
     session, pid = (value if plain(value) else "" for value in map(os.environ.get, ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID"), ("", "")))
     body = sys.stdin.buffer.read(MAX_BODY + 1)
-    dropped = [("X-Orc-Dropped", "1")] if len(body) > MAX_BODY else []
+    dropped = "1" if len(body) > MAX_BODY else ""
     silent = event != "Stop" or bool(dropped) or goes_on(body)  # of an event that was not read to its end nothing is known
     if dropped:
         body = b""
-    headers = [("Host", "127.0.0.1:%d" % port), ("X-Orc-Token", token), ("X-Orc-Event", event), ("X-Orc-Session", session),
-               ("X-Orc-Pid", pid), ("Content-Type", "application/json"), ("Content-Length", len(body)), ("Connection", "close")]
-    request = "POST /api/hook HTTP/1.1\r\n" + "".join("%s: %s\r\n" % header for header in headers + dropped) + "\r\n"
-    code = exchange(port, request.encode("ascii") + body)  # also when nothing will be said: the server gets the event
+        drain()  # before the connection: whoever writes the event must not wait for the server
+    code = exchange(port, token, key, event, project, session, pid, dropped, body)  # also when nothing will be said: the server gets the event
     said = "" if silent else sentence(code)
     if said:
         sys.stdout.buffer.write(said.encode("ascii"))
@@ -123,7 +258,11 @@ def main(pointer, event):
 
 if __name__ == "__main__":
     try:
-        main(*sys.argv[1:3])
-    except BaseException:  # also when the process is told to end: nothing may be said about it
+        try:
+            main(*sys.argv[1:3])
+        except Exception:
+            pass
+        drain()  # on every way out, the early ones and the errors too
+    except BaseException:  # also when the process is told to end: nothing may be said about it, and nothing more is read
         pass
     os._exit(0)  # not through the interpreter's own end, which reports an output that was closed
