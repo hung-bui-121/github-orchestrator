@@ -14,7 +14,10 @@ where there is no repository yet.
   `[{"code", "message", ...}]`. Codes are English snake_case. Code and comments are English.
 - Tokens never reach stdout, stderr, argv, files or exceptions. `core.emit` redacts registered secrets.
 - Tests: stdlib `unittest`, one file per module, runnable in parallel and independent of each other. Real git in temp
-  folders, a fake `gh` executable, no network, no real browser. The complete suite should finish in about a minute.
+  folders, a fake `gh` executable, no network, no real browser. `python tests/run.py` runs every test class in a process of its own, the longest first, and is the run for every
+  change; with everything it takes about a quarter of an hour on Windows, where the security software looks at each program that starts. `ORC_TEST_JOBS`: how many classes run at
+  the same time (default: 8, or the number of processors when that is less). `ORC_TEST_DEEP=1` adds the heavy tests, which repeat a check at more moments, in more old formats or
+  with more values (`helpers.deep`); it is run before a release. A run ends with how many tests were left to it.
 
 ## Layout and ownership
 
@@ -22,7 +25,7 @@ where there is no repository yet.
 .claude-plugin/marketplace.json
 plugins/github-orchestrator/
   .claude-plugin/plugin.json            name github-orchestrator, version 0.7.0
-  hooks/hooks.json, hooks/orc-hook.sh   [inbox]
+  hooks/hooks.json, orc-hook.sh, orc-send.py   tell the page what the sessions do, see "Control from the page" [inbox]
   inbox/index.html                      [inbox]
   rules/{base,python,web,unity-csharp}.md                       [review]
   templates/review-rules.md                                     [review]
@@ -48,14 +51,15 @@ plugins/github-orchestrator/
     verification.py   which fixed issues wait for their reporter, and the verdict [core]
     waitingfacts.py   the one GraphQL read behind it: labels, label times, pull requests [core]
     secretscan.py, scope.py, rules.py, findings.py, bundles.py  pure review engine [review]
-    inboxlib/     store.py, server.py, client.py, commands.py   [inbox]
+    inboxlib/     store.py, hub.py, dashboard.py, server.py, client.py, commands.py; the rest in the module tables below [inbox]
     inboxlib/verifylist.py, verifywork.py   bugs that wait for the user: the list and the button, see "Verification by origin" [inbox]
     reviewcmd.py, submit.py          command groups             [delivery]
     dispatch*.py, worktrees.py, taskfile.py, workerreply.py, filelock.py   issues given to workers [dispatch]
     team*.py, worker*.py, claudeprogram.py        the workers themselves, see "A fixed team of workers" [dispatch]
     autoland.py, protectedfiles.py, setaside.py   conditions for automatic landing [delivery]
   skills/{setup,issue,bug,start,submit,dispatch,orchestrate,worker}/SKILL.md [skills]
-tests/test_<module>.py, tests/helpers.py (helpers: core); tests/sandbox/run.py: trials on the real GitHub, throwaway repository only; tests/browser/run.py: the page in headless Chrome or Edge
+tests/run.py, tests/test_<module>.py, tests/helpers.py (helpers: core); tests/sandbox/run.py: trials on the real GitHub, throwaway repository only; tests/browser/run.py: the page in headless Chrome or Edge
+tests/old_stores/: one `questions.json` written by each released version (and by two builds in between); a new version gets its file on the day it is released
 ```
 
 `cli.py` maps a group name to a module and imports only the one being used, so groups can be built independently:
@@ -189,7 +193,7 @@ not in `required_labels()`.
 | `review scope --result-file F`, `review code --result-file F` | verify the reviewers' replies against the bundle |
 | `submit commit --files F ... [--include-out-of-scope F ...] [--type T] [--title T]` | commit exactly the reviewed files |
 | `submit deliver [--mode pr]` | checks, then pull request or direct landing according to config; `--mode pr` is the only override. The result has `waits_for`: the reporter an issue stays open for, or `null` |
-| `inbox start\|ask\|wait\|list\|resolve\|notify\|session-end\|stop` | question page; a running `wait` also reads the list "Chờ bạn kiểm tra" and carries out its button |
+| `inbox start\|ask\|wait\|list\|resolve\|reply\|stop` | question page; a running `wait` also brings the messages of the user, reads the list "Chờ bạn kiểm tra" and carries out its button. The hooks no longer go through commands |
 
 ## Sync
 
@@ -258,9 +262,10 @@ Re-running `deliver` after an interruption must not land or create anything twic
 
 ## Question page
 
-0.4 replaces "one server per repository" by one for the whole computer: see "One page for all projects". Everything here that does not contradict it stays.
+0.4 replaces "one server per repository" by one for the whole computer: see "One page for all projects". 0.7 changes how the server is found, what the hooks do and where messages lie: see
+"Control from the page". Everything here that does not contradict them stays.
 
-- State in `shared_dir/inbox/`: `questions.json` (atomic) and `server.json` (`port`, `token`, `pid`, `python`), removed on
+- State in `shared_dir/inbox/`: `questions.json` (atomic) and `server.json` (`port`, `token`, `pid`, `python`; since 0.4 only a pointer), removed on
   stop. All worktrees of a repository are one project.
 - `inbox start --session ID` is idempotent: reuse a live server (check that it answers), otherwise spawn a detached one on
   `127.0.0.1` with a random port, then open the browser. The address carries a code that works once, for 10 minutes; the
@@ -270,7 +275,7 @@ Re-running `deliver` after an interruption must not land or create anything twic
 - `inbox wait`: blocks until at least one answer is undelivered, prints them, marks them delivered. Claude runs it in the
   background and is woken when it exits. Without a session id it returns at once with `nothing_pending` when no question is open; fails with
   `inbox_stopped` when the server is gone. Answers survive a restart, and one printed twice is better than one lost.
-- `inbox resolve ID --answer-file F | --answer T | --outdated`: answered in chat, or no longer needed; the page shows it as closed.
+- `inbox resolve ID --answer-file F | --answer T | --outdated | --done`: answered in chat, or no longer needed; the page shows it as closed. `--done` is for a bug report (0.5) or a message (0.7) that Claude is through with.
 - Sessions: a session lives as long as its Claude process (`CLAUDE_PID` + start time); without that information, 40 minutes after
   its last command. The next session inherits open questions and unread answers of dead ones, marked `from_earlier_session`.
 - Updates reach the page by streaming, not polling timers: browsers throttle timers in hidden tabs and the badge would lag.
@@ -278,7 +283,8 @@ Re-running `deliver` after an interruption must not land or create anything twic
   allows it. Text is inserted with `textContent` only. Vietnamese UI, keyboard usable, light and dark.
 - Hooks: `Notification` (`permission_prompt`) adds an attention item that counts in the badge; it clears when dismissed, on the
   next user prompt, on `Stop`, or after 5 minutes. `SessionEnd` unregisters the session; the server stops when none is left, or
-  after 12 hours without contact when no Claude process is known. Hooks must exit fast and silently when no server runs, and never fail the session.
+  after 12 hours without contact when no Claude process is known. Since 0.7 more events are sent, by a program of their own instead of `inbox` commands. Hooks must exit fast and silently when no
+  server runs, and never fail the session.
 
 ## Bug reports with media, severity, verification (0.2)
 
@@ -404,16 +410,19 @@ Product view: `design.md` section 14. One server per user of the computer shows 
 
 ### Where things live
 
-- **Per project, unchanged:** `<shared_dir>/inbox/questions.json` and `files/`. Questions belong to the project, not to the page.
+- **Per project, unchanged:** `<shared_dir>/inbox/questions.json` and `files/`. Questions belong to the project, not to the page. A message of the user (0.7) is never in there.
 - **Per user:** `core.user_dir()/inbox/`: `ORC_HOME` when set (tests), else `%LOCALAPPDATA%/github-orchestrator`, `~/Library/Application Support/github-orchestrator`, or
-  `${XDG_STATE_HOME:-~/.local/state}/github-orchestrator`; mode 700. It holds `server.lock`, `server.json`, `handover.json`, `server.log`, `settings.json` (`{"theme", "port"}`) and
-  `projects.json` (known projects: directory, name, repository, last use; at most 50, the longest unused go first).
-- **Pointer:** while a project is open on the page, its own `inbox/server.json` has the usual content (`port`, `token`, `pid`, `python`). Hooks and commands find the server through it as before,
-  so `orc-hook.sh` does not change. A command without a pointer looks into the user folder. The pointer is removed when the project is closed. Its token is `<token>.<project id>`, and it also holds the
-  project's folder, so that a copied project does not talk to the original.
-- **One writer per store:** the server holds `<project inbox>/server.lock` for every open project. A server of an older plugin version (`PROTOCOL` 1) that still runs for the project is
-  replaced as today, before its store is opened. An older plugin that meets the new server through the pointer gets `plugin_outdated`, as today.
-- The port of the last start is tried first, so that the browser keeps the page's permissions; a random one when it is taken. The token is new for every start, except in a handover.
+  `${XDG_STATE_HOME:-~/.local/state}/github-orchestrator`; mode 700. It holds `server.lock`, `probe.lock`, `server.json` (since 0.7 with the `hook_key`), `handover.json`, `server.log`,
+  `settings.json` (`{"theme", "port"}`), `projects.json` (known projects: directory, name, repository, last use; at most 50, the longest unused go first) and, since 0.7,
+  `messages-<project id>.json` for every project whose user has written to the orchestrator.
+- **Pointer:** while a project is open on the page, its own `inbox/server.json` has the usual content (`port`, `token`, `pid`, `python`). The pointer is removed when the project is closed. Its token
+  is `<token>.<project id>`, and it also holds the project's folder, so that a copied project does not talk to the original. Up to 0.6 hooks and commands found the server through it. Since 0.7 they
+  take the server from the user folder only and use the pointer as a sign that a page shows this project: "Finding the server" in "Control from the page". It is still written in full for the sessions of
+  older plugins.
+- **One writer per store:** the server holds `<project inbox>/server.lock` for every open project. A server from before 0.4 (`PROTOCOL` 1, one per project) that still runs for the project is told to stop
+  before the store is opened. An older plugin that meets the new server through the pointer gets `plugin_outdated`, as today.
+- The port of the last start is tried first, so that the browser keeps the page's permissions; a random one when it is taken. The token is new for every start, except in a handover from one server of the
+  user folder (0.4 or later) to the next. A server from before 0.4 hands nothing over: a page of it that is still open does not come back, and a new tab opens.
 
 ### Server
 
@@ -427,7 +436,8 @@ Product view: `design.md` section 14. One server per user of the computer shows 
 
 ### Page state and routes
 
-`state`: `{"type": "state", "build", "theme", "projects": [{"id", "name", "repository", "folder", "ended", "sessions": n, "waiting": n}], "questions": [...], "attention": [...]}`, everything with `project`.
+`state`: `{"type": "state", "build", "theme", "projects": [{"id", "name", "repository", "folder", "ended", "sessions": n, "waiting": n}], "questions": [...], "attention": [...]}`, everything with `project`
+(what 0.7 adds is in "Control from the page").
 `name` is the repository name; two projects with the same name are told apart by `folder`. `questions` and `attention` carry `window` (1, 2, ...) when more than one session of the project is alive.
 History is not part of the stream any more: `POST /api/history {"project": id|null, "text": "", "before": cursor|null}` -> `{"items": [...], "next": cursor|null, "skipped": [names]}`, newest first, 30 at a time, over
 all known projects, also those not open now (read only; a damaged or missing one is skipped). `text` matches question, answer, issue number; letter case and Vietnamese accents do not matter. The state carries
@@ -439,7 +449,7 @@ known projects that are not open. `attention` items carry `since`. `POST /api/th
 
 The user talks to the orchestrator only. New optional keys of a question:
 - `kind`: `"question"` (default) or `"report"` (the bug form). The page knows exactly these two; the reminder about a permission is shown as one of the orchestrator. (0.7 adds `"verify"`, which
-  exists only as a closed entry of the history: "Verification by origin".)
+  exists only as a closed entry of the history: "Verification by origin"; and `"message"`, what the user writes to the orchestrator: "Control from the page".)
 - `worker`: issue number of the worker the question comes from. The page writes "Điều phối", and "câu hỏi từ worker #12" beside it. `asked_by` is accepted and ignored.
 - `holds`: up to 10 `{"issue", "title"}`: what stands still until the answer is there, the own issue first.
 `dispatch report` returns its questions with `worker`, not with `asked_by`.
@@ -642,7 +652,7 @@ derived again after any interruption. Nothing new runs in the background.
 | `issuecmd` | `issue templates` |
 
 `clonestate` imports nothing that imports it. No other module changed for this: delivery, review, dispatch, team, workers, sync, the question page and the hooks are the code of 0.6 (what the other
-feature of 0.7 changes in them is in "Verification by origin").
+features of 0.7 change in them is in "Verification by origin" and "Control from the page").
 
 ```python
 # clonestate
@@ -798,7 +808,7 @@ was imported and its parser built, its function never ran: nothing changes on th
 
 | In a lite clone | Commands |
 |---|---|
-| Run | `clone` (all), `env check`, `account list`, `account use`, `inbox` (all, those of the hooks included), `issue` (all), `work status`, `team status` (read only; `own_team` is false, since no team can be started) |
+| Run | `clone` (all), `env check`, `account list`, `account use`, `inbox` (all; the hooks run too), `issue` (all), `work status`, `team status` (read only; `own_team` is false, since no team can be started) |
 | Refused | `work begin`, `work sync`; `review`, `submit`, `dispatch`, `worker` (all); `team start`, `stop`, `restart`, `remove`, `self-check`; `project setup` |
 
 One refusal is not the guard's: `issue create --origin=agent` is `origin_agent_in_lite`, raised by the command itself (see "Verification by origin").
@@ -1045,8 +1055,8 @@ Who gets which `issue.verify`:
   `(job, ready)`; a direct landing that is repeated after a lost race reads the issue again as before.
 - Direct landing of an issue that waits: comment (with "Issue vẫn mở, chờ người báo kiểm tra lại."), no close, status `needs-verify`; one found closed stays closed. Result `issue_closed: false`,
   `issue_status: "needs-verify"`. An agent's bug of a verified kind: closed, no status, the comment says "Bug do agent tự phát hiện nên đóng luôn."
-  A bug that nobody is the reporter of: the same, with "Bug do một ứng dụng báo, không ai kiểm tra lại được, nên đóng luôn." for an app (`app_of`), else "Người báo bug không còn tài khoản trên
-  GitHub nên đóng luôn."
+  A bug that nobody is the reporter of: the same, with "Tác giả issue không phải người dùng GitHub, không ai kiểm tra lại được, nên đóng luôn." for an app (`app_of`), else "Người báo bug không còn
+  tài khoản trên GitHub nên đóng luôn."
 - Pull request of an issue that waits: `Refs #N`; the warning `closing_commits_on_branch` (`number`) when a commit of `base..head` would close the issue (`text.closes_issue`); `issue_stays_open` is not
   given. Old commits are never rewritten.
 - `submit deliver` returns `waits_for`: `reporter_of` the issue when it stays open for them; `null` means that nobody is waited for and the issue closes. It is never `app/...`.
@@ -1069,8 +1079,8 @@ Who gets which `issue.verify`:
 - While pull requests of the plugin for the issue are open, that error also has `open_pull_requests: [numbers]`, ascending, and its message names them and says to merge or close them. The key is absent
   when none is open, and always in a project that verifies nothing (no facts are read there). The same for `--result=failed`. No added call: the facts are those `_look` read.
 - Result: `{"number", "url", "result": "passed", "status": null, "state": "closed", "reopened": false, "assignees", "comment_url": null, "reporter", "closed_now", "warnings"}`. `verified_by_other`
-  (`reporter`) when the account is not the reporter; the command still does it. Nobody is the reporter: `reporter: null` in the result and in the warning, which then reads "Bug #N do ứng dụng <name> báo, ứng
-  dụng không tự kiểm tra lại được. Bạn vừa xác nhận thay." for an app, else "Người báo bug #N không còn tài khoản trên GitHub. Bạn vừa xác nhận thay người đó."
+  (`reporter`) when the account is not the reporter; the command still does it. Nobody is the reporter: `reporter: null` in the result and in the warning, which then reads "Tác giả của bug #N (<name>) không
+  phải người dùng GitHub nên không ai kiểm tra lại được. Bạn vừa xác nhận thay." for an app, else "Người báo bug #N không còn tài khoản trên GitHub. Bạn vừa xác nhận thay người đó."
 - No comment is written. Interrupted after the close: the issue waits on in the form `closed`, and the same command finishes it.
 
 `issue verify N --result=failed --body-file F [--attachments FILE]`: comment with the marker (not twice for the same text in the same round), `status:ready`, then `gh issue reopen` only for a closed
@@ -1224,3 +1234,169 @@ What is not covered: `design.md` 18.10.
 
 A button for "not fixed" (said in chat, with evidence); reminders to the reporter; closing a bug that waits too long; another verifier than the reporter; a command that adds `origin:agent` after
 creation; rewriting old commits of a branch; reopening an issue that somebody closed by hand while it waited.
+
+## Control from the page (0.7)
+
+Product view: `design.md` section 19. The user writes to the orchestrator on the page instead of in the terminal, and sees on the tab "Hoạt động" what the sessions of a project do. That needs three
+things the page did not have: a way to tell the user's tab from everybody who knows the token, commands and hooks that provably talk to the user's server, and a place for the user's words that no
+project can write to. `PROTOCOL` stays 2. Permission dialogs are not answered here; Claude Code asks for them as before.
+
+| Module | Job |
+|---|---|
+| `inboxlib/control` (new) | Which tabs may act for the user: control tickets, page keys, the alarm when a ticket is used twice. No lock, no HTTP, no browser |
+| `inboxlib/proof` (new) | The three HMAC sums by which the server proves an answer and a hook signs an event. Pure. `orc-send.py` has its own copy; a test compares them |
+| `inboxlib/client`, `runfiles` | Finding, starting and replacing the server through the user folder; the pointer, the locks, `handover.json` |
+| `inboxlib/activity` (new) | One ring of records per session, in memory only, within fixed bounds. Knows nothing of projects, hooks or HTTP |
+| `inboxlib/hookevents` (new) | One hook event as the tab shows it: masked first, then cut. Pure |
+| `inboxlib/store` | Two files, one list in memory: `questions.json` of the project and the messages in the user folder; the table `LAW` of what both may hold |
+| `inboxlib/hub`, `dashboard`, `server`, `validation`, `history`, `userfiles`, `browser` | Life of a message, the state for the page, routes, keeping a fault to one project, the names of the message files, opening the browser |
+| `hooks/orc-hook.sh`, `orc-send.py` | Passing on the events of Claude Code |
+
+### Finding the server
+
+- Commands and hooks look in one place, `server.json` of the user folder: `port`, `token`, `pid`, `python`, `hook_key` (64 hex digits, new with every server process, in no other file).
+- A greeting comes first: `POST /api/hello` with a number (`X-Orc-Nonce`, 32 hex digits) and without the token. The answer carries `X-Orc-Proof`, an HMAC-SHA256 with the key over the number and the
+  body. Without the right proof the token is never sent. Every later answer carries a proof over the number, method, path, event name, both bodies and the status. An answer without it is not read:
+  `inbox_stopped` with `unproven: true`.
+- The pointer in the project says one thing to them, that a page shows this project. No port, token or program is taken from it, because whoever can write to the project can write the pointer.
+  Commands ask the server for the id of their project (`POST /api/find`); hooks take the id from the pointer and sign it with the event.
+- An answer is read up to 4 KiB for a greeting and 64 MiB otherwise, and the time limit holds for the whole exchange.
+- A server of 0.4 to 0.6 has no key in its file and holds `server.lock`: it is told to stop with `replacing` and replaced. `handover.json` (port, token) lets open tabs and running `wait` commands find
+  the next one; it counts for 60 s and stays 3 s after the new server is up. A server from before 0.4 is recognised by a pointer whose token has no dot while the lock of the project is held; it hands
+  nothing over.
+- `probe.lock`: a command that tries a lock to learn whether it is held has it for a moment itself, so only one tries at a time.
+- `project_locked` with `elsewhere: true`: a server of another user folder (another `ORC_HOME`, another account of the computer) has the project open. One project is never on two pages.
+- The server runs isolated (`python -I`) in the temp folder of the system, so that no module lying in a project is loaded.
+
+### Which tab may speak for the user
+
+The token lies in the pointer, where every session of the project can read it. So the token opens the page, and a second secret says that a tab belongs to the user.
+
+| Secret | Who gets it | Valid |
+|---|---|---|
+| View ticket | the address in `browser_not_opened`, which goes through a command and the chat | once, 10 minutes; the tab gets the token and `view_only` |
+| Control ticket (`c.…`) | the address the server itself opens in the browser; no command sees it | once, 60 s; the tab gets the token and a page key |
+| Page key | the memory of the server and of one tab, on no disk | while its stream is connected, and 60 s after; gone with a reload, a restart of the server, "Tắt điều khiển" |
+
+- The tab that the server opened is armed at once. Any other shows "Bật điều khiển": `POST /api/control/open` opens a second tab, which hands its key to the first one over a `BroadcastChannel` and
+  closes itself.
+- A view-only tab never takes a key; its button opens a control tab beside it.
+- A control ticket that comes a second time was read off by somebody, and nobody can tell by whom. Its key is revoked, every page shows the alarm until "Tôi đã đọc" on an armed tab, messages of that
+  key that no `wait` has returned are taken back (`revoked`), those that Claude has are marked (`suspect`).
+- `ORC_INBOX_OPEN=0`, or no browser where the server was started: `can_open` is false and no tab can be armed. A server keeps the environment it was started with.
+
+### A message of the user
+
+`{"id", "kind": "message", "text", ...}`, a closed entry of the store like a report that was sent. `Hub.send_message` gives it to the window the user chose, else to the one that holds the team, else
+to the first. A window that is gone: whichever session waits next gets it, with `from_earlier_session`.
+
+| Status | Meaning | Page |
+|---|---|---|
+| `sent` | saved, no `wait` has printed it; after 60 s with `unheard`: `no_session`, `not_waiting`, `old_plugin`, `busy` | "Đã gửi, Claude chưa nhận", and the reason |
+| `handed` | a `wait` printed it | "Đã tới phiên Claude lúc …, chờ Claude đọc" |
+| `seen` | that session started `wait` again, so its Claude has read it | "Claude đã nhận lúc …" |
+| `replied`, `done` | `inbox reply`, or `inbox resolve --done` | the answer, or "Claude đã xử lý xong, không để lại câu trả lời" |
+| `unconfirmed` | received and never closed: the oldest once there are more than 20, or a `suspect` one whose session is over | "Claude đã nhận lúc …, không báo lại là đã xong" |
+| `withdrawn` | taken back before a `wait` printed it | "Đã thu hồi" |
+
+- A `wait` says `takes: ["message"]`; one of an older plugin does not and is never handed a message. The item has `id`, `kind`, `text`, `created_at`, `from_earlier_session` and nothing else.
+- `reply` and `--done` need a message that a `wait` has returned (`message_not_received`). `--outdated` is refused (`not_for_messages`).
+- Withdrawing and handing out exclude each other: one of the two happens, never both. `send_id` makes a second send of the same text after a lost answer the same message.
+- Limits: 4000 characters for a message and for an answer; 20 messages that nobody received (`too_many_messages`); the page shows the last 5 that are over, the history keeps 200 messages.
+- Messages do not count in `waiting` or in the badge: Claude is waited for, not the user.
+
+### Two files, one list
+
+- `questions.json` stays in the project; messages are written only to `messages-<project id>.json` in the user folder: `{"version": 1, "messages": [...], "unverified"?}`. Only the server writes it.
+  When a change touches both, the file of the project is written first and the message file last; the message file decides.
+- Reading drops from `questions.json` every record of kind `message`, every one that has the id of a message, and every kind nobody writes there (allowed: `question`, `report`, `verify`). So a project
+  can never put a word into the user's mouth. The texts of undelivered ones go into `unverified` (at most 20 are kept, 500 characters of each are shown) and the page says "Có tin không do trang này
+  ghi" until "Tôi đã đọc" on an armed tab.
+- That notice is made when a project is opened, or used again after a rest. A record written while the project is open is overwritten with the next change and gives no notice.
+- Answers, questions and reports in `questions.json` are believed as before. Whoever can write to `.git` can forge them.
+- `LAW` in `store.py` names every key the code reads, with a check of its value. It is applied after reading and before every write, so that the server never writes a file it could not read again
+  (`change_refused`). Unknown keys are kept and written back. Nesting deeper than 32, half characters, numbers that are not finite and whole numbers from 2^53 on are damage.
+- A damaged `questions.json` is set aside by `inbox start` as `questions.json.broken-<time>` and the project starts anew, with the warning `store_recovered`. Damaged while the project is open and
+  rests: `store_damaged` until `inbox stop` and `inbox start`. A damaged message file is set aside the same way, without a warning; the messages that waited in it are lost. Nothing deletes these files
+  or the message files of old projects.
+
+### A fault stays where it is
+
+An exception that nobody expected is kept to the request, the project, the connection or the background task it happened in. The request is answered `server_fault`; a project that cannot be shown is
+left out of the state and named in `faulty`; the others go on. `server.log` gets the frames and the type of the error, never its message, which may quote the user.
+
+### Hooks and the activity tab
+
+- `hooks.json` registers twelve events: `SessionStart`, `UserPromptSubmit`, `PreToolUse` (commands, subagents, skills, web and MCP tools only), `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`,
+  `Notification` (`permission_prompt`), `SubagentStart`, `SubagentStop`, `StopFailure`, all of them `async`; and `Stop` and `SessionEnd`, for which Claude Code waits.
+- `orc-hook.sh` runs for every one of them in every project. It reads the pointer of the project and `server.json` of the user folder with what the shell has built in; without a page it ends there and
+  no Python is started. It takes the path of Python from the user folder only and always ends with 0.
+- `orc-send.py` greets the server and sends the event on the same connection: `POST /api/hook`, at most 4 MiB, signed (`X-Orc-Sign`) over the event name, project, session, process id and body.
+  When anything goes wrong it prints nothing and ends well; all of it takes 5 s at most. A larger event is not sent; the tab says that one was left out.
+- The answer is always 200, as text: nothing, or for `Stop` the code `wait` or `close 3,4`. For these two the hook prints one of two fixed sentences as `{"decision": "block", "reason": …}`: a message
+  waits and no `inbox wait` runs, or a message was received and not closed. Each once per message, never while `stop_hook_active`. No text of the server or of the user reaches Claude this way.
+- Shown is only a session that has run an `inbox` command in the project, or a worker of its team. Of any other window only the permission reminder is kept, as before.
+- `hookevents.shape` masks (the rules of `secretscan`, passwords on a command line, the token and keys of the page), writes hidden characters as codes, then cuts. Of a file only the number of lines
+  and, for `Write` and `Edit`, the first five.
+- Bounds: 16 KiB a record, 300 records or 1 MiB a session, 32 MiB in all; the oldest go first. A session that ended is kept 30 minutes. After 15 minutes without an event a session that was busy is
+  `quiet`: Claude Code tells nobody that the user pressed Esc.
+- The stream carries it beside the state: `GET /api/stream?activity=<epoch>.<seq>`, lines `{"type": "activity", "epoch", "seq", "reset", "since", "actors": [...], "events": [...]}` with at most 200
+  events. `epoch` is new with every server; a page that comes back gets what it missed, or everything with `reset`.
+
+### Routes and state
+
+| Route | Who | Does |
+|---|---|---|
+| `POST /api/hello`, `/api/find`, `/api/hook` | commands and hooks | see above. `hello` needs no token |
+| `POST /api/reply`, `/api/done` | commands | answer a message; close a message or a report |
+| `POST /api/sign-in` | page | ticket -> `{"token", "page_key"}` or `{"token", "view_only": true}` |
+| `POST /api/control/open` | page | opens a tab that gets a key |
+| `POST /api/control/lock`, `/api/control/acknowledge` | armed page | forgets all keys; "Tôi đã đọc" for the alarm |
+| `POST /api/message` `{"project", "text", "window", "send_id"}` | armed page | -> `{"id"}` |
+| `POST /api/message/withdraw`, `/api/message/acknowledge` | armed page | takes a message back; "Tôi đã đọc" for `unverified` |
+
+An armed page sends its key as `X-Orc-Page`. Routes of commands refuse a request with an `Origin`. `/api/notify`, `/api/clear` and `/api/session-end` stay for the hooks of older plugins.
+
+`state` gains `faulty: [{"id", "name"}]`, `control: {"can_open", "alarm", "alarm_at", "alarm_reached"}` and `armed` (of this very tab). Each project gains
+`windows: [{"window", "actor", "listening", "takes_messages", "holds_team"}]`,
+`messages: [{"id", "text", "created_at", "window", "status", "handed_at", "seen_at", "unheard", "reply", "from_earlier_session", "send_id", "revoked", "suspect"}]` and
+`unverified: {"count", "since", "items": [{"text", "cut", "found_at"}]}` or `null`.
+
+### Errors and warnings
+
+| Code | From | Details |
+|---|---|---|
+| `page_view_only` (warning) | `inbox start`, `inbox ask`: the server could not open a browser and the command did, so the tab is view-only | |
+| `browser_not_opened` (warning, as before) | the same two; its address now gives a view-only tab, and `message` says so | `url` |
+| `store_recovered` (warning, as before) | `inbox start` | `path` |
+| `message_not_received`, `not_a_message` | `inbox reply`; the first also `resolve --done` | `id` |
+| `not_for_messages` | `inbox resolve --outdated` | `id` |
+| `reply_invalid` | `inbox reply`, empty or too long | |
+| `change_refused`, `server_fault` | any command or page request | |
+| `project_locked` with `elsewhere` | commands | `elsewhere: true` |
+| `control_required`, `ticket_reused` | page, 403 | |
+| `control_unavailable`, `control_open_failed`, `control_busy` | `/api/control/open` | |
+| `message_invalid`, `too_many_messages`, `no_session`, `window_not_found` | `/api/message` | |
+| `message_already_taken` | `/api/message/withdraw` | `id` |
+
+### Where things live
+
+| What | Lives in | Survives |
+|---|---|---|
+| Messages, notice about foreign ones | `messages-<project id>.json` in the user folder | everything but the loss of that folder; a project that moves, or another `ORC_HOME`, has another file, and messages that still wait are left behind without a word |
+| Page keys, tickets, alarm, activity | memory of the server | nothing |
+| `hook_key` | `server.json` of the user folder | the server process |
+| Token, view-only mark, drafts | `sessionStorage` of a tab | a reload |
+
+### Tests
+
+`test_inbox_control` (tickets, keys, alarm), `test_inbox_messages`, `test_inbox_law` (the table against stores with faults put into them, and `tests/old_stores/`), `test_inbox_activity`,
+`test_hookevents` (shape, masking), `test_hook_sender` (shell script and sender against a server, a dead port and a foreign one), `test_proof`, `test_inbox_lifecycle` (replacing, handover, older
+servers), `test_runner` (the runner itself), `test_skill_examples` (what `common.md` says about messages). The browser tests go through arming, the message box and the tab.
+
+What is not covered: `design.md` 19.7.
+
+### Left out on purpose
+
+Answering permission dialogs on the page (planned); writing to a worker; interrupting a running turn; files in a message; starting or waking a session; keeping activity on disk; proving that answers
+and reports in `questions.json` are the user's.

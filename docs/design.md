@@ -33,6 +33,11 @@ từ `mps-git-flow` (GitLab + Jira).
 | 22 | Bug có nguồn gốc. Bug Claude tự thấy trong lúc làm việc, kể cả khi người dùng bấm đồng ý cho tạo, là bug của agent và mang label `origin:agent`. Mọi bug khác là bug do người báo, và người kiểm tra là người đã báo, tức tác giả issue; bug tạo trên github.com hoặc có từ trước 0.7 cũng vậy. Bản lite không tạo bug mang dấu agent. |
 | 23 | Ở dự án bật kiểm tra lại (`issue.verify`): bug của agent sửa xong thì đóng luôn; bug do người báo sửa xong vẫn **mở** và chờ người báo. Bug mà người báo không còn tài khoản GitHub, và bug do một ứng dụng hay tích hợp tạo ra, cũng đóng luôn khi bản sửa vào: không bug nào nằm mở mà không ai được hỏi, và ứng dụng thì không bao giờ bấm nút hay xem trang được. Cái giá được chấp nhận: commit và pull request của loại issue được kiểm tra không còn dùng cách viết khiến GitHub tự đóng issue, tiêu đề là `fix: issue #20 Sửa nút Lưu`; đóng hay không do một dòng trong thân quyết định. Dự án không bật vẫn `fix: #20 …` và không đổi gì. |
 | 24 | Trang câu hỏi có mục "Chờ bạn kiểm tra": mỗi thành viên chỉ thấy bug do chính mình báo đang chờ. Mỗi bug một nút duy nhất, việc của nó là đóng issue. Mục có số riêng, không cộng vào số trên thẻ trình duyệt. "Chưa hết lỗi" vẫn nói trong chat kèm bằng chứng. |
+| 25 | Người dùng nhắn được cho điều phối ngay trên trang, không phải sang terminal. Chỉ nhắn điều phối, không nhắn worker. Tin là lời của người dùng, như gõ trong chat, nhưng không phải là đồng ý cho một hộp thoại xin quyền. |
+| 26 | Chỉ thẻ trình duyệt đã bật điều khiển mới nói thay người dùng được. Tải lại trang là mất, phải bật lại. |
+| 27 | Tab "Hoạt động" cho xem điều phối và worker đang làm gì. Dữ liệu chỉ nằm trong bộ nhớ của trang, không ghi ra ổ đĩa. |
+| 28 | Lệnh và hook chỉ tin trang chứng minh được nó giữ khóa nằm trong thư mục người dùng. Thứ nằm trong thư mục dự án không chỉ đường tới trang được. |
+| 29 | Tin của người dùng chỉ lưu trong thư mục người dùng, không bao giờ trong dự án. Cái giá được chấp nhận: mất thư mục đó, hoặc dời dự án đi chỗ khác, thì mất các tin còn chờ mà không có báo. |
 
 ## 2. Vai trò
 
@@ -167,8 +172,8 @@ worker <--SendMessage-- điều phối <--orc wait kết thúc-- server local <-
 
 1. Skill đầu tiên của plugin chạy trong phiên sẽ tự bật server và mở trang. Đã bật rồi thì dùng lại, không mở thêm tab.
    Không bật ở mọi phiên Claude Code, để dự án không dùng plugin khỏi bị mở trang.
-2. Điều phối chạy `orc.py inbox wait` ở nền. Lệnh kết thúc khi có câu trả lời, và Claude Code tự đánh thức điều phối. Xử
-   lý xong thì chạy lại lệnh chờ.
+2. Điều phối chạy `orc.py inbox wait` ở nền. Lệnh kết thúc khi có câu trả lời, phiếu báo lỗi hay tin nhắn, và Claude Code
+   tự đánh thức điều phối. Lệnh chờ được chạy lại ngay sau đó.
 3. Trong lúc một issue chờ trả lời, các issue khác vẫn chạy.
 
 ### 6.2 Trên trang có gì
@@ -178,6 +183,7 @@ worker <--SendMessage-- điều phối <--orc wait kết thúc-- server local <-
   người dùng bấm cho phép.
 - Lịch sử câu đã trả lời, và trạng thái mất kết nối nếu phiên Claude đã đóng.
 - Từ 0.7, dự án bật kiểm tra lại có thêm mục "Chờ bạn kiểm tra" (mục 18). Mục này có số riêng, không tính vào badge.
+- Từ 0.7, mục Điều phối có thêm ô "Nhắn điều phối", và trang có thêm tab "Hoạt động" (mục 19). Cả hai không tính vào badge.
 - Trong chat chỉ có một dòng "có 2 câu hỏi mới trên trang". Trả lời trong chat vẫn được, câu đó sẽ được đóng trên trang.
 
 ### 6.3 Giới hạn
@@ -189,7 +195,8 @@ worker <--SendMessage-- điều phối <--orc wait kết thúc-- server local <-
 
 ### 6.4 An toàn
 
-- Chỉ nghe ở `127.0.0.1`, mỗi lần bật có token riêng, kiểm tra header `Host`.
+- Chỉ nghe ở `127.0.0.1`, mỗi lần bật có token riêng, kiểm tra header `Host`. Từ 0.7, việc nói thay người dùng cần thêm khóa của thẻ, và
+  trang phải chứng minh mình là trang thật với mỗi lệnh (mục 19.2, 19.4).
 - Nội dung câu hỏi hiển thị dạng chữ thuần, vì có thể chứa nội dung từ issue.
 - Không dùng trang để nhập token hay mật khẩu.
 - Server tự tắt khi phiên kết thúc hoặc không còn hoạt động.
@@ -285,7 +292,7 @@ plugins/github-orchestrator/
   scripts/orclib/inboxlib/  # server và kho của trang câu hỏi
   scripts/bootstrap.{ps1,sh}
   inbox/index.html          # trang câu hỏi
-  hooks/hooks.json, hooks/orc-hook.sh   # nhắc xin quyền, tắt server khi phiên kết thúc
+  hooks/hooks.json, orc-hook.sh, orc-send.py   # gửi hoạt động lên trang, nhắc xin quyền, nhắc Claude còn tin chưa đọc, tắt server khi phiên kết thúc
   rules/{base,python,web,unity-csharp}.md
   references/               # common.md (các bước chung của mọi skill), lời dặn cho reviewer và worker
   templates/                # mẫu issue và mẫu file rule mà `setup` chép vào dự án
@@ -309,7 +316,7 @@ Danh sách module đầy đủ và việc của từng module: `docs/architectur
 | 0.4 | Một trang câu hỏi chung cho mọi dự án, giao diện mới (mục 14) | Theo dõi nhiều điều phối ở một chỗ, trang dễ dùng và đẹp hơn |
 | 0.5 | Mỗi dự án một mục Điều phối và một phiếu Báo lỗi có sẵn (mục 15) | QC tự báo lỗi lúc nào cũng được |
 | 0.6 | Đội worker cố định, chọn được thư mục làm việc, giao việc theo mạch công việc (mục 16) | Kiểm soát được ổ đĩa, tải máy và token |
-| 0.7 | Tải dự án từ thư mục trống, bản lite cho người báo lỗi, chuyển bản lite thành bản đầy đủ tại chỗ (mục 17). Kiểm tra lại bug theo người báo, mục "Chờ bạn kiểm tra" trên trang (mục 18) | Báo lỗi và quản lý issue mà không cần source trên máy; người báo bug tự xác nhận bug đã hết bằng một nút |
+| 0.7 | Tải dự án từ thư mục trống, bản lite cho người báo lỗi, chuyển bản lite thành bản đầy đủ tại chỗ (mục 17). Kiểm tra lại bug theo người báo, mục "Chờ bạn kiểm tra" trên trang (mục 18). Nhắn điều phối và tab "Hoạt động" trên trang (mục 19) | Báo lỗi và quản lý issue mà không cần source trên máy; người báo bug tự xác nhận bug đã hết bằng một nút; giao việc và theo dõi ngay trên trang |
 
 ## 12. Cài đặt
 
@@ -388,7 +395,7 @@ Người dùng đã chọn mẫu A ("Đường ray") ngày 2026-12-24, kèm bố
    (vẫn phải bấm trong Claude Code). Cột "Đang dừng chờ bạn" vì thế chỉ có hai loại: **Điều phối** và **Phiếu báo lỗi**.
 2. **Chấm đỏ** ở mọi nơi đang cần người dùng nhập: tab, dự án, từng câu trong danh sách, và phần bắt buộc chưa điền trong form. Điền hoặc trả
    lời xong thì chấm mất. Luôn kèm số hoặc chữ, không chỉ dựa vào màu.
-3. **Hai tab:** "Câu hỏi từ Claude" và "Đã xong". "Đã xong" là danh sách gọn theo ngày, có tìm kiếm, lọc theo dự án, bấm vào để xem đủ.
+3. **Hai tab** (từ 0.7 có thêm tab "Hoạt động", mục 19)**:** "Câu hỏi từ Claude" và "Đã xong". "Đã xong" là danh sách gọn theo ngày, có tìm kiếm, lọc theo dự án, bấm vào để xem đủ.
 4. **Nhiều dự án, nhiều điều phối:** cả máy chỉ có một trang. Cột trái chia nhóm theo dự án và cho biết dự án nào đang chạy, đang chờ, đã đóng phiên.
 
 Giữ từ bản trước: một file HTML, không tải gì từ Internet, nội dung hiển thị dạng chữ thuần, badge số câu chờ, theme **Sáng / Tối / Theo máy**
@@ -715,7 +722,8 @@ lỗi", #20 được tạo, không có label nguồn gốc.
 - Plugin không dùng cách "để GitHub đóng rồi mở lại": GitHub đóng chậm vài giây nên dễ hụt, người theo dõi nhận hai thông báo, issue bị ghi là "mở lại" (chữ
   plugin đang dùng để hiểu là "bị trả về"), và khi PR được merge bằng nút thì không có code nào của plugin chạy.
 - Bug do ứng dụng tạo, và bug mà người báo không còn tài khoản GitHub, đi theo dòng "của agent" của bảng: thân ghi `Closes`, issue đóng. Comment khi giao
-  thẳng có câu "Bug do một ứng dụng báo, không ai kiểm tra lại được, nên đóng luôn." hoặc "Người báo bug không còn tài khoản trên GitHub nên đóng luôn."
+  thẳng có câu "Tác giả issue không phải người dùng GitHub, không ai kiểm tra lại được, nên đóng luôn." hoặc "Người báo bug không còn tài khoản trên GitHub nên
+  đóng luôn."
   Điều này cũng được tính lại sau khi các lệnh kiểm tra của dự án chạy xong.
 - Ai đó đóng tay một bug đang chờ: plugin không mở lại. Bug nằm ở dạng "đã đóng, còn nhãn chờ" cho tới khi người báo xác nhận.
 - Lệnh giao trả thêm `waits_for`: tên người báo khi issue ở lại chờ; không có gì nghĩa là không chờ ai và issue đóng. Skill nói rõ với người dùng bug còn mở tới khi người đó
@@ -883,12 +891,12 @@ Bản lite không làm code nên Claude ở đó không "tự thấy lỗi khi �
 - Sau khi bị trả về, bug chỉ chờ lại qua một pull request mới được merge, một lần giao thẳng, hoặc label `status:needs-verify` gắn tay. Gắn tay
   `status:in-review` không đưa nó về hàng chờ.
 - Bug của ứng dụng, hoặc của người đã mất tài khoản, mà đã đang chờ từ trước: vẫn chờ, nhưng không hiện trên trang của ai và nút trả lời "không phải bug do
-  bạn báo". Ai ghi được lên repo xác nhận thay trong chat (`issue verify N --result=passed`), kèm cảnh báo "Bug #N do ứng dụng <tên> báo, ứng dụng không tự
-  kiểm tra lại được. Bạn vừa xác nhận thay." hoặc "Người báo bug #N không còn tài khoản trên GitHub. Bạn vừa xác nhận thay người đó." Riêng bug đang chờ ở
+  bạn báo". Ai ghi được lên repo xác nhận thay trong chat (`issue verify N --result=passed`), kèm cảnh báo "Tác giả của bug #N (<tên>) không phải
+  người dùng GitHub nên không ai kiểm tra lại được. Bạn vừa xác nhận thay." hoặc "Người báo bug #N không còn tài khoản trên GitHub. Bạn vừa xác nhận thay người đó." Riêng bug đang chờ ở
   dạng đã đóng nhờ pull request đã merge thì rời hàng chờ: nó đã đóng, và không phân biệt được với bug vừa đóng cùng bản sửa.
 - Issue mà tác giả là một tổ chức trông y như issue của tài khoản đã xóa trong những gì plugin đọc được, nên cũng đóng cùng bản sửa và nhận câu "không còn
   tài khoản". Mọi kiểu tác giả khác không phải người dùng (ví dụ tài khoản giữ chỗ sau khi nhập dữ liệu; chưa gặp trên GitHub) cũng được coi là không có
-  người báo, và câu chữ gọi chúng là "ứng dụng".
+  người báo, và câu chữ nói tác giả "không phải người dùng GitHub".
 - GitHub CLI cũ tới mức không cho biết tác giả là ứng dụng thì ứng dụng bị coi là người, và bug của nó chờ.
 - Mục "Chờ bạn kiểm tra" không tin riêng bộ lọc "do tôi tạo" của GitHub: mỗi dòng còn được so lại với account. Với một tên account mà GitHub không biết
   (ví dụ account vừa đổi tên), GitHub trả về issue của các tài khoản đã xóa; những issue đó không được bày ra.
@@ -923,3 +931,113 @@ Chưa thử:
 - Bug của ứng dụng, hoặc của người báo không còn tài khoản, trên GitHub thật: phần này mới chạy với GitHub giả. Điều đã xem trên GitHub, chỉ đọc, trên
   repo public: GitHub và `gh` nêu tác giả thế nào khi đó là ứng dụng, tài khoản đã xóa, tổ chức.
 - Một người dùng trùng tên với một ứng dụng có issue trong cùng repo: bộ lọc của GitHub trả về gì thì chưa xem.
+
+## 19. Nhắn điều phối và xem hoạt động từ trang (bản 0.7)
+
+Quyết định 25 đến 29. Người dùng đang phải đổi qua đổi lại giữa trang và terminal: câu hỏi ở trang, còn giao việc và xem Claude đang làm gì thì ở terminal. Từ
+0.7 cả hai việc đó làm được ngay trên trang.
+
+### 19.1 Nhắn điều phối
+
+Mục **Điều phối** của mỗi dự án có ô "Nhắn điều phối" ở trên cùng. Gõ rồi bấm "Gửi cho Claude" (hoặc Ctrl+Enter, trên Mac là ⌘Enter). Claude ghi trong chat một
+dòng "Tin từ trang: …", làm việc đó, và câu trả lời hiện ngay dưới tin.
+
+- **Trang nói đúng tin đang ở đâu, không hứa hơn:** "Đã gửi, Claude chưa nhận", "Đã tới phiên Claude lúc …, chờ Claude đọc", "Claude đã nhận lúc …", "Claude đã
+  trả lời lúc …". Claude nhận tin mà không bao giờ báo là đã xong thì trang ghi "không báo lại là đã xong".
+- **Sau 60 giây chưa ai nhận** thì trang nói lý do: chưa có phiên nào mở, phiên dùng bản plugin cũ, Claude đang bận, hoặc phiên chưa chạy lệnh chờ. Ca cuối cần
+  người dùng gõ một câu bất kỳ trong Claude Code: trang không đánh thức được một phiên đang nằm yên.
+- **"Thu hồi"** dùng được khi Claude chưa nhận. Nhận rồi thì gửi tin mới để đính chính.
+- **Nhiều cửa sổ Claude Code** trong một dự án: chọn ở "Gửi tới". Mặc định là cửa sổ đang giữ đội worker, không có thì cửa sổ đầu tiên.
+- **Cửa sổ nhận tin đã đóng** trước khi làm xong: phiên khác nhận lại, coi tin là thông tin, và hỏi lại trước khi làm việc không đảo ngược được.
+- Tin và câu trả lời dài nhất 4000 ký tự. Nhiều nhất 20 tin chưa được nhận. Dưới ô luôn còn 5 tin đã xong gần nhất, cũ hơn thì ở tab "Đã xong".
+- Tin không tính vào badge: badge đếm việc đang chờ người dùng, còn tin thì chờ Claude.
+- Đang gõ dở thì trang không tự chuyển sang câu hỏi của dự án khác. Bỏ đó quá 2 phút thì trang coi là bản nháp để quên và lại chuyển như thường; chữ vẫn còn.
+
+Chưa có: đính kèm file, lệnh bắt đầu bằng `/`, ngắt việc Claude đang làm, nhắn thẳng cho worker. Hộp thoại xin quyền vẫn chỉ bấm được trong Claude Code; duyệt
+trên trang là việc của lần sau, tin nhắn không thay được.
+
+### 19.2 Thẻ nào được nói thay người dùng
+
+Tin nhắn là lời của người dùng, nên trang phải biết chắc thẻ nào là của người dùng. Token của trang không đủ: nó nằm trong thư mục dự án và phiên Claude nào
+cũng đọc được.
+
+- **Thẻ do trang tự mở** đã bật điều khiển sẵn. Khóa của nó chỉ nằm trong bộ nhớ của thẻ và của trang.
+- **"Bật điều khiển":** thẻ bị tải lại, trang bật lại, hoặc plugin vừa cập nhật thì mất khóa. Bấm nút này; một thẻ thứ hai hiện lên trong chốc lát, trao khóa
+  rồi tự đóng.
+- **Địa chỉ đưa trong chat** (khi không tự mở được trình duyệt) mở ra một thẻ chỉ trả lời câu hỏi và báo lỗi được, vì ngoài người dùng còn có chỗ khác đọc được
+  địa chỉ đó. Thẻ này có nút "Mở thẻ điều khiển".
+- **Mã mở trang bị dùng hai lần:** có thể chương trình khác đã lấy mã. Trang hủy khóa cấp từ mã đó, thu hồi tin gửi bằng khóa đó mà Claude chưa nhận, đánh dấu
+  tin Claude đã nhận, và cảnh báo tới khi người dùng bấm "Tôi đã đọc".
+- Trả lời câu hỏi, gửi phiếu báo lỗi, xem hoạt động không cần bật điều khiển.
+
+### 19.3 Tab "Hoạt động"
+
+Bên trái là từng dự án với các phiên của nó, bên phải là dòng thời gian. Mỗi dòng mở ra được: câu người dùng gõ, lệnh và tool Claude gọi kèm kết quả rút gọn,
+subagent, lượt xong hay hỏng, đang chờ cấp quyền, phiên mở và đóng. Chỉ để xem, không điều khiển được phiên từ đây.
+
+- **Chỉ trong bộ nhớ.** Hoạt động được giữ từ lúc trang bắt đầu chạy, nhiều nhất 300 sự kiện cho một phiên, và mất khi trang tắt. Lý do: dòng thời gian chứa mọi
+  thứ Claude đụng tới, không nên có bản sao trên ổ đĩa.
+- **Không bao giờ có cả file.** Đọc file chỉ hiện số dòng; ghi, sửa file hiện số dòng và 5 dòng đầu. Đọc, ghi, sửa file chỉ hiện khi đã xong.
+- **Che bí mật** theo mẫu trước khi giữ, hiện "[đã che]". Mẫu không bao giờ đủ: xem 19.6.
+- **Không thấy được:** suy nghĩ của Claude, chữ Claude viết giữa các lần gọi tool, cửa sổ chưa dùng plugin trong dự án, và việc xảy ra lúc trang không chạy.
+- **"Không thấy gì từ …":** phiên đang chạy mà 15 phút không có tin gì. Claude Code không báo khi người dùng bấm Esc, nên trang chỉ nói điều nó biết.
+- **"Phiên này không gửi hoạt động":** bản plugin cũ, hook bị tổ chức chặn, hoặc phiên dùng thư mục dữ liệu khác với trang.
+
+Hoạt động do hook của Claude Code gửi. Hook chạy nền nên Claude không phải chờ; dự án không mở trang thì hook dừng ngay, không bật Python. Riêng lúc Claude kết
+thúc lượt, hook có thể nhắc Claude một câu cố định: còn tin chưa đọc thì chạy lệnh chờ, còn tin đã nhận mà chưa đóng thì trả lời hoặc đóng. Mỗi tin chỉ nhắc một
+lần cho mỗi loại.
+
+### 19.4 Trang phải chứng minh mình là trang thật
+
+Trước 0.7, lệnh và hook tìm trang qua một file trong thư mục dự án. Ai ghi được vào thư mục đó có thể chỉ chúng sang chương trình khác, để đọc hoạt động hoặc
+bịa câu trả lời. Từ 0.7:
+
+- Địa chỉ trang và một khóa ngẫu nhiên, mới ở mỗi lần bật, nằm trong thư mục người dùng. Trang chứng minh nó giữ khóa trước khi lệnh nói gì, và lại chứng minh ở
+  từng câu trả lời. Không chứng minh được thì lệnh dừng và không tin gì.
+- Hook ký từng sự kiện bằng khóa đó.
+- File trong thư mục dự án chỉ còn nói "có một trang đang hiện dự án này".
+- Đánh đổi: hai terminal đặt `ORC_HOME` khác nhau không còn dùng chung một trang. Phiên mở sau nhận lỗi nói rõ dự án đang mở ở trang kia.
+
+### 19.5 Dữ liệu nằm ở đâu, và khi file hỏng
+
+- Câu hỏi, câu trả lời, phiếu báo lỗi: vẫn trong `.git` của dự án.
+- Tin của người dùng: trong thư mục người dùng, mỗi dự án một file `messages-<mã dự án>.json`. Tin nằm trong thư mục dự án không bao giờ tới Claude. Trang báo
+  "Có tin không do trang này ghi" khi thấy tin như vậy lúc mở dự án; tin chép vào lúc dự án đang mở thì bị bỏ ở lần lưu kế tiếp mà không báo.
+- Xóa thư mục người dùng, đổi `ORC_HOME`, hoặc dời dự án: tin còn chờ mất, không có báo. Plugin không tự xóa các file tin; file của dự án không còn dùng thì xóa
+  tay được khi trang đã tắt.
+- **File câu hỏi hỏng** chỉ ảnh hưởng dự án của nó. Lần `inbox start` kế tiếp cất file hỏng cạnh đó với đuôi `.broken-<thời điểm>`, bắt đầu file mới, và Claude
+  báo lại. Câu hỏi được đánh số lại từ đầu, nên ô trả lời của một câu mới có thể hiện chữ gõ dở của câu cũ cùng số.
+- Lỗi của chính trang ở một dự án không làm các dự án khác ngừng. Trang báo "Trang không hiện được đủ một dự án" và nêu tên.
+- **Hạ về 0.6:** bản cũ không thấy các tin; chúng nằm chờ tới khi lên lại 0.7.
+
+### 19.6 Giới hạn
+
+Các chốt ở trên chặn thứ nằm trong thư mục dự án và chặn người ngoài máy. Chúng không chặn được:
+
+- **Chương trình khác chạy bằng chính tài khoản máy của người dùng.** Nó đọc được thư mục người dùng và mọi thứ Claude Code đọc được. Tiện ích của trình duyệt
+  cũng vậy.
+- **Ai đặt được biến môi trường của phiên bật trang.** Biến `BROWSER` trỏ tới một chương trình thì chương trình đó nhận được địa chỉ mở trang.
+- **Tắt trang trước khi cảnh báo hiện.** Cảnh báo "mã bị dùng hai lần" và việc thu hồi tin chỉ có khi trang còn chạy.
+- **Bịa dòng hoạt động.** Một dòng ở tab "Hoạt động" không phải bằng chứng rằng Claude đã làm việc đó.
+- **Bịa câu hỏi, câu trả lời, phiếu báo lỗi** bằng cách ghi vào file câu hỏi trong `.git` của dự án, như ở 0.6. Chỉ tin nhắn được bảo vệ.
+- **Bí mật có dạng lạ.** Che theo mẫu bỏ lọt được, ví dụ mật khẩu có dấu nháy ở giữa, `-DbPassword giá-trị`, lệnh viết thành danh sách `["--password", "…"]`,
+  hay biến tên lạ như `SECRET_URL`.
+
+Ngoài ra:
+
+- Trang được bật từ nơi không có trình duyệt (SSH, hoặc `ORC_INBOX_OPEN=0`) thì không bật điều khiển được, cho tới khi trang tắt hẳn rồi được bật lại từ một
+  phiên có màn hình.
+- `ORC_HOME`, nếu dùng, phải là đường dẫn đầy đủ và giống nhau ở mọi phiên; trên Windows phải có ổ đĩa (`C:\…`), nếu không hook bỏ qua. WSL và container có thư
+  mục người dùng riêng.
+- Phiên mở từ trước khi cập nhật còn chạy hook và lệnh cũ, với các lỗ hổng của bản cũ, tới khi được mở lại.
+- Trang do bản trước 0.4 mở và còn để đó lúc cập nhật thì không tự nối lại: đóng nó, thẻ mới sẽ được mở.
+
+### 19.7 Đã chạy thử đến đâu
+
+Trên Windows, bộ test máy và bộ test trình duyệt đều đạt, gồm cả việc thay trang của các bản cũ và mở lại file câu hỏi do từng bản cũ ghi ra.
+
+Chưa thử:
+
+- macOS và Linux: toàn bộ. Firefox và Safari.
+- Một phiên Claude Code thật: Claude nhận tin, trả lời, và làm theo câu nhắc cuối lượt; hook do chính Claude Code gọi. Các phần này mới chạy với sự kiện giả.
+- Cập nhật một plugin đã cài khi nhiều phiên đang mở.

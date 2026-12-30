@@ -18,6 +18,8 @@ Plugin Claude Code giúp team nhỏ quản lý issue và source code trên GitHu
 - **Trang câu hỏi:** Claude hỏi trên một trang web trên máy bạn, có số báo câu chưa trả lời. Mỗi dự án có một mục "Điều phối" liệt kê câu cần trả lời; bạn trả
   lời ở đó, Claude tự làm tiếp. Nhiều dự án chạy
   cùng lúc vẫn dùng chung một trang; có theme sáng, tối.
+- **Nhắn điều phối và xem hoạt động (bản 0.7):** giao việc cho Claude ngay trên trang, không phải sang terminal. Tab "Hoạt động" cho xem điều phối và các
+  worker đang làm gì.
 
 Xem [thiết kế](docs/design.md).
 
@@ -67,6 +69,8 @@ Mở project trong Claude Code, hoặc mở một thư mục trống, rồi nói
 | "bắt đầu làm issue 12, làm cùng tôi ở đây" | Tạo nhánh, nhận issue để làm ngay trong thư mục này |
 | "làm tiếp việc đang dở" | Tiếp tục các issue bị ngắt giữa chừng |
 | "xong rồi, đẩy code lên" | Review, hỏi bạn xác nhận, commit, test, rồi mở PR hoặc đưa vào nhánh chính |
+
+Khi trang câu hỏi đang mở, bạn cũng gõ được những câu trên vào ô "Nhắn điều phối" của trang.
 
 ## Bản lite và bản đầy đủ
 
@@ -181,6 +185,43 @@ viên chỉ thấy bug do mình báo, và việc xác nhận thay người khác
 thứ hai trên GitHub thật, việc mở lại issue bằng nút "Reopen" trên github.com (mới thử bằng lệnh `gh`), và bug của ứng dụng hoặc của người báo không còn tài khoản
 trên GitHub thật.
 
+## Nhắn điều phối và xem hoạt động
+
+**Nhắn điều phối.** Trên trang câu hỏi, mục "Điều phối" của mỗi dự án có ô "Nhắn điều phối". Gõ rồi bấm "Gửi cho Claude" (hoặc Ctrl+Enter, trên Mac là
+⌘Enter). Claude coi đó là lời của bạn, như gõ trong terminal, và câu trả lời hiện ngay dưới tin.
+
+- Trang ghi rõ tin đang ở đâu: chưa nhận, đã nhận, đã trả lời. Claude chưa nhận thì bạn còn "Thu hồi" được.
+- Cần một phiên Claude Code của dự án đang mở và đang chờ trên trang, ví dụ sau "khởi động orchestrator". Trang báo "phiên chưa chạy lệnh chờ" thì gõ một
+  câu bất kỳ trong Claude Code. Claude đang bận thì đọc tin ở bước kế tiếp; trang không ngắt được việc đang chạy.
+- Chưa đính kèm được file, chưa chạy được lệnh bắt đầu bằng `/`. Hộp thoại xin quyền vẫn phải bấm trong Claude Code.
+
+**Bật điều khiển.** Chỉ thẻ trình duyệt đã bật điều khiển mới nhắn được. Thẻ do plugin tự mở thì có sẵn. Tải lại trang là mất: bấm "Bật điều khiển" để có
+lại, một thẻ phụ hiện lên rồi tự đóng. Thẻ mở bằng địa chỉ Claude đưa trong chat chỉ trả lời câu hỏi và báo lỗi được; bấm "Mở thẻ điều khiển" để có một thẻ
+nhắn được.
+
+**Tab "Hoạt động".** Hiện trực tiếp từng phiên và worker của dự án: câu bạn gõ, lệnh Claude chạy kèm kết quả rút gọn, subagent, lúc xong lượt, lúc chờ cấp
+quyền. Chỉ để xem. Dữ liệu nằm trong bộ nhớ của trang, tắt trang là hết. Không thấy được suy nghĩ của Claude và những gì xảy ra lúc trang không chạy.
+
+**Những điều trang không chặn được.** Trang chỉ nghe trên máy bạn. Tin của bạn chỉ lưu trong thư mục người dùng, nên file trong dự án không giả làm tin của
+bạn được. Nhưng:
+
+- **Chương trình khác chạy bằng tài khoản máy của bạn** đọc được những gì bạn đọc được, kể cả khóa của trang. Biến môi trường `BROWSER` trỏ tới một chương
+  trình thì chương trình đó nhận được địa chỉ mở trang. Trang có cảnh báo khi mã mở trang bị dùng hai lần, nhưng chương trình đó có thể tắt trang trước khi
+  cảnh báo hiện.
+- **Nội dung bịa:** dòng ở tab "Hoạt động", và câu hỏi, câu trả lời, phiếu báo lỗi ghi thẳng vào file trong `.git` của dự án. Đừng coi một dòng hoạt động
+  là bằng chứng.
+- **Mật khẩu, token có dạng lạ:** tab "Hoạt động" che theo mẫu, nên vẫn có thể bỏ sót.
+
+**Khi file câu hỏi của một dự án bị hỏng,** các dự án khác vẫn chạy. Lần bật trang sau, file hỏng được cất riêng và dự án đó bắt đầu lại; số thứ tự câu hỏi
+cũng tính lại từ đầu, nên ô trả lời của câu mới có thể hiện chữ bạn gõ dở cho câu cũ.
+
+**Lên 0.7 từ bản cũ.** Sau khi cập nhật, hãy đóng và mở lại các cửa sổ Claude Code đang chạy: cửa sổ chưa mở lại vẫn chạy như bản cũ, kể cả các lỗ hổng của
+nó, không nhận tin và không gửi hoạt động. Thẻ trang câu hỏi tự nối lại, rồi bấm "Bật điều khiển". Riêng thẻ của bản trước 0.4 thì đóng đi, thẻ mới sẽ được
+mở.
+
+**Đã chạy thử đến đâu.** Trên Windows, bộ test máy và bộ test trình duyệt đều đạt. Chưa được chạy thử: macOS, Linux, và một phiên Claude Code thật nhận
+tin, gửi hoạt động. Chi tiết: [thiết kế, mục 19](docs/design.md).
+
 ## Đội worker
 
 Trong một dự án đã cài đặt, nói "khởi động orchestrator". Cửa sổ Claude đó thành điều phối viên: nó giao việc, review, đưa code lên và là nơi duy nhất nói
@@ -242,7 +283,9 @@ Nhánh chính không bao giờ bị force push.
 ## Phát triển
 
 ```
-python tests/run.py                # toàn bộ test, chạy song song
+python tests/run.py                # lượt chạy thường, song song
+ORC_TEST_DEEP=1 python tests/run.py      # thêm các test nặng, chạy trước khi phát hành
+ORC_TEST_JOBS=4 python tests/run.py      # số nhóm chạy cùng lúc; mặc định 8, hoặc số nhân của máy nếu ít hơn
 python tests/run.py test_account   # một module
 python tests/browser/run.py        # trang câu hỏi trên Chrome hoặc Edge
 claude --plugin-dir plugins/github-orchestrator
