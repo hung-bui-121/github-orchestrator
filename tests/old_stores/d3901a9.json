@@ -1,0 +1,990 @@
+{
+ "files": [
+  "00000000000000000000000000000001.png",
+  "00000000000000000000000000000002.mp4",
+  "00000000000000000000000000000003.png",
+  "00000000000000000000000000000004.png"
+ ],
+ "store": {
+  "next_id": 25,
+  "people": {
+   "ask_after": 1700086428,
+   "names": [
+    {
+     "login": "anna",
+     "name": "Anna"
+    },
+    {
+     "login": "bob",
+     "name": null
+    }
+   ]
+  },
+  "questions": [
+   {
+    "allow_text": false,
+    "answer": {
+     "choices": [],
+     "fields": {
+      "assignee": "",
+      "environment": "",
+      "expected": "",
+      "severity": "critical",
+      "steps": "",
+      "what": "lỗi"
+     },
+     "files": [],
+     "text": ""
+    },
+    "closed_at": 1700000029,
+    "context": "Thấy gì lạ thì ghi lại ở đây, không cần chờ ai hỏi. Điều phối sẽ soạn nội dung và hỏi lại bạn trước khi tạo bug.",
+    "created_at": 1700000001,
+    "delivered": false,
+    "fields": [
+     {
+      "hint": "",
+      "label": "Chuyện gì xảy ra?",
+      "name": "what",
+      "required": true,
+      "type": "lines",
+      "value": ""
+     },
+     {
+      "hint": "",
+      "label": "Đáng lẽ phải thế nào?",
+      "name": "expected",
+      "required": false,
+      "type": "lines",
+      "value": ""
+     },
+     {
+      "hint": "Mỗi bước một dòng",
+      "label": "Cách làm lại lỗi",
+      "name": "steps",
+      "required": false,
+      "type": "lines",
+      "value": ""
+     },
+     {
+      "hint": "",
+      "label": "Bản build, thiết bị",
+      "name": "environment",
+      "required": false,
+      "type": "text",
+      "value": ""
+     },
+     {
+      "hint": "",
+      "label": "Mức độ",
+      "name": "severity",
+      "options": [
+       {
+        "label": "Nghiêm trọng: không dùng được, mất dữ liệu, văng ứng dụng",
+        "value": "critical"
+       },
+       {
+        "label": "Lớn: một chức năng chạy sai",
+        "value": "major"
+       },
+       {
+        "label": "Nhỏ: hiển thị, câu chữ, ít ảnh hưởng",
+        "value": "minor"
+       }
+      ],
+      "required": true,
+      "type": "select",
+      "value": ""
+     },
+     {
+      "hint": "",
+      "label": "Giao cho",
+      "name": "assignee",
+      "options": [],
+      "required": false,
+      "type": "select",
+      "value": ""
+     }
+    ],
+    "files": {
+     "max": 10,
+     "required": false
+    },
+    "id": 1,
+    "issue": null,
+    "kind": "report",
+    "multi": false,
+    "options": [],
+    "read_by": "a",
+    "session": "",
+    "status": "answered",
+    "submit": "Gửi cho điều phối",
+    "taken_by": "a",
+    "text": "Báo lỗi",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": {
+     "choices": [
+      "A"
+     ],
+     "text": "chữ thêm"
+    },
+    "closed_at": 1700000018,
+    "context": "ngữ cảnh",
+    "created_at": 1700000002,
+    "delivered": true,
+    "delivered_at": 1700000026,
+    "id": 2,
+    "issue": 12,
+    "kind": "question",
+    "multi": false,
+    "options": [
+     {
+      "description": "mô tả",
+      "label": "A",
+      "recommended": true
+     },
+     {
+      "description": "",
+      "label": "B",
+      "recommended": false
+     }
+    ],
+    "session": "a",
+    "status": "answered",
+    "text": "Chọn",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": {
+     "choices": [],
+     "text": "viết gì đó"
+    },
+    "closed_at": 1700000019,
+    "context": "",
+    "created_at": 1700000003,
+    "delivered": false,
+    "id": 3,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [],
+    "session": "a",
+    "status": "answered",
+    "text": "Viết tự do",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": null,
+    "closed_at": 1700000022,
+    "context": "",
+    "created_at": 1700000004,
+    "delivered": true,
+    "delivered_at": 1700000023,
+    "id": 4,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [],
+    "session": "a",
+    "status": "outdated",
+    "text": "Sẽ bỏ",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": {
+     "choices": [],
+     "text": "đã nói trong chat"
+    },
+    "closed_at": 1700000024,
+    "context": "",
+    "created_at": 1700000005,
+    "delivered": true,
+    "delivered_at": 1700000025,
+    "id": 5,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [],
+    "session": "a",
+    "status": "resolved",
+    "text": "Trả lời trong chat",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": {
+     "choices": [
+      "X",
+      "Y"
+     ],
+     "text": ""
+    },
+    "closed_at": 1700000020,
+    "context": "",
+    "created_at": 1700000006,
+    "delivered": false,
+    "id": 6,
+    "issue": null,
+    "kind": "question",
+    "multi": true,
+    "options": [
+     {
+      "description": "",
+      "label": "X",
+      "recommended": false
+     },
+     {
+      "description": "",
+      "label": "Y",
+      "recommended": false
+     }
+    ],
+    "session": "a",
+    "status": "answered",
+    "text": "Nhiều",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": null,
+    "closed_at": null,
+    "context": "",
+    "created_at": 1700000007,
+    "delivered": false,
+    "id": 7,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [],
+    "session": "a",
+    "status": "open",
+    "text": "Còn mở",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": {
+     "choices": [
+      "Rồi"
+     ],
+     "text": ""
+    },
+    "closed_at": 1700000021,
+    "context": "",
+    "created_at": 1700000008,
+    "delivered": false,
+    "id": 8,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [
+     {
+      "description": "",
+      "label": "Rồi",
+      "recommended": false
+     }
+    ],
+    "session": "a",
+    "status": "answered",
+    "text": "Claude chưa đọc",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": null,
+    "closed_at": null,
+    "context": "",
+    "created_at": 1700000009,
+    "delivered": false,
+    "id": 9,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [],
+    "session": "a",
+    "status": "open",
+    "text": "Thợ hỏi",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": null,
+    "closed_at": null,
+    "context": "",
+    "created_at": 1700000010,
+    "delivered": false,
+    "id": 10,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [],
+    "session": "a",
+    "status": "open",
+    "text": "Ai đó hỏi",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": null,
+    "closed_at": null,
+    "context": "",
+    "created_at": 1700000011,
+    "delivered": false,
+    "holds": [
+     {
+      "issue": 7,
+      "title": "việc bảy"
+     }
+    ],
+    "id": 11,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [],
+    "session": "a",
+    "status": "open",
+    "text": "Thợ",
+    "worker": 4
+   },
+   {
+    "allow_text": false,
+    "answer": {
+     "choices": [],
+     "fields": {
+      "env": "pc",
+      "level": "a",
+      "what": "hỏng"
+     },
+     "files": [
+      {
+       "kind": "image",
+       "name": "màn hình.png",
+       "path": "/old/shop/.git/orc/inbox/files/00000000000000000000000000000001.png",
+       "seconds": null,
+       "sheet": null,
+       "size": 70
+      },
+      {
+       "kind": "video",
+       "name": "quay.mp4",
+       "path": "/old/shop/.git/orc/inbox/files/00000000000000000000000000000002.mp4",
+       "seconds": 3.21,
+       "sheet": "/old/shop/.git/orc/inbox/files/00000000000000000000000000000003.png",
+       "size": 88
+      }
+     ],
+     "text": ""
+    },
+    "closed_at": 1700000016,
+    "context": "",
+    "created_at": 1700000012,
+    "delivered": false,
+    "fields": [
+     {
+      "hint": "",
+      "label": "Gì",
+      "name": "what",
+      "required": true,
+      "type": "lines",
+      "value": ""
+     },
+     {
+      "hint": "gợi ý",
+      "label": "Máy",
+      "name": "env",
+      "required": false,
+      "type": "text",
+      "value": "pc"
+     },
+     {
+      "hint": "",
+      "label": "Mức",
+      "name": "level",
+      "options": [
+       {
+        "label": "A",
+        "value": "a"
+       },
+       {
+        "label": "B",
+        "value": "b"
+       }
+      ],
+      "required": false,
+      "type": "select",
+      "value": ""
+     }
+    ],
+    "files": {
+     "max": 3,
+     "required": false
+    },
+    "id": 12,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [],
+    "session": "a",
+    "status": "answered",
+    "submit": "Gửi",
+    "text": "Điền",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": {
+     "choices": [
+      "Được"
+     ],
+     "text": ""
+    },
+    "closed_at": 1700000027,
+    "context": "",
+    "created_at": 1700000013,
+    "delivered": false,
+    "id": 13,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [
+     {
+      "description": "",
+      "label": "Được",
+      "recommended": false
+     }
+    ],
+    "session": "a",
+    "show": [
+     {
+      "alt": "ảnh",
+      "kind": "image",
+      "path": "/old/shop/shot.png",
+      "size": 70
+     }
+    ],
+    "status": "answered",
+    "text": "Xem ảnh",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": null,
+    "closed_at": null,
+    "context": "",
+    "created_at": 1700000014,
+    "delivered": false,
+    "id": 14,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [],
+    "session": "b",
+    "status": "open",
+    "text": "Phiên khác",
+    "worker": null
+   },
+   {
+    "allow_text": true,
+    "answer": null,
+    "closed_at": null,
+    "context": "",
+    "created_at": 1700000015,
+    "delivered": false,
+    "id": 15,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [],
+    "session": "",
+    "status": "open",
+    "text": "Không phiên",
+    "worker": null
+   },
+   {
+    "allow_text": false,
+    "answer": null,
+    "closed_at": null,
+    "context": "",
+    "created_at": 1700000017,
+    "delivered": false,
+    "fields": [
+     {
+      "hint": "",
+      "label": "Gì",
+      "name": "what",
+      "required": true,
+      "type": "lines",
+      "value": ""
+     },
+     {
+      "hint": "gợi ý",
+      "label": "Máy",
+      "name": "env",
+      "required": false,
+      "type": "text",
+      "value": "pc"
+     },
+     {
+      "hint": "",
+      "label": "Mức",
+      "name": "level",
+      "options": [
+       {
+        "label": "A",
+        "value": "a"
+       },
+       {
+        "label": "B",
+        "value": "b"
+       }
+      ],
+      "required": false,
+      "type": "select",
+      "value": ""
+     }
+    ],
+    "files": {
+     "max": 2,
+     "required": false
+    },
+    "id": 16,
+    "issue": null,
+    "kind": "question",
+    "multi": false,
+    "options": [],
+    "session": "a",
+    "status": "open",
+    "text": "Nháp",
+    "worker": null
+   },
+   {
+    "allow_text": false,
+    "answer": {
+     "choices": [],
+     "fields": {
+      "assignee": "",
+      "environment": "",
+      "expected": "",
+      "severity": "critical",
+      "steps": "",
+      "what": "lỗi nữa"
+     },
+     "files": [],
+     "text": ""
+    },
+    "closed_at": 1700000031,
+    "context": "Thấy gì lạ thì ghi lại ở đây, không cần chờ ai hỏi. Điều phối sẽ soạn nội dung và hỏi lại bạn trước khi tạo bug.",
+    "created_at": 1700000030,
+    "delivered": false,
+    "fields": [
+     {
+      "hint": "",
+      "label": "Chuyện gì xảy ra?",
+      "name": "what",
+      "required": true,
+      "type": "lines",
+      "value": ""
+     },
+     {
+      "hint": "",
+      "label": "Đáng lẽ phải thế nào?",
+      "name": "expected",
+      "required": false,
+      "type": "lines",
+      "value": ""
+     },
+     {
+      "hint": "Mỗi bước một dòng",
+      "label": "Cách làm lại lỗi",
+      "name": "steps",
+      "required": false,
+      "type": "lines",
+      "value": ""
+     },
+     {
+      "hint": "",
+      "label": "Bản build, thiết bị",
+      "name": "environment",
+      "required": false,
+      "type": "text",
+      "value": ""
+     },
+     {
+      "hint": "",
+      "label": "Mức độ",
+      "name": "severity",
+      "options": [
+       {
+        "label": "Nghiêm trọng: không dùng được, mất dữ liệu, văng ứng dụng",
+        "value": "critical"
+       },
+       {
+        "label": "Lớn: một chức năng chạy sai",
+        "value": "major"
+       },
+       {
+        "label": "Nhỏ: hiển thị, câu chữ, ít ảnh hưởng",
+        "value": "minor"
+       }
+      ],
+      "required": true,
+      "type": "select",
+      "value": ""
+     },
+     {
+      "hint": "",
+      "label": "Giao cho",
+      "name": "assignee",
+      "options": [],
+      "required": false,
+      "type": "select",
+      "value": ""
+     }
+    ],
+    "files": {
+     "max": 10,
+     "required": false
+    },
+    "id": 17,
+    "issue": null,
+    "kind": "report",
+    "multi": false,
+    "options": [],
+    "session": "",
+    "status": "answered",
+    "submit": "Gửi cho điều phối",
+    "text": "Báo lỗi",
+    "worker": null
+   },
+   {
+    "allow_text": false,
+    "answer": null,
+    "closed_at": null,
+    "context": "Thấy gì lạ thì ghi lại ở đây, không cần chờ ai hỏi. Điều phối sẽ soạn nội dung và hỏi lại bạn trước khi tạo bug.",
+    "created_at": 1700000032,
+    "delivered": false,
+    "fields": [
+     {
+      "hint": "",
+      "label": "Chuyện gì xảy ra?",
+      "name": "what",
+      "required": true,
+      "type": "lines",
+      "value": ""
+     },
+     {
+      "hint": "",
+      "label": "Đáng lẽ phải thế nào?",
+      "name": "expected",
+      "required": false,
+      "type": "lines",
+      "value": ""
+     },
+     {
+      "hint": "Mỗi bước một dòng",
+      "label": "Cách làm lại lỗi",
+      "name": "steps",
+      "required": false,
+      "type": "lines",
+      "value": ""
+     },
+     {
+      "hint": "",
+      "label": "Bản build, thiết bị",
+      "name": "environment",
+      "required": false,
+      "type": "text",
+      "value": ""
+     },
+     {
+      "hint": "",
+      "label": "Mức độ",
+      "name": "severity",
+      "options": [
+       {
+        "label": "Nghiêm trọng: không dùng được, mất dữ liệu, văng ứng dụng",
+        "value": "critical"
+       },
+       {
+        "label": "Lớn: một chức năng chạy sai",
+        "value": "major"
+       },
+       {
+        "label": "Nhỏ: hiển thị, câu chữ, ít ảnh hưởng",
+        "value": "minor"
+       }
+      ],
+      "required": true,
+      "type": "select",
+      "value": ""
+     },
+     {
+      "hint": "",
+      "label": "Giao cho",
+      "name": "assignee",
+      "options": [
+       {
+        "label": "Anna (anna)",
+        "value": "anna"
+       },
+       {
+        "label": "bob",
+        "value": "bob"
+       }
+      ],
+      "required": false,
+      "type": "select",
+      "value": ""
+     }
+    ],
+    "files": {
+     "max": 10,
+     "required": false
+    },
+    "id": 18,
+    "issue": null,
+    "kind": "report",
+    "multi": false,
+    "options": [],
+    "session": "",
+    "status": "open",
+    "submit": "Gửi cho điều phối",
+    "text": "Báo lỗi",
+    "worker": null
+   },
+   {
+    "allow_text": false,
+    "answer": {
+     "choices": [],
+     "text": "Đã kiểm tra, đóng bug"
+    },
+    "closed_at": 1700000034,
+    "context": "",
+    "created_at": 1700000033,
+    "delivered": true,
+    "delivered_at": 1700000035,
+    "id": 19,
+    "issue": 44,
+    "kind": "verify",
+    "multi": false,
+    "options": [],
+    "session": "",
+    "status": "answered",
+    "text": "bug đã kiểm",
+    "worker": null
+   },
+   {
+    "allow_text": false,
+    "answer": {
+     "choices": [],
+     "text": ""
+    },
+    "closed_at": 1700000036,
+    "context": "",
+    "created_at": 1700000036,
+    "delivered": true,
+    "delivered_at": 1700000045,
+    "id": 20,
+    "issue": null,
+    "kind": "message",
+    "multi": false,
+    "options": [],
+    "read_at": 1700000041,
+    "read_by": "a",
+    "reply": {
+     "at": 1700000044,
+     "text": "đã rõ"
+    },
+    "seen_at": 1700000048,
+    "send_id": "00000000000000000000000000000001",
+    "session": "",
+    "status": "answered",
+    "taken_by": "a",
+    "text": "tin của người dùng",
+    "to": "a",
+    "worker": null
+   },
+   {
+    "allow_text": false,
+    "answer": {
+     "choices": [],
+     "text": ""
+    },
+    "closed_at": 1700000037,
+    "context": "",
+    "created_at": 1700000037,
+    "delivered": false,
+    "id": 21,
+    "issue": null,
+    "kind": "message",
+    "multi": false,
+    "options": [],
+    "read_at": 1700000042,
+    "read_by": "a",
+    "seen_at": 1700000049,
+    "send_id": "00000000000000000000000000000002",
+    "session": "",
+    "status": "answered",
+    "taken_by": "a",
+    "text": "tin đã đọc",
+    "to": "a",
+    "worker": null
+   },
+   {
+    "allow_text": false,
+    "answer": {
+     "choices": [],
+     "text": ""
+    },
+    "closed_at": 1700000038,
+    "context": "",
+    "created_at": 1700000038,
+    "delivered": true,
+    "delivered_at": 1700000046,
+    "id": 22,
+    "issue": null,
+    "kind": "message",
+    "multi": false,
+    "options": [],
+    "read_at": 1700000043,
+    "read_by": "a",
+    "seen_at": 1700000050,
+    "send_id": "00000000000000000000000000000003",
+    "session": "",
+    "status": "answered",
+    "taken_by": "a",
+    "text": "tin đã xong",
+    "to": "a",
+    "worker": null
+   },
+   {
+    "allow_text": false,
+    "answer": {
+     "choices": [],
+     "text": ""
+    },
+    "closed_at": 1700000039,
+    "context": "",
+    "created_at": 1700000039,
+    "delivered": true,
+    "delivered_at": 1700000047,
+    "id": 23,
+    "issue": null,
+    "kind": "message",
+    "multi": false,
+    "options": [],
+    "send_id": "00000000000000000000000000000004",
+    "session": "",
+    "status": "outdated",
+    "text": "tin thu hồi",
+    "to": "a",
+    "withdrawn": true,
+    "worker": null
+   },
+   {
+    "allow_text": false,
+    "answer": {
+     "choices": [],
+     "text": ""
+    },
+    "closed_at": 1700000040,
+    "context": "",
+    "created_at": 1700000040,
+    "delivered": false,
+    "id": 24,
+    "issue": null,
+    "kind": "message",
+    "multi": false,
+    "options": [],
+    "send_id": "00000000000000000000000000000005",
+    "session": "",
+    "status": "answered",
+    "text": "tin còn chờ",
+    "to": "b",
+    "worker": null
+   }
+  ],
+  "sessions": {
+   "a": {
+    "pid": 4242,
+    "stamp": "133801234567890000"
+   },
+   "b": {
+    "pid": null,
+    "stamp": null
+   }
+  },
+  "uploads": {
+   "00000000000000000000000000000001": {
+    "file": "00000000000000000000000000000001.png",
+    "kind": "image",
+    "name": "màn hình.png",
+    "question": 12,
+    "seconds": null,
+    "sheet": null,
+    "size": 70
+   },
+   "00000000000000000000000000000002": {
+    "file": "00000000000000000000000000000002.mp4",
+    "kind": "video",
+    "name": "quay.mp4",
+    "question": 12,
+    "seconds": 3.21,
+    "sheet": "00000000000000000000000000000003",
+    "size": 88
+   },
+   "00000000000000000000000000000003": {
+    "file": "00000000000000000000000000000003.png",
+    "kind": "image",
+    "name": "",
+    "question": 12,
+    "sheet_of": "00000000000000000000000000000002",
+    "size": 70
+   },
+   "00000000000000000000000000000004": {
+    "file": "00000000000000000000000000000004.png",
+    "kind": "image",
+    "name": "nháp.png",
+    "question": 16,
+    "seconds": null,
+    "sheet": null,
+    "size": 70
+   }
+  },
+  "version": 1
+ },
+ "used": [
+  "a report read by a session",
+  "a report taken by a session",
+  "a verified bug",
+  "another session",
+  "answer",
+  "answer to what was shown",
+  "answer with fields and files",
+  "asked by",
+  "bug reports",
+  "delivered",
+  "discard",
+  "fields and files",
+  "fields and files, open",
+  "frames of a video",
+  "messages of the user",
+  "no session",
+  "people",
+  "questions",
+  "resolve",
+  "sessions",
+  "show",
+  "upload for an open question",
+  "upload of a video",
+  "upload of an image",
+  "worker and holds"
+ ],
+ "version": "d3901a9",
+ "written_at": 1700000000
+}

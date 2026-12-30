@@ -23,6 +23,9 @@ MAX_VERIFY_ROWS = 200  # bugs that wait for their reporter, as `verification.lis
 MAX_FIXERS = 10
 MAX_MESSAGE = 4000  # what the user types into "Nhắn điều phối", and what Claude answers to it
 LATEST_TIME = 10 ** 11  # seconds; browsers cannot show dates that are much later
+# The number of an issue, of a worker or of a process that a request names stays below this. What is saved has to be read
+# again, see store.LAW; a request is told in its own words, long before that.
+MAX_NUMBER = 2 ** 31
 LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")  # a GitHub account
 _WORD = re.compile(r"[a-z][a-z_-]{0,59}")  # a state, a status label, the code of an error
 
@@ -70,7 +73,7 @@ def _flag(source, name, default, index):
 
 def _issue(source, name, index):
     number = source.get(name)
-    if number is not None and (isinstance(number, bool) or not isinstance(number, int) or number < 1):
+    if number is not None and (isinstance(number, bool) or not isinstance(number, int) or not 1 <= number < MAX_NUMBER):
         _invalid(index, "`%s` phải là số của issue" % name)
     return number
 
@@ -342,7 +345,7 @@ def validate_verify_list(raw):
     issues = {}
     for row in rows:
         number = row.get("number") if isinstance(row, dict) else None
-        if isinstance(number, bool) or not isinstance(number, int) or number < 1 or len(issues) == MAX_VERIFY_ROWS:
+        if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number < MAX_NUMBER or len(issues) == MAX_VERIFY_ROWS:
             continue
         fixers = row.get("fixed_by") if isinstance(row.get("fixed_by"), list) else []
         issues[number] = {"number": number, "title": _printable(row.get("title"), MAX_LABEL),

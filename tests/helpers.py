@@ -50,6 +50,7 @@ GLOBAL_CONFIG = """[user]
 [maintenance]
 \tauto = false
 """
+DEEP = os.environ.get("ORC_TEST_DEEP") == "1"  # see `deep`
 TEMPLATE_ENV = "ORC_TEST_TEMPLATE"  # a folder made by `build_template`, shared by the modules that run.py starts
 REPO_FOLDER = "dự án"
 COLLEAGUE_FOLDER = "colleague"
@@ -308,36 +309,53 @@ def run_gh_here(command, env=None, input=b"", **options):
     return subprocess.CompletedProcess(command, code, out, err)
 
 
-_settings_read = {}
+_answers, _contents = {}, {}
 
 
 def run_git_here(command, cwd=None, env=None, **options):
-    """`subprocess.run` for gitrepo. A third of all git processes only read the same settings again; such an answer is
-    remembered for as long as the content of the configuration files stays the same."""
-    key = _settings_key(command, cwd, env)
+    """`subprocess.run` for gitrepo. Half of all git processes only read the same settings again or ask where the repository is;
+    such an answer is remembered for as long as the files it comes from stay the same."""
+    key = _question(command[3:], cwd or os.getcwd(), env or os.environ)
     if key is None:
         return subprocess.run(command, cwd=cwd, env=env, **options)
-    if key not in _settings_read:
-        _settings_read[key] = subprocess.run(command, cwd=cwd, env=env, **options)
-    return _settings_read[key]
+    key = (tuple(command), *key)
+    if key not in _answers:
+        _answers[key] = subprocess.run(command, cwd=cwd, env=env, **options)
+    return _answers[key]
 
 
-def _settings_key(command, cwd, env):
-    """Everything the answer depends on, or None when the command does more than read settings."""
-    args = command[3:]
-    if args[:2] != ["remote", "get-url"] and not (args[:1] == ["config"] and any(arg.startswith("--get") for arg in args)):
+WHERE = {"--git-common-dir", "--show-toplevel", "--is-inside-work-tree"}
+
+
+def _question(args, cwd, env):
+    """Everything the answer to a git command depends on, or None when it does more than read settings or say where it is."""
+    if not (args[:2] == ["remote", "get-url"] or args[:1] == ["config"] and any(arg.startswith("--get") for arg in args)
+            or args[:1] == ["rev-parse"] and WHERE.issuperset(args[1:])):
         return None
-    local, worktree = (os.path.join(cwd, ".git", name) for name in ("config", "config.worktree"))
-    if not os.path.isfile(local) or os.path.exists(worktree):
+    try:
+        own = common = os.path.join(cwd, ".git")
+        if os.path.isfile(own):  # a linked work tree; a submodule has no `commondir`
+            own = os.path.join(cwd, _content(own)[len(b"gitdir: "):].decode("utf-8").rstrip("\n"))
+            common = os.path.join(own, _content(os.path.join(own, "commondir")).decode("utf-8").rstrip("\n"))
+        os.stat(os.path.join(own, "HEAD"))  # or git says that this is no repository
+        places = tuple(os.stat(path).st_ino for path in (cwd, own, common, os.path.join(common, "objects"), os.path.join(common, "refs")))
+        contents = tuple(_content(path) for path in (os.path.join(common, "config"), env.get("GIT_CONFIG_GLOBAL", "")))
+    except OSError:
         return None
-    contents = []
-    for path in (local, (env or os.environ).get("GIT_CONFIG_GLOBAL", "")):
+    if os.path.exists(os.path.join(own, "config.worktree")) or any(b"[include" in content.lower() for content in contents):
+        return None
+    return cwd, own, common, places, contents, tuple(sorted(item for item in env.items() if item[0].startswith("GIT_")))
+
+
+def _content(path):
+    """What is in the file, read again only when it was written: on Windows the security software looks at every file that is
+    opened, and in a full run that took longer than git itself."""
+    found = os.stat(path)
+    stamp = found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
+    if _contents.get(path, (None,))[0] != stamp:
         with open(path, "rb") as handle:
-            contents.append(handle.read())
-    if any(b"[include" in content.lower() for content in contents):
-        return None
-    git_variables = tuple(sorted(item for item in (env or os.environ).items() if item[0].startswith("GIT_")))
-    return tuple(command), cwd, tuple(contents), git_variables
+            _contents[path] = stamp, handle.read()
+    return _contents[path][1]
 
 
 @functools.lru_cache(maxsize=None)
@@ -349,6 +367,41 @@ def process_folder():
 
 # No test may reach the question page of whoever runs the tests, not even one that forgets to choose a folder.
 os.environ["ORC_HOME"] = os.path.join(process_folder(), "home")
+
+
+def start_command(script, args, look_every=5, **options):
+    """A command of the plugin in a process of its own, for `finish_command`."""
+    handle, notes = tempfile.mkstemp(prefix="where-", dir=process_folder())
+    os.close(handle)
+    process = subprocess.Popen([sys.executable, os.path.join(TESTS_DIR, "watched.py"), notes, str(look_every), script]
+                               + [str(arg) for arg in args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
+    process.notes, process.name = notes, " ".join(map(str, args))
+    return process
+
+
+def finish_command(process, seconds, stdin=None, more=lambda: ""):
+    """What it printed: (output, errors). One that does not end in time is ended, and the failure says what it had printed and
+    where it was. more: what else there is to say then."""
+    try:
+        return process.communicate(stdin, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        process.kill()
+    out, err = (text.decode("utf-8", "replace") for text in process.communicate())
+    with open(process.notes, encoding="utf-8", errors="replace") as handle:
+        raise AssertionError("`%s` did not end within %s s\nprinted: %s\nerrors: %s\n%swhere it was, again and again:\n%s"
+                             % (process.name, seconds, out, err, more(), handle.read()))
+
+
+def deep(item):
+    """A test or a class for the deep run only, ORC_TEST_DEEP=1: it repeats at more moments, in more old formats or with more
+    values what another test of the usual run checks once. The usual run is run after every change and has to stay short."""
+    item.deep = True
+    return item if DEEP else unittest.skip("only with ORC_TEST_DEEP=1")(item)
+
+
+def some(values, number):
+    """The first so many of the values that a test repeats one check with, the most telling ones; all of them in the deep run."""
+    return list(values) if DEEP else list(values)[:number]
 
 
 class RepoTestCase(unittest.TestCase):

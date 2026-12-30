@@ -21,6 +21,7 @@ import time
 import unittest
 from unittest import mock
 
+from helpers import some
 from inbox_case import PLUGIN
 from orclib import core
 from orclib.core import write_json
@@ -545,7 +546,7 @@ class SenderTest(SenderCase):
             "more than an answer can be": {"greet": lambda nonce: hello_bytes(said, true_proof(nonce) + b"X-More: %s\r\n" % (b"x" * MAX_REPLY))},
             "the proof comes twice, the wrong one last": {"greet": lambda nonce: hello_bytes(said, true_proof(nonce) + b"X-Orc-Proof: %s\r\n" % (b"0" * 64))},
         }
-        for name, options in ways.items():
+        for name, options in some(ways.items(), 7):
             page = self.page(**options)
             for event in ("Stop", "PreToolUse"):
                 self.assertEqual(self.send(event)[0], b"", (name, event))
@@ -645,13 +646,13 @@ class SenderTest(SenderCase):
 
     def test_nothing_that_came_over_the_network_is_ever_printed(self):
         """Not at the end of a turn, where a code is taken, ..."""
-        for answer in STEERING + NO_CODES + MORE_NO_CODES:
+        for answer in some(STEERING, 2) + some(NO_CODES + MORE_NO_CODES, 6):
             page = self.page(answer=answer)
             self.assertEqual((self.send()[0], len(page.requests)), (b"", 1), answer[:60])
 
     def test_no_other_event_prints_anything(self):
         """... and not for any other event, whatever is answered: a code too."""
-        for answer in STEERING + NO_CODES + (b"wait", b"close 3,7"):
+        for answer in some((b"wait",) + STEERING + NO_CODES + (b"close 3,7",), 2):
             page = self.page(answer=answer)
             for event in OTHERS:
                 self.assertEqual(self.send(event)[0], b"", (event, answer[:60]))
@@ -1015,7 +1016,7 @@ class LauncherTest(SenderCase):
         self.assertLess(seconds, 9)
 
     def test_a_page_that_answers_with_what_would_steer_claude(self):
-        for answer in STEERING:
+        for answer in some(STEERING, 1):
             self.page(answer=answer)
             for event in ("Stop", "PreToolUse", "UserPromptSubmit", "SessionEnd"):
                 self.assertEqual(self.launch(event)[0], b"", (event, answer))

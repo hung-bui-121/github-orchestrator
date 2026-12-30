@@ -22,7 +22,9 @@ CLEAN_SECONDS = 60 * 60
 WRITE_SECONDS = 10  # less than a command waits for its reply
 MESSAGE_UNHEARD_SECONDS = 60  # a message that nobody printed for so long gets a reason on the page
 REPOLL_SECONDS = 5            # a `wait` that got nothing asks again at once; without it for longer, nobody is listening
-RECENT_MESSAGES = 5           # so many messages that are done stay under the box of the page
+RECENT_MESSAGES = 5           # so many messages, those that were done last, stay under the box of the page
+UNVERIFIED_TEXT = 500         # so much of a message that the page did not write is shown,
+UNVERIFIED_TAIL = 100         # the end of it included
 # What the hook of `Stop` is answered, see Hub._nudge: a code and never a text. hooks/orc-send.py has the sentence for
 # each, and prints nothing for an answer that is neither of them, so whoever answers in the place of this server tells
 # Claude nothing. Never the words of the user either: those reach Claude through `inbox wait` only.
@@ -62,10 +64,16 @@ def _marks(question, owner_now, session, sessions, started_at):
     return ownership(question, owner_now, session, sessions, started_at)
 
 
+def _made(record):
+    """For showing only: the order in which things were made, as far as their times tell. Nothing is decided by it."""
+    return record["created_at"], record["id"]
+
+
 def describe(questions, session, sessions, started_at, owner_of=owner):
     """What `list` shows: everything stored but the open form, with ownership instead of session ids."""
     return [dict({key: value for key, value in q.items() if key not in INTERNAL_FIELDS},
-                 **_marks(q, owner_of(q), session, sessions, started_at)) for q in questions if not is_open_form(q)]
+                 **_marks(q, owner_of(q), session, sessions, started_at))
+            for q in sorted(questions, key=_made) if not is_open_form(q)]
 
 
 class Hub:
@@ -338,7 +346,8 @@ class Hub:
 
     def _answer(self, question, session):
         """What `wait` prints. `"kind": "message"` is the mark of the user's own word from an armed page: it comes from the
-        store, where only `send_message` writes it, and never from a text."""
+        store, where only `send_message` writes it, and never from a text; and the store reads messages from the user
+        folder only (design 13)."""
         fields = MESSAGE_FIELDS if question["kind"] == MESSAGE else ANSWER_FIELDS
         return dict(_pick(question, fields), from_earlier_session=self._earlier(question, session))
 
@@ -407,6 +416,18 @@ class Hub:
                 with self.changed:
                     self.pulling.discard(message_id)
             self._tell(history=True)
+
+    def acknowledge_unverified(self):
+        """The user has read which records of messages were found in the folder of the project: the notice is forgotten.
+        Only an armed page gets here, see server.FOR_ARMED_PAGES: whoever put them there must not wipe the trace. A
+        project that rests reads its files again here; what that finds, the user has not read yet, so the notice stays
+        and the pages show the new one."""
+        self._contact()
+        read = self.store.unverified()
+        with self.files():
+            if self.store.unverified() == read:
+                self.store.acknowledge_unverified()
+            self._tell()
 
     def bar(self, ids):
         """Called with `changed` held, the moment the page key that sent these messages is taken away: nobody knows whose
@@ -642,13 +663,27 @@ class Hub:
         # A message never counts in `waiting`: it is Claude who is waited for there, not the user.
         windows, messages = self._talk()
         result = {"ended": self.over, "sessions": len(self.sessions.table), "waiting": len(self.store.open()) + len(self.attention),
-                  "report": _pick(self.store.form(), REPORT_FIELDS), "windows": windows, "messages": messages}
+                  "report": _pick(self.store.form(), REPORT_FIELDS), "windows": windows, "messages": messages,
+                  "unverified": self._unverified()}
         verify = self.verify.shown(self.over)  # its own number: `waiting` is what the tab and the icon count
         if verify is not None:
             result["verify"] = verify
         team = self.team.shown({item["worker_name"]: item["since"] for item in self.attention if "worker_name" in item},
                                self.store.open())
         return dict(result, team=team) if team else result
+
+    def _unverified(self):
+        """The notice about messages that the page did not write, as the pages show it, or None. The text is somebody
+        else's: hidden characters are written out and a long one is cut, and nothing in it is masked, since the user
+        may want to type it again."""
+        notice = self.store.unverified()
+        if not notice:
+            return None
+        items = []
+        for item in notice["items"]:
+            text, cut = hookevents.cut(hookevents.spelled(item["text"]), UNVERIFIED_TEXT, UNVERIFIED_TAIL)
+            items.append({"text": text, "cut": cut, "found_at": item["found_at"]})
+        return {"count": notice["count"], "since": notice["since"], "items": items}
 
     def shown(self):
         """(questions, reminders) as the page sees them."""
@@ -814,7 +849,7 @@ class Hub:
                    for session, number in sorted(self.windows.items(), key=lambda item: item[1])]
         messages = self.store.messages()
         recent = [message["id"] for message in messages if message["delivered"]][-RECENT_MESSAGES:]
-        return windows, [self._message_shown(message, now) for message in messages
+        return windows, [self._message_shown(message, now) for message in sorted(messages, key=_made)
                          if not message["delivered"] or message["id"] in recent]
 
     def _message_shown(self, message, now):

@@ -335,10 +335,11 @@ class KilledTest(DispatchTestCase):
         return run
 
     def points(self):
-        return [(dispatchtake._Take, "reserve"), (dispatchtake.issues, "assign"), (dispatchtake.issues, "set_status"),
-                (worktrees, "get_ready"), (dispatchtake.work.branching.treesync, "carry_to_branch"),
-                (dispatchtake.work, "put_on_branch"), (dispatchtake.dispatchrelease, "bring_back"), (dispatchtake._Take, "make_folder"),
-                (checks, "run"), (issuemedia, "fetch"), (dispatchtake.taskfile, "render"), (dispatchtake._Take, "end_old_session")]
+        return helpers.some([
+            (dispatchtake.issues, "set_status"), (dispatchtake.work, "put_on_branch"), (dispatchtake.taskfile, "render"),
+            (dispatchtake._Take, "reserve"), (dispatchtake.issues, "assign"), (worktrees, "get_ready"),
+            (dispatchtake.work.branching.treesync, "carry_to_branch"), (dispatchtake.dispatchrelease, "bring_back"),
+            (dispatchtake._Take, "make_folder"), (checks, "run"), (issuemedia, "fetch"), (dispatchtake._Take, "end_old_session")], 3)
 
     def kill_at(self, target, name, number=12):
         with mock.patch.object(target, name, self.after(getattr(target, name))), \
@@ -378,6 +379,7 @@ class KilledTest(DispatchTestCase):
                 with self.github.edit_repo() as repo:
                     repo["issues"]["12"]["comments"] = []
 
+    @helpers.deep
     def test_just_before_the_task_was_sent(self):
         with mock.patch.object(dispatchtake._Take, "_add_task", side_effect=Killed):
             with self.assertRaises(Killed):
@@ -386,6 +388,7 @@ class KilledTest(DispatchTestCase):
         self.assertTrue(self.take()["resumed"])
         self.assertEqual((self.worker()["state"], [item["kind"] for item in self.worker()["mail"]]), ("working", ["task"]))
 
+    @helpers.deep
     def test_another_worker_goes_on(self):
         self.kill_at(checks, "run")
         self.add_worker("worker-2")

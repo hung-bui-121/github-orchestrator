@@ -372,6 +372,14 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 .talk-state { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: center; margin-top: 0.25rem; }
 .talk-state .button { min-height: 2rem; padding-block: 0.125rem; color: var(--ink); }
 .talk-reply { max-width: 44rem; margin-top: 0.5rem; padding-left: 0.875rem; border-left: 0.25rem solid var(--go); }
+/* what somebody else wrote into the folder of the project: it must not look like a word of the user */
+.talk-foreign { margin-top: 0.875rem; padding: 0.75rem 0.875rem; border: 0.0625rem solid var(--rule); border-left: 0.375rem solid var(--signal); border-radius: var(--radius); }
+.talk-foreign > * { max-width: 44rem; }
+.talk-foreign > strong { display: block; font-weight: 600; }
+.talk-foreign li { margin-top: 0.625rem; }
+.talk-foreign .button { margin-top: 0.75rem; }
+.talk-foreign > .hint, .talk-foreign > .error { margin-top: 0.625rem; }
+.foreign-text { max-height: 12rem; overflow: auto; margin-top: 0.125rem; padding: 0.375rem 0.625rem; background: var(--page); border: 0.0625rem dashed var(--control); font-size: 0.875rem; }
 
 /* the send button is the head of the line it sets free */
 .actions { margin-top: 0.75rem; padding: 0.75rem 0 1rem; background: var(--sheet); }
@@ -686,6 +694,14 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
             <p id="talk-arm-note" class="hint" role="status"></p></div>
           <div id="talk-armed" class="talk-armed hint" hidden><span>Thẻ này đã bật điều khiển: tin gửi từ đây là lời của bạn.</span>
             <button id="talk-lock" class="button" type="button">Tắt điều khiển</button></div>
+          <section id="talk-foreign" class="talk-foreign" aria-labelledby="talk-foreign-title" hidden>
+            <strong id="talk-foreign-title"></strong>
+            <ol id="talk-foreign-list"></ol>
+            <p id="talk-foreign-more" class="hint"></p>
+            <button id="talk-foreign-read" class="button" type="button">Tôi đã đọc</button>
+            <p id="talk-foreign-arm" class="hint">Bấm “Bật điều khiển” rồi bấm “Tôi đã đọc” để tắt thông báo này.</p>
+            <p id="talk-foreign-error" class="error" role="alert"></p>
+          </section>
           <ol id="talk-thread" class="talk-thread" aria-label="Tin đã nhắn điều phối" hidden></ol>
         </section>
         <ol id="asks" class="asks"></ol>
@@ -854,6 +870,13 @@ const ALARM_TEXT = {
   unarmed: "Có thể một chương trình khác trên máy đã lấy mã. Khóa cấp từ mã đó đã bị hủy. Bấm “Bật điều khiển” để bật lại. Cảnh báo này còn hiện cho tới khi bạn bấm “Tôi đã đọc” ở một thẻ đã bật điều khiển.",
   armed: "Có thể một chương trình khác trên máy đã lấy mã. Khóa cấp từ mã đó đã bị hủy. Thẻ này đang giữ một khóa khác và vẫn dùng được.",
 };
+/** A record in the folder of a project says that it is a message of the user, and the page did not write it: Claude never
+    gets it. The page shows it until a tab with a key says that the user has read it. */
+const FAULT_TITLE = "Trang không hiện được đủ một dự án";
+const faultBanner = (names) => `Trang không hiện được đủ dự án ${names} vì một lỗi của chính trang câu hỏi. Các dự án khác không bị ảnh hưởng. Trong dự án đó, chạy inbox stop rồi inbox start.`;
+const FOREIGN_TITLE = "Có tin không do trang này ghi";
+const foreignBanner = (names) => `Trong thư mục của dự án ${names} có tin mà trang không ghi. Claude không nhận các tin đó. Mở mục Nhắn điều phối của dự án để xem.`;
+const foreignText = (count) => `Trang tìm thấy ${count} tin trong thư mục dự án mà trang không ghi. Claude không nhận các tin này. Có thể một chương trình trên máy, hoặc một file được chép vào thư mục dự án, đang giả làm bạn. Nếu đây đúng là tin của bạn, hãy gõ lại vào ô bên dưới rồi gửi.`;
 const REVOKED_TEXT = "Đã thu hồi vì mã mở trang bị dùng hai lần. Nếu đây là tin của bạn, hãy gửi lại.";
 const SUSPECT_TEXT = "Tin này được gửi bằng khóa đã bị hủy và đã tới Claude trước khi phát hiện. Nếu không phải bạn gửi: sang Claude Code, bấm Esc để dừng Claude rồi nói lại việc cần làm.";
 const VIEW_ONLY_TEXT = "Thẻ này được mở bằng một địa chỉ đã đi qua Claude Code nên không bật điều khiển được.";
@@ -909,6 +932,7 @@ const CALL_STATE_TEXT = { tool_start: "đang chạy", tool_end: "xong", tool_fai
 const $ = (id) => document.getElementById(id);
 const cards = new Map();   // keyOf(item) -> card: questions, reminders and bug forms, the longest waiting first
 const settled = new Set(); // keys of questions that are over, although the state on its way may still name them
+const undrawn = new Set(); // ids of the projects with something in the last state that could not be drawn
 let token = "";
 let connection = "connecting";
 let snapshot = null;       // last state received from the server
@@ -2406,7 +2430,13 @@ function render() {
   const offline = isOffline();
   const waiting = waitingCards();
   const alarm = !BANNERS[connection] && snapshot?.control?.alarm ? snapshot.control : null;
-  const [title, text] = BANNERS[connection] || (alarm ? [ALARM_TITLE, alarmText(alarm)] : ["", ""]);
+  const foreign = (snapshot?.projects ?? []).filter((project) => project.unverified);
+  // Left out by the server, or with a card that this page could not draw: a fault of ours, and the user has to know whose.
+  const missing = [...new Set([...(snapshot?.faulty ?? []).map((project) => project.name),
+    ...(snapshot?.projects ?? []).filter((project) => undrawn.has(project.id)).map((project) => projectLabel(project))])];
+  const [title, text] = BANNERS[connection] || (alarm ? [ALARM_TITLE, alarmText(alarm)]
+    : missing.length ? [FAULT_TITLE, faultBanner(missing.join(", "))]
+    : foreign.length ? [FOREIGN_TITLE, foreignBanner(foreign.map((project) => projectLabel(project)).join(", "))] : ["", ""]);
   const wasOnAction = document.activeElement === $("banner-action");
   document.documentElement.dataset.connection = offline ? "off" : "on";
   document.documentElement.dataset.view = snapshot ? "page" : offline ? "message" : "loading";
@@ -2826,6 +2856,8 @@ const talk = {
   error: "",
   armNote: "",            // what became of "Bật điều khiển"
   pulling: new Set(),     // project/id of the messages that are being taken back
+  reading: new Set(),     // the projects whose "Tôi đã đọc" is on its way
+  foreignError: "",       // why that was refused
   attempts: new Map(),    // project -> { id, text }: what is being sent, until the server is known to have it
   editedAt: 0,            // when the box was last written in
   read: new Map(),        // project -> the time of the newest answer of Claude that the user has seen
@@ -3069,12 +3101,62 @@ function createMessage(project, message, look) {
   ].filter(Boolean);
 }
 
+/** "Tôi đã đọc" under what somebody else wrote into the folder of a project: only a tab with a key can say it. */
+async function acknowledgeForeign(project) {
+  if (talk.reading.has(project)) return;
+  talk.reading.add(project);
+  talk.foreignError = "";
+  render();
+  try {
+    await post("message/acknowledge", { project });
+  } catch (reason) {
+    // The user may look at another project by now: its block must not show what was refused here.
+    if (talk.project === project) talk.foreignError = refusal(reason);
+  }
+  talk.reading.delete(project);
+  render();
+}
+
+/** When the server found a record: the hour today, the day as well when it was before. */
+function foundTime(seconds) {
+  const found = new Date(seconds * 1000);
+  return found.toDateString() === new Date().toDateString() ? clockTime(seconds) : found.toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" });
+}
+
+/** What the page found in the folder of the project and did not write. Its words are data: they are set as text, in a
+    block of their own, with no button that would send them. */
+function showForeign(project, isArmed, offline) {
+  const notice = project.unverified;
+  const held = document.activeElement === $("talk-foreign-read");
+  $("talk-foreign").hidden = !notice;
+  if (held && !notice) ($("talk-text").disabled ? $("desk-title") : $("talk-text")).focus({ preventScroll: true }); // the button he pressed is gone
+  if (!notice) return;
+  const content = JSON.stringify([project.id, notice]);
+  if ($("talk-foreign").dataset.content !== content) {
+    $("talk-foreign").dataset.content = content;
+    $("talk-foreign-title").textContent = foreignText(notice.count);
+    $("talk-foreign-list").replaceChildren(...notice.items.map((item) => el("li", {},
+      el("p", { className: "hint", textContent: `Thấy lúc ${foundTime(item.found_at)}` + (item.cut > 0 ? " (đã cắt bớt)" : "") }),
+      el("p", { className: "foreign-text keep-lines", textContent: item.text }))));
+    $("talk-foreign-more").textContent = notice.count > notice.items.length ? `Chỉ hiện ${notice.items.length} tin mới nhất.` : "";
+  }
+  const isReading = talk.reading.has(project.id);
+  $("talk-foreign-read").hidden = !isArmed;
+  $("talk-foreign-read").disabled = offline && !isReading;
+  if (isReading) $("talk-foreign-read").setAttribute("aria-disabled", "true"); // not `disabled` while it runs: the focus stays where it is
+  else $("talk-foreign-read").removeAttribute("aria-disabled");
+  $("talk-foreign-arm").hidden = isArmed || offline;
+  $("talk-foreign-error").textContent = talk.foreignError;
+  if (held && !isArmed) ($("talk-arm-go").closest("[hidden]") ? $("desk-title") : $("talk-arm-go")).focus({ preventScroll: true }); // its key was taken away
+}
+
 /** The box and what was sent from it. Changes only the lines that say something else now, so the focus stays where it is. */
 function showTalk(project) {
   const box = $("talk-text");
   if (talk.project !== project.id) { // every project has its own draft
     talk.project = project.id;
     talk.error = "";
+    talk.foreignError = "";
     box.value = storage.get(messageDraft(project.id)) || "";
   }
   const offline = isOffline();
@@ -3117,6 +3199,7 @@ function showTalk(project) {
   }
   for (const radio of $("talk-windows").querySelectorAll("input")) radio.checked = Number(radio.value) === chosen;
   $("talk-windows").hidden = windows.length < 2;
+  showForeign(project, isArmed, offline);
 
   const list = $("talk-thread");
   const focused = list.contains(document.activeElement) ? document.activeElement.closest("li") : null; // on its only button
@@ -3168,6 +3251,9 @@ $("talk-text").addEventListener("keydown", (event) => {
   sendMessage();
 });
 $("talk-arm-go").addEventListener("click", askForKey);
+$("talk-foreign-read").addEventListener("click", () => {
+  if (!$("talk-foreign-read").hasAttribute("aria-disabled")) acknowledgeForeign(talk.project);
+});
 $("talk-lock").addEventListener("click", lockControl);
 
 /* ---------- state from the server ---------- */
@@ -3206,21 +3292,26 @@ function applyState(state) {
   const added = [];
   let mayFocus = document.activeElement === document.body;
   let mayOpen = wasAtRest;
+  undrawn.clear();
   for (const [key, item] of items) {
-    const known = cards.get(key);
-    if (known && isOpen(known)) {
-      known.item.window = item.window; // a second session makes the first one "cửa sổ 1"
-      if (item.fields) known.setFields(item.fields);
+    try {
+      const known = cards.get(key);
+      if (known && isOpen(known)) {
+        known.item.window = item.window; // a second session makes the first one "cửa sổ 1"
+        if (item.fields) known.setFields(item.fields);
+      }
+      if ((known && isOpen(known)) || settled.has(key)) continue;
+      if (known) { // its project was closed and is back, or its number was given to another question
+        mayFocus ||= known.root.contains(document.activeElement);
+        removeCard(known);
+      }
+      const card = createCard(item);
+      card.isNew = !isFirst && !known && !card.isReport;
+      cards.set(key, card);
+      added.push(card);
+    } catch { // a fault of ours with one card: the others are drawn, the page stays connected and says whose is missing
+      undrawn.add(item.project);
     }
-    if ((known && known.how !== "closed" && known.how !== "left") || settled.has(key)) continue;
-    if (known) { // its project was closed and is back
-      mayFocus ||= known.root.contains(document.activeElement);
-      removeCard(known);
-    }
-    const card = createCard(item);
-    card.isNew = !isFirst && !known && !card.isReport;
-    cards.set(key, card);
-    added.push(card);
   }
 
   const gone = [...cards.values()].filter((card) => isOpen(card) && !items.has(card.key) && !card.isReport);

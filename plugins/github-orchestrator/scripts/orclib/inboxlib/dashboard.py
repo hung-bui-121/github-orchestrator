@@ -4,11 +4,14 @@ import copy
 import json
 import os
 import queue
+import re
 import secrets
 import select
 import socket
+import sys
 import threading
 import time
+import traceback
 
 from ..core import OrcError
 from . import browser, history
@@ -18,7 +21,7 @@ from .hub import TICK_SECONDS, Hub
 from .runfiles import Claim, locked
 from .sessions import Sessions, process_stamp
 from .store import Saved, Store
-from .userfiles import ENDED, OPEN, THEMES, KnownProjects, Settings, shown
+from .userfiles import ENDED, OPEN, THEMES, KnownProjects, Settings, message_file, shown
 
 HEARTBEAT_SECONDS = 15
 PAGE_OPENING_SECONDS = 15   # a page that was just opened needs a moment before it connects, and trades in its ticket
@@ -34,6 +37,8 @@ READ_SECONDS = 2            # reading a project for the history
 TEAM_SECONDS = 1            # between two looks at the workers of the open projects
 ACTIVITY_LINE_EVENTS = 200  # so many records of what the sessions did go into one line of a stream
 SLOW_SECONDS = 5 * 60       # how long a project that was too slow is left out
+_PROJECT_ID = re.compile(r"[0-9a-f]{12}")
+FAULT_MARK = "A fault of the question page"  # how such a line of the log begins
 
 
 def _in_background(work, *args):
@@ -70,6 +75,7 @@ class Dashboard:
         self.revoked_keys = set()           # `key_id` of every key that was taken away because its ticket came twice
         self.alarm_since = None             # when that last happened, as the pages are told
         self.alarm_reached = 0              # how many messages of such keys Claude had by then; until the user has read it
+        self.folder = folder    # of the user: the messages of every project are kept here, see store.Saved
         self.settings, self.known = Settings(folder), KnownProjects(folder, now)
         self.address = {}       # what commands need to reach this server; set by server.Server
         self.hook_key = ""      # by which that server proves itself, see proof.py; kept here to be masked, never told
@@ -80,6 +86,9 @@ class Dashboard:
         self.replacing = False  # stopping, but a newer server takes over the port in a moment
         self.busy = 0           # requests being served, so that a stop can let them finish
         self.hubs = {}
+        # Our own faults that were kept to one request, one project or one check: (project or "", place, kind of error) ->
+        # how often. For the log and for tests; nothing is ever decided by it.
+        self.faults = {}
         self.opening = set()    # projects that are being opened
         self.leaving = {}       # hubs that are closed but still hold their files
         self.releasing = set()  # those of them that somebody is taking care of
@@ -178,7 +187,7 @@ class Dashboard:
             self._wait_for(lambda: project not in self.leaving, project)
         claim = Claim(directory, self.address.get("token", ""))
         try:
-            store = Store(directory, self.now)
+            store = Store(directory, self.now, message_file(self.folder, project))
             with contextlib.suppress(OrcError, OSError):  # could not be done: tried again in an hour
                 store.clean_files(arriving=False)  # now nobody can send a file
             sessions = Sessions(store.sessions, self.clock, probe=self.probe)
@@ -326,7 +335,7 @@ class Dashboard:
                 return None  # deleted
             if project not in (None, name):
                 return []
-            store = stores.get(name) or Saved(entry["directory"])
+            store = stores.get(name) or Saved(entry["directory"], message_file(self.folder, name))
             shared = {"project": name, "project_name": entry["name"], "repository": entry["repository"], "folder": entry["folder"]}
             return [(place, dict(item, **shared)) for place, item in history.newest(name, store, text, before)]
         found = self._read_all(read, known)
@@ -343,7 +352,9 @@ class Dashboard:
         def attempt(project):
             try:
                 done.put((project, read(project), True))
-            except Exception:  # whatever is wrong with one project, the others are still worth showing
+            except Exception as error:  # whatever is wrong with one project, the others are still worth showing
+                if not isinstance(error, (OrcError, OSError)):
+                    self._fault(project, "history", error)
                 done.put((project, None, False))
         with self.changed:
             left = {project for project in projects if not self._is_slow(project)}
@@ -623,14 +634,41 @@ class Dashboard:
         return [dict(head, seq=self.activity.seq if part is parts[-1] else part[-1]["seq"], actors=actors if part is parts[0] else [],
                      events=part) for part in parts]
 
+    def _fault(self, project, place, error):
+        """A fault of ours, kept to one request, one project or one check, so that the others go on. It is counted, and
+        the first time for a project, a place and a kind of error the log gets the lines of code it went through and
+        the kind. Never its message, which may quote what a project holds. Nothing here moves, writes or repairs a file:
+        this is a net and no cure."""
+        project = project if isinstance(project, str) and _PROJECT_ID.fullmatch(project) else ""  # a request may say anything
+        key = (project, place, type(error).__name__)
+        with self.changed:
+            self.faults[key] = self.faults.get(key, 0) + 1
+            is_new = self.faults[key] == 1
+        if is_new:
+            sys.stderr.write("%s (%s, project %s):\n%s%s\n" % (FAULT_MARK, place, project or "-",
+                                                             "".join(traceback.format_tb(error.__traceback__)), type(error).__name__))
+
     def _state(self):
-        projects, questions, attention = [], [], []
+        """`faulty`: the projects that are open and are not in this line, because building their part failed."""
+        projects, questions, attention, faulty = [], [], [], []
         known = {entry["id"]: shown(entry) for entry in self.known.newest_first()}
         for project, hub in sorted(self.hubs.items(), key=lambda pair: (known[pair[0]]["name"].casefold(), pair[0])):
-            projects.append(dict(known[project], **hub.summary()))
-            for items, found in zip((questions, attention), hub.shown()):
-                items += [dict(item, project=project) for item in found]
+            try:
+                part = (dict(known[project], **hub.summary()),
+                        *([dict(item, project=project) for item in found] for found in hub.shown()))
+                # One line holds all projects, and a page that cannot read it shows none of them.
+                json.dumps(part, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except (OrcError, OSError):
+                raise
+            except Exception as error:
+                self._fault(project, "state", error)
+                faulty.append({"id": project, "name": known[project]["name"]})
+                continue
+            projects.append(part[0])
+            questions += part[1]
+            attention += part[2]
         return {"type": "state", "build": self.build, "theme": self.settings.theme, "history_version": self.history_version,
+                "faulty": faulty,
                 "projects": projects, "questions": sorted(questions, key=lambda item: item["created_at"]),
                 "attention": sorted(attention, key=lambda item: item["since"]),
                 "control": {"can_open": self.can_open, "alarm": self.control.alarm_at is not None,
@@ -638,10 +676,19 @@ class Dashboard:
 
     # --- life of the server ---
 
+    def _ticked(self, project, hub):
+        try:
+            return hub.tick()
+        except (OrcError, OSError):
+            raise
+        except Exception as error:  # the other projects are looked at all the same, and this one again later
+            self._fault(project, "tick", error)
+            return TICK_SECONDS
+
     def tick(self):
         """What has to be looked at from time to time; returns the seconds until the next check."""
         with self.changed:
-            left = [hub.tick() for hub in self.hubs.values()]
+            left = [self._ticked(project, hub) for project, hub in self.hubs.items()]
             if self.activity.expire():
                 self.changed.notify_all()  # a line of the activity tab says something else; the state does not
             self._let_closed_pages_go()

@@ -171,7 +171,7 @@ class FormTest(ReportCase):
             self.assertEqual(len(self.hub.store.undelivered()), 3)
             self.hub.finish(second)
             self.hub.finish(third)
-        self.assertEqual([q["id"] for q in self.hub.store.questions], [first, third, third + 1])
+        self.assertEqual([q["id"] for q in self.hub.store.questions], [third, first, third + 1])  # what is over comes first
 
 
 class PeopleTest(ReportCase):
@@ -233,10 +233,20 @@ class PeopleTest(ReportCase):
     def test_damaged_names_do_not_cost_the_questions(self):
         self.hub.ask("a", [QUESTION])
         saved = self.saved()
-        for people in (1, {"names": 1, "ask_after": "x"}, {"names": [{"login": ["an"]}]}, {"ask_after": float("nan")}):
+        # A number that no page can hold damages the whole file wherever it is, see test_inbox_store; these do not.
+        for people in (1, {"names": 1, "ask_after": "x"}, {"names": [{"login": ["an"]}]}, {"ask_after": True}, {"ask_after": [1]},
+                       {"names": [{"login": "an"}]}, {"names": [{"login": "an", "name": 5}]}, {"names": [None]}):
             self.rewrite(dict(saved, people=people))
             self.open()
             self.assertEqual((len(self.hub.store.open()), self.assignees(), self.wanted()), (1, None, True), people)
+        # What is read in their place: nobody, and "ask now". True is no time, although Python would count with it as 1.
+        empty = {"names": [], "ask_after": 0}
+        for people in (None, 1, [], {"ask_after": True}, {"ask_after": False}, {"ask_after": "5"}, {"names": [{"login": "an"}], "ask_after": 5}):
+            read = reportform.saved_people(people)
+            self.assertEqual((read, type(read["ask_after"])), (dict(empty, ask_after=5) if isinstance(people, dict) and "names" in people
+                                                               else empty, int), people)
+        self.assertEqual(reportform.saved_people({"names": [{"login": "an", "name": None}], "ask_after": 1.5}),
+                         {"names": [{"login": "an", "name": None}], "ask_after": 1.5})
 
 
 class DeliveryTest(ReportCase):
@@ -400,11 +410,18 @@ class NamesFromGitHubTest(CommandCase):
         self.assertEqual(len(github.calls("api graphql")), 1)
 
     def test_a_big_organisation(self):
+        """Only the first pages are asked for. Each is a process of its own, and `start` gives all of them ten seconds, which
+        is too little when the whole suite runs: here it waits until they are there."""
         github = helpers.FakeGitHub(self.env["ORC_FAKE_GH_STATE"])
         github.reset()
+        self.orc("start")
         with github.edit_repo() as repo:
             repo["people"] = [{"login": "p%02d" % number, "name": None} for number in range(30)]
-        self.orc("start")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        inbox = self.at()
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(commands, "PEOPLE_TIMEOUT", None):
+            commands._send_people(commands.Project("s1"), inbox)
         self.assertEqual(self.assignees(), ["p%02d" % number for number in range(PEOPLE_PAGES * fake_gh.PEOPLE_PER_PAGE)])
 
     def test_a_report_that_is_done(self):

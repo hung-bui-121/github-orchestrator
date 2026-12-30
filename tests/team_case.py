@@ -141,9 +141,7 @@ class TeamTestCase(DispatchTestCase):
         return {"CLAUDE_PID": str(session["pid"]), "CLAUDE_CODE_SESSION_ID": session["sessionId"]}
 
     def popen(self, *args, cwd=None, env=None):
-        process = subprocess.Popen([sys.executable, ORC] + [str(arg) for arg in args], cwd=cwd or self.repo,
-                                   env=dict(os.environ, **env or {}), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE)
+        process = helpers.start_command(ORC, args, cwd=cwd or self.repo, env=dict(os.environ, **env or {}), stdin=subprocess.DEVNULL)
         self.addCleanup(process.stdout.close)
         self.addCleanup(process.stderr.close)
         self.addCleanup(process.wait)
@@ -151,7 +149,7 @@ class TeamTestCase(DispatchTestCase):
         return process
 
     def printed(self, process):
-        out, err = process.communicate(timeout=PATIENCE_SECONDS)
+        out, err = helpers.finish_command(process, PATIENCE_SECONDS)
         self.assertEqual(err.decode("utf-8", "replace"), "")
         return json.loads(out.decode("utf-8"))
 

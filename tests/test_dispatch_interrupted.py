@@ -1,5 +1,6 @@
 """`dispatch` killed at every step between two writes while an issue leaves a folder. Whatever the moment, the next command finds the
-unfinished work, and no worker stays bound to an issue that somebody else has."""
+unfinished work, and no worker stays bound to an issue that somebody else has. The usual run takes every twelfth step, the deep
+run each of them."""
 
 import os
 import shutil
@@ -124,22 +125,25 @@ class MoveTest(InterruptedCase):
             self.ok("dispatch", "take", 12, "--worker", wanted)
             self.assert_with(wanted)
         self.begin_with()
-        self.every_step(("dispatch", "take", 12, "--worker", "worker-2"), look, shard, 4)
+        self.every_step(("dispatch", "take", 12, "--worker", "worker-2"), look, shard, 4 if helpers.DEEP else 12)
 
     def test_every_fourth_step(self):
-        self.look_at(0)
+        self.look_at(0 if helpers.DEEP else 3)
 
 
+@helpers.deep
 class MoveSecondTest(MoveTest):
     def test_every_fourth_step(self):
         self.look_at(1)
 
 
+@helpers.deep
 class MoveThirdTest(MoveTest):
     def test_every_fourth_step(self):
         self.look_at(2)
 
 
+@helpers.deep
 class MoveFourthTest(MoveTest):
     def test_every_fourth_step(self):
         self.look_at(3)
@@ -159,12 +163,13 @@ class GiveUpTest(InterruptedCase):
             self.ok("dispatch", "take", 12, "--worker", "worker-1")
             self.assert_with("worker-1")
         self.begin_with()
-        self.every_step(command, look, shard, 2)
+        self.every_step(command, look, shard, 2 if helpers.DEEP else 12)
 
     def test_even_steps(self):
-        self.look_at(0)
+        self.look_at(0 if helpers.DEEP else 4)
 
 
+@helpers.deep
 class GiveUpOddTest(GiveUpTest):
     test_even_steps = None
 
@@ -185,7 +190,7 @@ class ReleaseTest(InterruptedCase):
             repo["issues"]["12"]["state"] = "CLOSED"
         self.add_ready(13)
         shutil.copy2(self.github.path, self.saved(self.github.path))
-        self.every_step(("dispatch", "clean"), look)
+        self.every_step(("dispatch", "clean"), look, *(() if helpers.DEEP else (3, 12)))
 
 
 if __name__ == "__main__":

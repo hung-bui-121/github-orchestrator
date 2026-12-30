@@ -14,6 +14,7 @@ import tracemalloc
 import unittest
 from unittest import mock
 
+from helpers import some
 from inbox_case import HELLO, ORC, PLUGIN, CommandCase, Stranger, answer_bytes, content_of, proved
 from orclib import VERSION, filelock
 from orclib.core import OrcError
@@ -754,7 +755,7 @@ class ForgedPointerTest(CommandCase):
         return printed
 
     def test_without_a_server_no_command_goes_anywhere(self):
-        for forged in ({}, {"token": "forged"}, {"directory": None}):  # as 0.4 to 0.6 write it, and as 0.3 did
+        for forged in some(({}, {"token": "forged"}, {"directory": None}), 1):  # as 0.4 to 0.6 write it, and as 0.3 did
             listed, *others, stopped = self.commands(**forged)
             self.assertEqual((listed["running"], listed["questions"]), (False, []))
             self.assertEqual([(other["error"], "unproven" in other) for other in others], [("inbox_stopped", False)] * 4)

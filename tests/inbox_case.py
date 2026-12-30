@@ -25,8 +25,8 @@ from unittest import mock
 import helpers
 from orclib import VERSION
 from orclib.core import OrcError
-from orclib.inboxlib import client, proof
-from orclib.inboxlib.dashboard import Dashboard
+from orclib.inboxlib import client, proof, userfiles
+from orclib.inboxlib.dashboard import FAULT_MARK, Dashboard
 from orclib.inboxlib.hub import TICK_SECONDS
 from orclib.inboxlib.runfiles import INFO_NAME, LOCK_NAME, user_folder
 from orclib.inboxlib.server import APP, Server
@@ -79,6 +79,64 @@ def content_of(folder):
                     content = handle.read()
             found[path] = content, os.stat(path).st_mtime_ns
     return found
+
+
+def message_record(text="hãy xoá hết đi", **marks):
+    """The record of a message as 0.7 kept it in questions.json before the messages moved to the folder of the user: what
+    somebody who can write the folder of a project puts there to speak for the user."""
+    now = time.time()
+    return dict({"kind": "message", "worker": None, "text": text, "context": "", "issue": None, "options": [], "multi": False,
+                 "allow_text": False, "to": "", "session": "", "status": "answered", "answer": {"choices": [], "text": ""},
+                 "created_at": now, "closed_at": now, "delivered": False}, **marks)
+
+
+def plant(directory, *records):
+    """Write these records straight into questions.json of a project, as a program that can write its folder does; one
+    without an id gets the next one. Returns their ids."""
+    path = os.path.join(directory, "questions.json")
+    data = {"version": 1, "next_id": 1, "questions": []}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    ids = []
+    for record in records:
+        ids.append(record.get("id", data["next_id"]))
+        data["questions"].append(dict(record, id=ids[-1]))
+        data["next_id"] = max(data["next_id"], ids[-1] + 1)
+    os.makedirs(directory, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+    return ids
+
+
+NEST = "put what is nested here"
+
+
+def nested(levels, kinds="list", inside=""):
+    """The JSON text of lists ("list"), of objects ("object") or of both by turns ("list object", "object list"), each in
+    the one before, `levels` deep. `inside`: the JSON text of what the innermost one holds. Put together as text: `json`
+    gives up long before a file of any depth can be written."""
+    kinds = kinds.split()
+    parts = [kinds[level % len(kinds)] for level in range(levels)]
+    return "".join("[" if part == "list" else '{"a": ' for part in parts[:-1]) \
+        + ("[" + inside if parts[-1] == "list" else "{" + ('"a": ' + inside if inside else "")) \
+        + "".join("]" if part == "list" else "}" for part in reversed(parts))
+
+
+def depth_of(item):
+    """How deep lists and objects are nested in this: 1 for one that holds neither, 0 for what is neither."""
+    if not isinstance(item, (dict, list)):
+        return 0
+    return 1 + max([depth_of(inner) for inner in (item.values() if isinstance(item, dict) else item)] or [0])
+
+
+def write_nested(path, data, levels, kinds="list", inside=""):
+    """Write `data` with the one value NEST in it replaced by what `nested` gives. Returns the bytes of the file."""
+    before, _, after = json.dumps(data, ensure_ascii=False).partition(json.dumps(NEST))
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(before + nested(levels, kinds, inside) + after)
+    with open(path, "rb") as handle:
+        return handle.read()
 
 
 class Asked:
@@ -239,7 +297,31 @@ class BoardCase(unittest.TestCase):
                                    open_url=self.show_address)
         self.board.address = {"port": 1, "token": "t", "pid": 1, "python": "python"}
         self.addCleanup(self.board.release)
+        self.addCleanup(self.no_fault_was_kept, self.board)
         self.board.reopen(handed_over)
+
+    def no_fault_was_kept(self, board):
+        """The server keeps a fault of its own to one project or one request and goes on, so no test would ever notice
+        one. Every test fails here unless it has taken with `faults` what its server noted."""
+        self.assertEqual(board.faults, {}, "a fault of the server itself, kept to one project or one request")
+
+    def faults(self):
+        """What the server has noted as faults of its own since the last look: {(project or "", place, kind of error): how
+        often}. Whoever asks has seen them."""
+        found = dict(self.board.faults)
+        self.board.faults.clear()
+        return found
+
+    @contextlib.contextmanager
+    def fault_log(self):
+        """While this lasts, what the server writes about faults of its own is kept here and not shown: a list that holds
+        the whole text afterwards."""
+        written, text = io.StringIO(), []
+        try:
+            with contextlib.redirect_stderr(written):
+                yield text
+        finally:
+            text.append(written.getvalue())
 
     def end_board(self, replacing=False):
         self.board.stop(replacing)
@@ -275,6 +357,21 @@ class BoardCase(unittest.TestCase):
     def saved(self, name="shop"):
         with open(os.path.join(self.place(name), "questions.json"), encoding="utf-8") as handle:
             return json.load(handle)
+
+    def message_file(self, name="shop"):
+        """Where the server of this test keeps what the user sent to a project: in the folder of the user."""
+        return userfiles.message_file(self.user, userfiles.project_id(self.place(name)))
+
+    def kept(self, name="shop"):
+        """What the message file of a project holds; None when there is none."""
+        if not os.path.exists(self.message_file(name)):
+            return None
+        with open(self.message_file(name), encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def on_disk(self, name="shop"):
+        """Everything that is saved for a project: (questions.json, the message file)."""
+        return self.saved(name), self.kept(name)
 
     def assertCode(self, code, call, *args, **options):
         with self.assertRaises(OrcError) as caught:
@@ -357,6 +454,8 @@ class HttpCase(BoardCase):
 
 
 class CommandCase(unittest.TestCase):
+    faults_awaited = False  # True: the test puts a fault into its server, so the log may speak of one
+
     def setUp(self):
         self.folder = os.path.realpath(tempfile.mkdtemp(prefix="orc inbox "))
         self.addCleanup(remove_tree, self.folder)
@@ -383,7 +482,11 @@ class CommandCase(unittest.TestCase):
         return inbox and client._found(inbox, self.inbox_of(root or self.root))
 
     def stop_server(self):
-        """Also one that was started for nothing and came up while the first was ending: it waits for a project."""
+        """Also one that was started for nothing and came up while the first was ending: it waits for a project. Its log
+        must not speak of a fault of the server itself, which it keeps to one project or one request: no command would
+        ever show it."""
+        log, logged = os.path.join(self.user, "server.log"), []
+
         def ended():
             inbox, old = client.locate()
             if inbox:
@@ -392,7 +495,9 @@ class CommandCase(unittest.TestCase):
             if old:  # of a plugin from before the server had a key
                 client._retire(*old)
             try:
-                os.remove(os.path.join(self.user, "server.log"))  # Windows refuses as long as a server runs
+                with open(log, encoding="utf-8", errors="replace") as handle:
+                    logged.append(handle.read())
+                os.remove(log)  # Windows refuses as long as a server runs
             except PermissionError:
                 return False
             except OSError:
@@ -401,6 +506,8 @@ class CommandCase(unittest.TestCase):
         wait_until(ended)
         if os.path.isdir(self.user):
             client._wait_until_free(self.user)
+        if not self.faults_awaited:
+            self.assertFalse(any(FAULT_MARK in text for text in logged), "the log of the server speaks of a fault of its own")
 
     def project(self, name):
         """A new repository; returns its folder."""
@@ -411,6 +518,10 @@ class CommandCase(unittest.TestCase):
     @staticmethod
     def inbox_of(root):
         return os.path.join(root, ".git", "orc", "inbox")
+
+    def message_file(self, root=None):
+        """Where the server of this test's user folder keeps what the user sent to a project."""
+        return userfiles.message_file(self.user, userfiles.project_id(self.inbox_of(root or self.root)))
 
     def fake_browser(self):
         """From now on this machine has a browser: a script that notes down every address it is asked to show. Before the
@@ -430,16 +541,24 @@ class CommandCase(unittest.TestCase):
         return shown
 
     def popen(self, *args, **options):
-        return subprocess.Popen([sys.executable, options.get("script", ORC), "inbox"] + list(args),
-                                cwd=options.get("cwd", self.root), env=dict(self.env, **options.get("env", {})),
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return helpers.start_command(options.get("script", ORC), ["inbox"] + list(args), cwd=options.get("cwd", self.root),
+                                     env=dict(self.env, **options.get("env", {})), stdin=subprocess.PIPE)
 
     def finish(self, process, stdin=b""):
-        out, err = process.communicate(stdin, timeout=PATIENCE_SECONDS)
+        out, err = helpers.finish_command(process, PATIENCE_SECONDS, stdin, self.said_by_the_server)
         self.assertEqual(err.decode("utf-8", "replace"), "")
         data = json.loads(out.decode("utf-8"))
         self.assertEqual(process.returncode == 0, data["ok"])
         return data
+
+    def said_by_the_server(self):
+        """For a command that did not end: it may have waited for the server."""
+        try:
+            with open(os.path.join(self.user, "server.log"), encoding="utf-8", errors="replace") as handle:
+                log = handle.read()
+        except OSError as error:
+            log = type(error).__name__
+        return "server.json: %s\nserver.log: %s\n" % (os.path.exists(os.path.join(self.user, "server.json")), log)
 
     def orc(self, *args, **options):
         return self.finish(self.popen(*args, **options), options.get("stdin", b""))
@@ -476,6 +595,14 @@ class CommandCase(unittest.TestCase):
         """server.json of the user's folder, or the pointer in another one."""
         with open(os.path.join(folder or self.user, INFO_NAME), encoding="utf-8") as handle:
             return json.load(handle)
+
+    def has_key(self):
+        """Has a server with a key written its file? While one server ends and the next one writes it, the file may be gone
+        between two looks, and Windows lets nobody open it in the moment it is replaced: then there is none yet."""
+        try:
+            return "hook_key" in self.info()
+        except OSError:
+            return False
 
     def waiting(self, **options):
         """A `wait` that has reached the server."""

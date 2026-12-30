@@ -52,8 +52,12 @@ def with_choice(fields, values):
 
 # --- people ----------------------------------------------------------------------------------------------------------
 
+PERSON = {"login": (str,), "name": (str, type(None))}  # what an entry of the saved names must have, as a part of store.LAW
+
+
 def _is_person(person):
-    return isinstance(person, dict) and isinstance(person.get("login"), str) and isinstance(person.get("name"), (str, type(None)))
+    """`name` has to be there, be it as null: `_options` reads it without asking."""
+    return isinstance(person, dict) and all(key in person and isinstance(person[key], kinds) for key, kinds in PERSON.items())
 
 
 def saved_people(data):
@@ -62,14 +66,15 @@ def saved_people(data):
     data = data if isinstance(data, dict) else {}
     names = data.get("names")
     return {"names": names if isinstance(names, list) and all(map(_is_person, names)) else [],
-            "ask_after": data["ask_after"] if isinstance(data.get("ask_after"), (int, float)) else 0}
+            "ask_after": data["ask_after"] if isinstance(data.get("ask_after"), (int, float))
+            and not isinstance(data["ask_after"], bool) else 0}
 
 
 def clean_names(raw):
     """What came from GitHub: a list of {"login", "name"}, ordered as the user reads it. Anything unusable is left out."""
     found = {}
     for person in raw if isinstance(raw, list) else ():
-        if _is_person(person) and _LOGIN.fullmatch(person["login"]):
+        if isinstance(person, dict) and _is_person(dict({"name": None}, **person)) and _LOGIN.fullmatch(person["login"]):
             name = "".join(char for char in person["name"] or "" if char.isprintable()).strip()[:MAX_PERSON_NAME]
             found[person["login"]] = {"login": person["login"], "name": name or None}
     return sorted(list(found.values())[:MAX_FIELD_OPTIONS], key=lambda person: (person["name"] or person["login"]).casefold())

@@ -857,6 +857,7 @@ class ConvertTest(helpers.EmptyFolderTestCase):
         self.assertEqual(sum(len(names) for _, _, names in os.walk(os.path.join(self.repo, ".git", "lfs", "objects"))), 0)
 
     @unittest.skipUnless(HAS_LFS, "git-lfs is not on this computer")
+    @helpers.deep
     def test_the_variable_of_git_lfs_says_the_same(self):
         self.push_lfs_files()
         self.make_lite()

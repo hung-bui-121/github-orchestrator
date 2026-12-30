@@ -121,13 +121,14 @@ def _replace(source, target):
 
 
 def read_json(path, default=None):
-    """The parsed file, or `default` when it does not exist. A damaged file raises `json_invalid`."""
+    """The parsed file, or `default` when it does not exist. A damaged file raises `json_invalid`; so does one that is
+    nested too deep to be read, which Python reports in a way of its own."""
     try:
         with open(path, "r", encoding="utf-8") as handle:
             return json.load(handle)
     except FileNotFoundError:
         return default
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise OrcError("json_invalid", "File dữ liệu %s bị hỏng." % path, path=path, details=str(exc))
 
 

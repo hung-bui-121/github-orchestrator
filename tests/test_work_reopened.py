@@ -64,6 +64,7 @@ class PullRequestTest(ReopenedTest):
         self.send_back()
         self.assert_fresh(self.ok("work", "begin", "--issue", 7), BRANCH + "-3", [BRANCH, BRANCH + "-2"])
 
+    @helpers.deep
     def test_squashed_and_only_here(self):
         newest = self.merge("squash")
         self.remote_git("branch", "-D", BRANCH)
@@ -78,6 +79,7 @@ class PullRequestTest(ReopenedTest):
         self.assert_fresh(self.ok("work", "begin", "--issue", 7), BRANCH + "-2", [BRANCH], newest)
         self.round({"app.txt": "2\n"})
 
+    @helpers.deep
     def test_nowhere(self):
         newest = self.merge("squash")
         self.git("checkout", "--quiet", "main")
@@ -173,6 +175,7 @@ class DirectTest(ReopenedTest):
         self.commit({"app.txt": "2\n"})
         self.assertEqual(self.warning_codes(self.ok("work", "begin", "--issue", 7)), [])
 
+    @helpers.deep
     def test_an_older_state_of_the_branch_on_github(self):
         self.git("push", "--quiet", "origin", BRANCH)
         self.change({"more.txt": "x\n"})
@@ -182,6 +185,7 @@ class DirectTest(ReopenedTest):
         gitrepo.set_branch_meta(self.repo, BRANCH, issue=7, base="main", kind="bug", created=True)
         self.assert_fresh(self.ok("work", "begin", "--issue", 7), BRANCH + "-2", [BRANCH], newest)
 
+    @helpers.deep
     def test_only_on_github(self):
         self.git("push", "--quiet", "origin", BRANCH)
         newest = self.land()

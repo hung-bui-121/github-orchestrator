@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 import helpers
-from inbox_case import FIRST, QUESTION, SECOND, THIRD, BoardCase, HttpCase, content_of, remove_tree, wait_until
+from inbox_case import FIRST, QUESTION, SECOND, THIRD, BoardCase, HttpCase, content_of, nested, remove_tree, wait_until
 from orclib import core
 from orclib.inboxlib import dashboard as dashboard_module
 from orclib.inboxlib import hub as hub_module
@@ -106,21 +106,80 @@ class SeparateTest(TwoCase):
         self.assertEqual({project["report"].pop("id") for project in state["projects"]}, {1})
         self.assertTrue(all(project.pop("report")["fields"] for project in state["projects"]))
         self.assertEqual(set(state), {"type", "build", "theme", "history_version", "projects", "questions", "attention",
-                                      "control"})
+                                      "control", "faulty"})
+        self.assertEqual(state["faulty"], [])
         # Whom the user can write to: a window is named by a key, never by the id of its session.
         windows = [project.pop("windows") for project in state["projects"]]
         self.assertEqual([[sorted(window) for window in found] for found in windows],
                          [[["actor", "holds_team", "listening", "takes_messages", "window"]]] * 2)
         self.assertEqual(state["projects"], [  # by name
             {"id": self.bank, "name": "bank", "repository": "acme/bank", "folder": "dự án/bank", "ended": False, "sessions": 1,
-             "waiting": 0, "messages": []},
+             "waiting": 0, "messages": [], "unverified": None},
             {"id": self.shop, "name": "shop", "repository": "acme/shop", "folder": "dự án/shop", "ended": False, "sessions": 1,
-             "waiting": 2, "messages": []}])
+             "waiting": 2, "messages": [], "unverified": None}])
         question, = state["questions"]
         self.assertEqual((question["project"], question["worker"], question["kind"], question["holds"]),
                          (self.shop, 12, "question", [{"issue": 12, "title": "Nút"}]))
         self.assertNotIn("window", question)
         self.assertNotIn(json.dumps(self.folder)[1:-1], json.dumps(state))
+
+    def test_a_fault_with_one_project_leaves_the_page_to_the_others(self):
+        """One line of state holds all projects. An error that nobody thought of while the part of one project was built
+        took that line, and with it the page, from every project. Now the others are in the line, the line names the
+        one that is left out, and the log gets where it happened and what kind of error it was: never its words, which
+        may quote what a project holds."""
+        self.hub.ask("a", [QUESTION])
+        self.other.ask("b", [dict(QUESTION, text="Vay bao nhiêu?")])
+        words = "lời của người dùng 4711"
+        with self.fault_log() as log:
+            with mock.patch.object(self.hub, "shown", side_effect=ValueError(words)):
+                state, again = self.state(), self.state()
+        self.assertEqual((state, state["faulty"]), (again, [{"id": self.shop, "name": "shop"}]))
+        self.assertEqual(([entry["id"] for entry in state["projects"]], [(q["project"], q["text"]) for q in state["questions"]]),
+                         ([self.bank], [(self.bank, "Vay bao nhiêu?")]))
+        self.assertEqual(self.faults(), {(self.shop, "state", "ValueError"): 2})
+        self.assertEqual((log[0].count(dashboard_module.FAULT_MARK), log[0].count("ValueError"), words in log[0], "4711" in log[0]),
+                         (1, 1, False, False))  # said once, however often it happens
+        self.assertIn("(state, project %s)" % self.shop, log[0])
+        self.assertIn("in _state", log[0])  # the lines of code it went through
+        # A value that is no JSON is such a fault too: the line is checked project by project before it is one line.
+        summary = self.hub.summary()
+        for number in (float("nan"), float("inf")):
+            with self.fault_log() as log:
+                with mock.patch.object(self.hub, "summary", return_value=dict(summary, waiting=number)):
+                    state = self.state()
+            json.dumps(state, allow_nan=False)
+            self.assertEqual((state["faulty"], [entry["id"] for entry in state["projects"]]), ([{"id": self.shop, "name": "shop"}], [self.bank]))
+        self.assertEqual(self.faults(), {(self.shop, "state", "ValueError"): 2})
+        # The same for what is looked at from time to time: the other project is looked at, and this one again later.
+        looked = []
+        with self.fault_log() as log:
+            with mock.patch.object(self.hub, "tick", side_effect=KeyError(words)), \
+                    mock.patch.object(self.other, "tick", side_effect=lambda: looked.append(1) or 7.5):
+                seconds = self.board.tick()
+        self.assertEqual((looked, seconds, self.faults()), ([1], 7.5, {(self.shop, "tick", "KeyError"): 1}))
+        self.assertEqual((log[0].count("KeyError"), words in log[0]), (1, False))
+        # Nothing of it stays: the next line has both, and no file was moved or written for it.
+        state = self.state()
+        self.assertEqual((state["faulty"], sorted(entry["name"] for entry in state["projects"]), len(state["questions"])), ([], ["bank", "shop"], 2))
+        self.assertEqual(sorted(os.listdir(self.place())), sorted(name for name in os.listdir(self.place()) if ".broken-" not in name))
+        # An error in words is no fault: it goes to whoever asked, as before.
+        with mock.patch.object(self.hub, "shown", side_effect=core.OrcError("store_failed", "Không ghi được.")):
+            self.assertCode("store_failed", self.state)
+        with mock.patch.object(self.hub, "tick", side_effect=OSError("disk")):
+            self.assertRaises(OSError, self.board.tick)
+        self.assertEqual(self.faults(), {})
+
+    def test_the_base_of_the_tests_fails_on_a_fault_nobody_took(self):
+        """The net keeps a fault so quiet that no test would see it. So every test that has a server ends with a look at
+        what it noted."""
+        with self.fault_log():
+            self.board._fault(self.shop, "state", ValueError("x"))
+            self.board._fault("no id of a project: " + self.folder, "POST ask", ValueError("x"))
+        with self.assertRaises(AssertionError):
+            self.no_fault_was_kept(self.board)
+        self.assertEqual(self.faults(), {(self.shop, "state", "ValueError"): 1, ("", "POST ask", "ValueError"): 1})
+        self.no_fault_was_kept(self.board)
 
     def test_windows_of_one_project(self):
         for session in ("a", "b", "c"):
@@ -306,7 +365,8 @@ class TroubleTest(TwoCase):
         pointers = (('{"port": 1, "token": "other.0123456789ab", "pid": 1}', True), ('{"token": "tt.0123456789ab"}', True),
                     ('{"token": ".0123456789ab"}', True), ('{"token": "t.0123456789ab"}', False), ('{"token": "t.other"}', False),
                     ('{"token": "other"}', False), ('{"token": "t"}', False), ('{"token": 7}', False), ('{"port": 1}', False),
-                    ("{", False), ("[1]", False), ('"other.x"', False), (None, False))
+                    ("{", False), ("[1]", False), ('"other.x"', False), (None, False),
+                    ('{"token": "other.0123456789ab", "more": %s}' % nested(5000), False))  # nested beyond reading: no pointer
         with mock.patch.object(runfiles, "CLAIM_SECONDS", 0):
             for pointer, elsewhere in pointers:
                 if pointer is None:
@@ -315,9 +375,10 @@ class TroubleTest(TwoCase):
                     with open(os.path.join(self.place(), "server.json"), "w", encoding="utf-8") as handle:
                         handle.write(pointer)
                 refused = self.assertCode("project_locked", self.register)
-                self.assertEqual(refused.details, dict({"directory": self.place()}, **({"elsewhere": True} if elsewhere else {})), pointer)
-                self.assertEqual("thư mục dữ liệu khác" in refused.message, elsewhere, pointer)
-                self.assertEqual("Hãy thử lại sau ít phút" in refused.message, not elsewhere, pointer)
+                shown = pointer and pointer[:60]
+                self.assertEqual(refused.details, dict({"directory": self.place()}, **({"elsewhere": True} if elsewhere else {})), shown)
+                self.assertEqual("thư mục dữ liệu khác" in refused.message, elsewhere, shown)
+                self.assertEqual("Hãy thử lại sau ít phút" in refused.message, not elsewhere, shown)
         held.close()
         self.open()  # the lock is free: whatever the pointer said, the project is opened
 
@@ -361,6 +422,25 @@ class GivenAwayTest(TwoCase):
             end()
             self.assertEqual(list(self.shown()), ["bank"])
             self.assertEqual(core.read_json(pointer), foreign)
+
+    def test_a_pointer_nested_beyond_reading_is_not_the_one_of_this_server(self):
+        """Lists in lists, deeper than Python reads, where the pointer was: the look at it ended in a fault of the server,
+        at every check and again when the project was closed, and the project kept its place on the page and its lock. It
+        is a file that this server did not write: the project is let go, and the file stays as it is."""
+        self.other.register("b")
+        pointer = os.path.join(self.place(), "server.json")
+        deep = '{"port": 2, "token": "other.%s", "more": %s}' % (self.shop, nested(5000))
+        for end in (self.check, lambda: self.board.close(self.shop)):
+            self.open()
+            with open(pointer, "w", encoding="utf-8") as handle:
+                handle.write(deep)
+            end()
+            self.assertEqual(list(self.shown()), ["bank"])
+            with open(pointer, encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), deep)
+            lock = runfiles.acquire_lock(self.place(), 0)
+            self.assertIsNotNone(lock)
+            lock.close()
 
 
 class SilentDriveTest(TwoCase):

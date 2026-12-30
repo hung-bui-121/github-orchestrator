@@ -109,6 +109,7 @@ class BoundaryTest(DeliveryTestCase):
         self.assertEqual((self.waits(), self.waits(ready=2), self.waits(reopened=2)), (True, True, True))
         self.assertEqual((self.waits(reopened=1, ready=2), self.waits(ready=1, reopened=2)), (True, True))
 
+    @helpers.deep
     def test_the_merge_before_one_of_them(self):
         self.assertEqual((self.waits(ready=6), self.waits(reopened=6)), (False, False))
         self.assertEqual((self.waits(ready=1, reopened=6), self.waits(reopened=1, ready=6)), (False, False))

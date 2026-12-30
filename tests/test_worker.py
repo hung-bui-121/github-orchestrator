@@ -12,7 +12,7 @@ import helpers
 from orclib import (account, checks, claudeprogram, dispatchrelease, dispatchtake, gitrepo, teamsessions, teamstate, treesync, workercmd,
                     worktrees)
 from orclib.core import OrcError
-from team_case import TeamTestCase
+from team_case import PATIENCE_SECONDS, TeamTestCase
 
 QUESTION = "STATUS: NEEDS_INFO\nSUMMARY:\nMới xem code.\nQUESTION: Màu nào?\nOPTION: Đỏ | x\nOPTION*: Xanh | y\n"
 
@@ -298,6 +298,7 @@ class LifeOfAWorkerTest(TeamTestCase):
     def test_new_memory(self):
         self.start_team()
         first = self.session_of()
+        stamp = teamstate.process_stamp(first["pid"])
         self.add_ready(12)
         self.add_ready(13)
         self.take(12, "--fresh")
@@ -307,9 +308,11 @@ class LifeOfAWorkerTest(TeamTestCase):
         self.waits()
         self.give_up()
         self.assertEqual(self.claude_calls("stop"), [])  # it only waits, so its folder can be emptied
-        self.ok("dispatch", "take", 13, "--worker", "worker-1", "--fresh")
+        with mock.patch.object(teamsessions, "STOP_SECONDS", PATIENCE_SECONDS):  # after ten seconds it goes on with the old one
+            self.ok("dispatch", "take", 13, "--worker", "worker-1", "--fresh")
         second = self.session_of()
-        self.assertEqual((self.claude_calls("stop"), self.runs(first["pid"])), ([["stop", first["sessionId"][:8]]], False))
+        self.assertEqual(self.claude_calls("stop"), [["stop", first["sessionId"][:8]]])
+        self.assertTrue(self.has_ended(first["pid"], stamp))
         self.assertNotEqual(second["sessionId"], first["sessionId"])
         self.assertEqual(self.printed(self.waits())["number"], 13)
 
@@ -367,6 +370,7 @@ class UnfinishedWorkTest(TeamTestCase):
         self.assertEqual((self.git("status", "--porcelain", cwd=old), self.git("for-each-ref", "refs/orc/parked")), (before, ""))
         self.assertEqual((self.worker()["issue"], self.worker("worker-2")["issue"]), (12, None))
 
+    @helpers.deep
     def test_a_move_that_fails_after_the_folder_was_emptied(self):
         self.start_team("--count", 2)
         self.add_ready()
@@ -517,6 +521,7 @@ class SupervisorTest(TeamTestCase):
         self.replies()
         self.assertEqual((self.worker()["restarts"], self.worker()["lost"]), (0, False))
 
+    @helpers.deep
     def test_cannot_be_woken(self):
         self.take()
         self.printed(self.waits())
@@ -599,6 +604,7 @@ class SupervisorTest(TeamTestCase):
         self.ok("dispatch", "take", 12, "--worker", "worker-2")
         self.assertFalse(os.path.exists(os.path.join(folder, "half.txt")))
 
+    @helpers.deep
     def test_opened_again_before_anybody_looked(self):
         self.start_team("--count", 2)
         self.take()
@@ -668,6 +674,7 @@ class SupervisorTest(TeamTestCase):
             self.assertEqual(self.events(), [{"type": "worker_quiet", "worker": "worker-1", "number": 12, "minutes": 121}])
         self.assertEqual((self.worker()["restarts"], self.claude_calls("stop"), self.runs(self.session_of()["pid"])), (0, [], True))
 
+    @helpers.deep
     def test_a_command_replaces_its_session_at_the_same_time(self):
         """Between the end of the old session and the start of the new one it looks like a dead worker with work to do."""
         self.take()
@@ -901,6 +908,7 @@ class DeclaredTest(TeamTestCase):
         supervisor.look()
         self.assertEqual([item["type"] for item in self.team()["events"]], ["worker_gone"])
 
+    @helpers.deep
     def test_the_notes_were_lost_and_the_window_is_closed(self):
         self.join()
         self.add_ready()
@@ -915,6 +923,7 @@ class DeclaredTest(TeamTestCase):
         self.session_of("session-1")
         self.assertEqual((self.worker("session-1")["issue"], len(self.living())), (12, 1))
 
+    @helpers.deep
     def test_the_notes_were_lost_while_nobody_waited(self):
         self.join()
         self.damage()

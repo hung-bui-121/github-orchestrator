@@ -347,7 +347,8 @@ class ValidationTest(unittest.TestCase):
     def test_everything_in_a_list_is_data(self):
         rows = [row(1, title="  Lỗi\x00 <b>\n\tnút\u202e  " + "x" * 500, severity="blocker", fixed_by=["minh", "a b", 7, "-x", "lan-2"] * 5,
                     since=-1, closed="yes"),
-                row(2, since=True), row(1, title="Lần hai"), dict(row(3), number="3"), dict(row(4), number=True), row(0), "x", None]
+                row(2, since=True), row(1, title="Lần hai"), dict(row(3), number="3"), dict(row(4), number=True), row(0), "x", None,
+                row(2 ** 31), row(2 ** 60), row(10 ** 30)]  # no number of an issue, and none that a file of a project may hold
         found = validate_verify_list(dict(report(), issues=rows, login="alice; rm", can_write=None, truncated=None, extra=1))
         self.assertEqual((found["enabled"], found["login"], found["can_write"], found["truncated"]), (True, None, True, True))
         first, second = found["issues"]
@@ -420,7 +421,7 @@ class HubTest(BoardCase):
         self.assertEqual(self.verify()["issues"][0]["press"], "running")
         self.hub.verify_result(press["id"], dict(CLOSED, number=1, url="https://example.com"))
         self.assertEqual((self.verify()["issues"], self.verify()["notes"][0]["code"]), ([], "closed"))
-        record = self.saved()["questions"][-1]
+        record, = [item for item in self.saved()["questions"] if item["kind"] == "verify"]
         self.assertEqual((record["kind"], record["issue"], record["text"], record["status"], record["delivered"]),
                          ("verify", 1, "Lỗi 1", "answered", True))
         found = self.board.history(text="#1")["items"]

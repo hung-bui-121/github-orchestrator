@@ -339,6 +339,7 @@ class DamagedNotesTest(TeamTestCase):
             self.assertEqual(self.fails("worker_busy", "dispatch", "take", 13, "--worker", "worker-1")["busy_with"], 12)
             self.assertEqual(helpers.read_file(self.place(), "half.txt"), "hours\n")
 
+    @helpers.deep
     def test_something_that_nobody_knows(self):
         self.start_team("--count", 2)
         self.add_ready()
@@ -358,6 +359,7 @@ class DamagedNotesTest(TeamTestCase):
         self.ok("dispatch", "take", 12, "--worker", "worker-1")
         self.assertFalse(self.worker()["unclear"])
 
+    @helpers.deep
     def test_damaged_notes_and_claude_does_not_answer(self):
         self.start_team()
         self.session_of()

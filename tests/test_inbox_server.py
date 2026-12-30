@@ -13,9 +13,11 @@ from unittest import mock
 from inbox_case import QUESTION, BoardCase, HttpCase, wait_until
 from orclib import VERSION, media
 from orclib.core import OrcError
-from orclib.inboxlib import proof
+from orclib.inboxlib import client, proof
+from orclib.inboxlib import dashboard as dashboard_module
 from orclib.inboxlib import server as server_module
-from orclib.inboxlib.dashboard import MAX_PAGES
+from orclib.inboxlib.dashboard import FAULT_MARK, MAX_PAGES, OPEN_SECONDS
+from orclib.inboxlib.runfiles import acquire_lock
 from orclib.inboxlib.server import MAX_BODY, load_page
 from orclib.inboxlib.uploads import MAX_SHEET_BYTES
 from orclib.inboxlib.validation import MAX_MESSAGE, MAX_VALUE
@@ -208,6 +210,11 @@ class AccessTest(HttpCase):
         self.assertEqual(self.request("POST", "/api/answer", b"{")[1]["error"], "bad_request")
         self.assertEqual(self.request("POST", "/api/answer", b"[]")[1]["error"], "bad_request")
         self.assertEqual(self.request("POST", "/api/answer", {"id": "1"})[1]["error"], "bad_request")
+        # The number of a process is saved with the project: only one that the file may hold is taken.
+        for pid in (2 ** 31, 2 ** 60, 10 ** 30, -5, "7", 5.0, True):
+            status, data = self.request("POST", "/api/register", dict(self.details(), session="a", pid=pid))
+            self.assertEqual((status, data["error"]), (400, "bad_request"), pid)
+        self.assertEqual(self.request("POST", "/api/register", dict(self.details(), session="a", pid=2 ** 31 - 1))[0], 200)
         status, data = self.request("POST", "/api/ask", b" " * (MAX_BODY + 1))
         self.assertEqual((status, data["error"]), (413, "body_too_large"))
 
@@ -594,6 +601,135 @@ class ReplyProofTest(ProofCase):
         self.assertEqual(other.token, self.server.token)
 
 
+class FaultTest(ProofCase):
+    """An error that nobody thought of while the server answers a request. It stays with that request, and is answered in
+    words; before, the connection ended without an answer, and the command said that the page was not running."""
+
+    def test_a_fault_of_ours_is_answered_in_words(self):
+        words = "lời của người dùng 4711"
+        inbox = client.Client(self.server.server_port, self.server.token, self.server.hook_key, self.shop)
+        with self.fault_log() as log:
+            with mock.patch.object(self.hub, "questions", side_effect=TypeError(words)):
+                # The connection is not cut: the request gets an answer, and one with the proof that it is the server's.
+                status, given, owed = self.proved("POST", "/api/questions", {"session": "a"})
+                told = self.assertCode("server_fault", inbox.call, "questions", {"session": "a"})  # what a command gets
+        self.assertEqual((status, given), (500, owed))
+        self.assertNotIsInstance(told, client.ServerGone)  # which a command reads as "the page is not running"
+        self.assertEqual(told.message, server_module.SERVER_FAULT % "TypeError")
+        self.assertIn("server.log", told.message)
+        self.assertEqual(self.faults(), {(self.shop, "POST /api/questions", "TypeError"): 2})
+        # The log: where and what kind, once. Never the words of the error, which may quote what a project holds.
+        self.assertEqual((log[0].count(FAULT_MARK), log[0].count("TypeError"), "4711" in log[0], "in _serve" in log[0]), (1, 1, False, True))
+        # A request may say anything about its project: nothing of that is kept or written.
+        with self.fault_log() as log:
+            with mock.patch.object(self.board, "find", side_effect=KeyError(words)):
+                status, data = self.request("POST", "/api/find", {"project": "../" + words, "directory": self.place()})
+        self.assertEqual((status, data["error"], self.faults()), (500, "server_fault", {("", "POST /api/find", "KeyError"): 1}))
+        self.assertNotIn("4711", log[0])
+        # An error in words is none of this, and neither is a client that went away.
+        with mock.patch.object(self.hub, "questions", side_effect=OrcError("store_failed", "Không ghi được.")):
+            status, data = self.request("POST", "/api/questions", {"session": "a"})
+        self.assertEqual((status, data["error"], data["message"]), (500, "store_failed", "Không ghi được."))
+        self.assertEqual(self.faults(), {})
+        status, data = self.request("POST", "/api/questions", {"session": "a"})
+        self.assertEqual((status, data["questions"]), (200, []))
+
+    def test_a_fault_outside_a_route_leaves_no_word_of_it_in_the_log(self):
+        """A file that comes in and a file that is asked for are not answered where a fault of ours becomes an answer in
+        words. There the library wrote the error into the log with its words, which may quote the request, and no test
+        saw it happen. Now it is noted as every other fault: where, and what kind. The connection still ends without an
+        answer."""
+        words = "lời của yêu cầu 4711"
+        places = (("a file that comes in", self.hub, "upload", "in _upload", "POST", "/api/upload?project=%s&question=1&name=a.png", b"x"),
+                  ("a file that is asked for", self.board, "file_path", "in _file", "GET", "/api/file?project=%s&id=u1", None))
+        for name, holder, method, frame, verb, path, body in places:
+            with self.subTest(name):
+                with self.fault_log() as log:
+                    with mock.patch.object(holder, method, side_effect=TypeError(words)):
+                        with self.assertRaises((http.client.HTTPException, OSError)):
+                            self.open_url(verb, path % self.shop, body)
+                self.assertEqual(self.faults(), {("", "request", "TypeError"): 1})
+                self.assertEqual((log[0].count(FAULT_MARK), log[0].count("TypeError"), "4711" in log[0], frame in log[0]), (1, 1, False, True))
+                self.assertIn(FAULT_MARK + " (request, project -):\n", log[0])
+                # The server goes on, for this project too.
+                status, data = self.request("POST", "/api/questions", {"session": "a"})
+                self.assertEqual((status, data["questions"]), (200, []))
+        # A client that went away is still nothing to write down.
+        with self.fault_log() as log:
+            with mock.patch.object(self.board, "file_path", side_effect=ConnectionResetError(words)):
+                with self.assertRaises((http.client.HTTPException, OSError)):
+                    self.open_url("GET", "/api/file?project=%s&id=u1" % self.shop)
+        self.assertEqual((self.faults(), log[0]), ({}, ""))
+
+    def test_a_fault_in_a_thread_leaves_no_word_of_it_in_the_log(self):
+        """What the server does in the background nobody waits for, so an error there reaches nobody. Python wrote it into
+        the log with its words, and no test saw it happen. Now it is noted as every other fault, whatever the thread."""
+        words = "lời của dự án %d" % (4000 + 711)  # put together here: the log shows the line of the code that failed
+        ended = []
+
+        def work(error):
+            ended.append(threading.current_thread())
+            raise error
+        with mock.patch.object(threading, "excepthook", server_module._thread_faults(self.board)):
+            for error, noted in ((KeyError(words), {("", "thread", "KeyError"): 1}), (OSError(words), {("", "thread", "OSError"): 1}),
+                                 (SystemExit(words), {})):  # the last is a thread that was told to end
+                with self.subTest(type(error).__name__), self.fault_log() as log:
+                    dashboard_module._in_background(work, error)
+                    wait_until(lambda: ended)
+                    ended.pop().join()  # it ends only after it has noted what happened
+                    self.assertEqual(self.faults(), noted)
+                self.assertEqual((log[0].count(FAULT_MARK + " (thread, project -):\n"), log[0].count(type(error).__name__), "in work" in log[0]),
+                                 (1, 1, True) if noted else (0, 0, False))
+                self.assertNotIn("4711", log[0])
+
+    def test_the_server_notes_a_fault_in_any_of_its_threads(self):
+        """The same with the server as it is started: a look at the workers that fails ends the thread that looks."""
+        folder, words, boards, looked = tempfile.TemporaryDirectory(), "lời của dự án %d" % (4000 + 711), [], []
+        self.addCleanup(folder.cleanup)
+
+        def made(*args, **options):
+            boards.append(dashboard_module.Dashboard(*args, **options))
+            return boards[-1]
+
+        def look(board):
+            looked.append(threading.current_thread())
+            raise KeyError(words)
+        with self.fault_log() as log, mock.patch.dict(os.environ, ORC_INBOX_OPEN="0"), \
+                mock.patch.object(threading, "excepthook", threading.excepthook), \
+                mock.patch.object(server_module, "Dashboard", made), \
+                mock.patch.object(dashboard_module.Dashboard, "look_at_teams", look):
+            server = threading.Thread(target=server_module.main, args=(folder.name,))
+            server.start()
+            try:
+                wait_until(lambda: looked)
+                looked[0].join()  # it ends only after it has noted what happened
+            finally:
+                wait_until(lambda: boards)
+                boards[0].stop()
+                server.join()
+        self.assertEqual(boards[0].faults, {("", "thread", "KeyError"): 1})
+        self.assertEqual((log[0].count(FAULT_MARK), "4711" in log[0], "in _keep_looking_at_teams" in log[0]), (1, False, True))
+
+    def test_a_fault_while_opening_leaves_the_project_closed(self):
+        """The project is not half open afterwards: nothing holds its files, and the next `inbox start` opens it at once
+        and does not wait for somebody who is no longer opening it."""
+        bank = dict(self.details("bank"), session="b", open_page=True, project=None)
+        with self.fault_log() as log:
+            with mock.patch.object(dashboard_module, "Store", side_effect=RecursionError("lời 4711")):
+                status, data = self.request("POST", "/api/register", bank)
+        self.assertEqual((status, data["error"], data["message"]), (500, "server_fault", server_module.SERVER_FAULT % "RecursionError"))
+        self.assertEqual(self.faults(), {("", "POST /api/register", "RecursionError"): 1})
+        self.assertEqual((log[0].count(FAULT_MARK), "4711" in log[0]), (1, False))
+        self.assertEqual((list(self.board.hubs), self.board.opening, self.board.leaving), ([self.shop], set(), {}))
+        self.assertEqual([name for name in os.listdir(self.place("bank")) if name != "server.lock"] if os.path.isdir(self.place("bank")) else [],
+                         [])
+        started = time.monotonic()
+        status, data = self.request("POST", "/api/register", bank)
+        self.assertEqual((status, data["recovered_from"], len(self.board.hubs)), (200, None, 2), data)
+        self.assertLess(time.monotonic() - started, OPEN_SECONDS / 2)
+        self.assertEqual(self.request("POST", "/api/ask", {"project": data["project"], "session": "b", "questions": [QUESTION]})[0], 200)
+
+
 class PageFileTest(unittest.TestCase):
     def test_self_contained_and_plain_text_only(self):
         with open(server_module.PAGE_PATH, encoding="utf-8") as handle:
@@ -650,6 +786,34 @@ class PageFileTest(unittest.TestCase):
                     handle.write(end.join([b"<style>", b"a{}", b"</style>", b"<script>", b"1", b"</script>"]))
                 results.append(load_page(path))
         self.assertEqual(results[0], results[1])
+
+
+class WayOutTest(unittest.TestCase):
+    def test_a_removal_that_could_not_be_started_does_not_keep_the_server_from_tidying_up(self):
+        """The thread that removes what was handed over a few seconds later cannot be started (no thread is left): the
+        server ends with that error, and leaves no file that names it and no lock behind."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        free = socket.create_server(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+        free.close()
+        with open(os.path.join(folder.name, "handover.json"), "w", encoding="utf-8") as handle:
+            json.dump({"port": port, "token": "handed-over"}, handle)
+
+        class Unstartable(threading.Timer):
+            def start(self):
+                raise RuntimeError("no thread is left")
+        with mock.patch.dict(os.environ, ORC_INBOX_OPEN="0"), mock.patch.object(threading, "Timer", Unstartable), \
+                mock.patch.object(threading, "excepthook", threading.excepthook):  # the server sets its own, for its whole process
+            with self.assertRaises(RuntimeError) as caught:
+                server_module.main(folder.name)
+        self.assertEqual(str(caught.exception), "no thread is left")
+        self.assertEqual([name for name in os.listdir(folder.name) if name in ("server.json", "handover.json")], [])
+        lock = acquire_lock(folder.name, 0)
+        self.assertIsNotNone(lock)
+        lock.close()
+        with self.assertRaises(OSError):  # and the port is free again
+            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
 
 
 if __name__ == "__main__":

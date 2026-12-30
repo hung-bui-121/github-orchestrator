@@ -382,7 +382,7 @@ class FolderTest(AutoTestCase):
         def refuse(_root, _number):
             raise self.error
 
-        for self.error in (OrcError("git_failed", "Lỗi", details="in use"), PermissionError("in use"), KeyError("bug")):
+        for self.error in helpers.some((KeyError("bug"), OrcError("git_failed", "Lỗi", details="in use"), PermissionError("in use")), 1):
             with self.subTest(error=self.error):
                 if not isinstance(self.error, OrcError):
                     self.repo = self.linked

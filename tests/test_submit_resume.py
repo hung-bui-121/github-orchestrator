@@ -1,11 +1,13 @@
 import unittest
 from unittest import mock
 
+import helpers
 from resume_case import Crash, ResumeTestCase
 from orclib import account, landing, pushing
 
 
 class ResumeDirectTest(ResumeTestCase):
+    @helpers.deep
     def test_crash_right_after_the_push(self):
         self.crash_in(landing, "_is_on_base")
         self.assertEqual(self.remote_log()[0], "feat: #12 Thêm nút")
@@ -23,6 +25,7 @@ class ResumeDirectTest(ResumeTestCase):
         self.assertEqual(self.remote_log()[0], "Config")
         self.assert_landed_once()
 
+    @helpers.deep
     def test_crash_between_the_comment_and_closing(self):
         real = account.gh
 

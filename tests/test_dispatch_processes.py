@@ -17,8 +17,7 @@ PATIENCE_SECONDS = 60
 
 class ProcessTest(DispatchTestCase):
     def start(self, *args):
-        process = subprocess.Popen([sys.executable, ORC, "-C", self.repo] + [str(arg) for arg in args], cwd=self.folder,
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        process = helpers.start_command(ORC, ["-C", self.repo] + list(args), cwd=self.folder, stdin=subprocess.DEVNULL)
         self.addCleanup(process.stdout.close)
         self.addCleanup(process.stderr.close)
         self.addCleanup(process.wait)
@@ -28,7 +27,7 @@ class ProcessTest(DispatchTestCase):
     def results(self, *processes):
         found = []
         for process in processes:
-            out, err = process.communicate(timeout=PATIENCE_SECONDS)
+            out, err = helpers.finish_command(process, PATIENCE_SECONDS)
             self.assertNotIn(b"gho_secret", out + err)
             found.append(json.loads(out.decode("utf-8")))
         return found
@@ -62,6 +61,7 @@ class ProcessTest(DispatchTestCase):
         self.assertEqual(self.git("branch", "--list", "feature/*", "--format=%(refname:short)"), fresh[0]["branch"])
         self.assertEqual((self.issue_in_status()["phase"], self.github.assignees_of(12)), ("working", ["alice"]))
 
+    @helpers.deep
     def test_killed_while_the_folder_is_prepared(self):
         go_on = os.path.join(self.folder, "go-on")
         # Goes on living, inside the folder, after its parent was killed.

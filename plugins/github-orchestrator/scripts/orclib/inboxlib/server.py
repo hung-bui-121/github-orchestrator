@@ -27,13 +27,15 @@ from .dashboard import Dashboard, hung_up
 from .proof import NONCE_HEADER, PROOF_HEADER, SIGN_HEADER
 from .runfiles import HANDOVER_GRACE_SECONDS, HANDOVER_NAME, INFO_NAME, acquire_lock, handed_over, remove
 from .uploads import CHUNK_BYTES, ClientGone
+from .validation import MAX_NUMBER
 
 APP = "github-orchestrator-inbox"
 TOKEN_HEADER = "X-Orc-Token"
 PAGE_HEADER = "X-Orc-Page"
 # What only a tab with a page key may ask for. The token is not enough: it is in server.json, where every session of the
 # project reads it, and these requests speak for the user. See control.Control.
-FOR_ARMED_PAGES = ("/api/control/lock", "/api/control/acknowledge", "/api/message", "/api/message/withdraw")
+FOR_ARMED_PAGES = ("/api/control/lock", "/api/control/acknowledge", "/api/message", "/api/message/withdraw",
+                   "/api/message/acknowledge")
 SEND_ID = re.compile(r"[0-9a-f]{32}")  # what a page calls one attempt to send a message; no secret
 PAGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "inbox", "index.html")
 
@@ -65,7 +67,11 @@ STATUS = {"forbidden": 403, "not_found": 404, "question_not_found": 404, "file_n
           "verify_unavailable": 409, "control_required": 403, "ticket_reused": 403, "control_unavailable": 409,
           "control_open_failed": 409, "control_busy": 409, "too_many_messages": 409, "no_session": 409,
           "window_not_found": 409, "message_already_taken": 409, "message_not_received": 409,
-          "body_too_large": 413, "attachment_too_large": 413, "store_failed": 500, "inbox_stopped": 503}
+          "body_too_large": 413, "attachment_too_large": 413, "store_failed": 500, "inbox_stopped": 503,
+          "change_refused": 500, "server_fault": 500}
+SERVER_FAULT = ("Trang câu hỏi gặp một lỗi của chính nó khi làm việc này (%s), nên việc có thể chưa được làm xong. Các dự án khác "
+                "không bị ảnh hưởng. Chi tiết nằm trong `server.log`. Nếu lỗi lặp lại ở `inbox start` của một dự án: chạy "
+                "`inbox stop`, đổi tên file `questions.json` trong `.git/orc/inbox` của dự án đó, rồi `inbox start`.")
 
 
 # --- HTTP ------------------------------------------------------------------------------------------------------------
@@ -108,7 +114,11 @@ def _number(query, name):
 
 
 def _pid(body):
-    return _int(body, "pid") if body.get("pid") else None
+    """Of the process of a session. It is saved with the project, so it has to be a number that is read again."""
+    pid = _int(body, "pid") if body.get("pid") else None
+    if pid is not None and not 0 < pid < MAX_NUMBER:
+        raise _bad("`pid` phải là số của một tiến trình.")
+    return pid
 
 
 def _str(body, name):
@@ -213,6 +223,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/message": lambda b: board.send_message(_str(b, "project"), b.get("text"), _window(b),
                                                          self.headers.get(PAGE_HEADER, ""), _send_id(b)),
             "/api/message/withdraw": lambda b: hub(b).withdraw_message(_int(b, "id")),
+            "/api/message/acknowledge": lambda b: hub(b).acknowledge_unverified(),
         }))
 
     @staticmethod
@@ -255,7 +266,14 @@ class Handler(BaseHTTPRequestHandler):
                         raise OrcError("not_found", "Không có địa chỉ này.")
                     body = self._parse(raw) if raw is not None else {}
                     route = self._from_before(body) if self.old_project and raw is not None else self.path
-                    self._json(200, routes[route](body) or {})
+                    try:
+                        reply = routes[route](body) or {}
+                    except (OrcError, OSError, ClientGone):
+                        raise
+                    except Exception as error:  # a fault of ours: it stays with this request, and is answered in words
+                        self.server.dashboard._fault(body.get("project"), "%s %s" % (self.command, route), error)
+                        raise OrcError("server_fault", SERVER_FAULT % type(error).__name__) from None
+                    self._json(200, reply)
                 except OrcError as error:
                     self._discard()
                     self._json(STATUS.get(error.code, 400),
@@ -504,8 +522,12 @@ class Server(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, client_address):
-        if not isinstance(sys.exc_info()[1], OSError):
-            super().handle_error(request, client_address)
+        """An error that left a request without an answer. A client that went away is nothing to note. Anything else is a
+        fault of ours and is noted as every other one: the library would write its words too, and they may quote what
+        the request said."""
+        error = sys.exc_info()[1]
+        if not isinstance(error, OSError):
+            self.dashboard._fault("", "request", error)
 
 
 def _event(raw):
@@ -536,6 +558,15 @@ def _bind(dashboard, address):
     return Server(dashboard, page)
 
 
+def _thread_faults(dashboard):
+    """For `threading.excepthook`: a fault that ends a thread is noted as every other one. Python would write its words
+    into the log too, and they may quote what a project holds."""
+    def note(ended):
+        if isinstance(ended.exc_value, Exception):  # not a thread that was told to end
+            dashboard._fault("", "thread", ended.exc_value)
+    return note
+
+
 def main(folder):
     info, handover, late = os.path.join(folder, INFO_NAME), os.path.join(folder, HANDOVER_NAME), None
     # Locked with the file present: another server is running. Without the file it is about to end, so wait for that.
@@ -543,6 +574,7 @@ def main(folder):
     if lock is None:
         return
     dashboard = Dashboard(folder, build=VERSION)
+    threading.excepthook = _thread_faults(dashboard)
     address = handed_over(folder)
     server = _bind(dashboard, address)
     dashboard.settings.save(port=server.server_port)
@@ -553,8 +585,9 @@ def main(folder):
         # As long as what was handed over is there, a `wait` goes on looking for this server. It stays for a while after
         # the server has come: a `wait` that was in the middle of a look by then asks for it only once that look is over.
         if address:
-            late = threading.Timer(HANDOVER_GRACE_SECONDS, remove, [handover])
-            late.start()
+            timer = threading.Timer(HANDOVER_GRACE_SECONDS, remove, [handover])
+            timer.start()
+            late = timer  # known only once it runs: one that could not be started cannot be waited for on the way out
         else:
             remove(handover)
         dashboard.run_until_stopped(lambda: os.path.exists(info))

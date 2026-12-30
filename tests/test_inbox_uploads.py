@@ -221,6 +221,17 @@ class SheetTest(UploadCase):
         self.assertEqual(self.on_disk(), before)
 
 
+    def test_a_sheet_that_calls_itself_a_video_gets_no_sheet(self):
+        """The kind of an upload is any text by the law of the file, so another program can call a sheet a video. A sheet
+        has no sheet of its own that a new one could replace: the page is told so in words."""
+        video = self.add(self.ask(), MP4, "a.mp4")
+        sheet = self.upload(JPG, sheet_of=video, seconds=2)[1]["file"]
+        before = self.on_disk()
+        self.hub.store._data["uploads"][sheet]["kind"] = "video"  # as it would be read from such a file
+        self.refused(self.upload(JPG, sheet_of=sheet, seconds=1), 400, "not_a_video")
+        self.assertEqual(self.on_disk(), before)
+
+
 class RemoveTest(UploadCase):
     def remove(self, file_id):
         return self.request("POST", "/api/upload/remove", {"file": file_id})[0]

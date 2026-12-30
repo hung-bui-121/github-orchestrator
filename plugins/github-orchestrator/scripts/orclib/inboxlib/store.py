@@ -1,7 +1,14 @@
 """Questions and answers, kept in questions.json. No threads and no HTTP here: whoever changes something holds Hub.files.
-Reading needs no lock, because a change replaces the data and never touches them."""
+Reading needs no lock, because a change replaces the data and never touches them.
+
+The messages of the user are in the same list in memory and in a file of their own on disk, in the folder of the user:
+whoever can write the folder of a project must not be able to put a word into the user's mouth, to change one, or to
+bring back one that was taken back. So a message is read from that file only, see `Saved._read`."""
 import copy
 import glob
+import heapq
+import json
+import math
 import os
 import re
 import time
@@ -9,7 +16,7 @@ import time
 from .. import media
 from ..core import OrcError, read_json, write_json
 from . import reportform, uploads
-from .validation import LATEST_TIME, MAX_ANSWER, MAX_LABEL, QUESTION, REPORT, validate_answer
+from .validation import LATEST_TIME, LINES, MAX_ANSWER, MAX_LABEL, MAX_MESSAGE, QUESTION, REPORT, SELECT, TEXT, validate_answer
 
 FILE_NAME = "questions.json"
 BROKEN_MARK = ".broken-"  # between the name and a time: a damaged file that was set aside
@@ -31,61 +38,250 @@ MESSAGE = "message"
 MAX_OPEN_MESSAGES = 20      # that no `wait` has printed yet: the user can always wait, or take one back
 MAX_UNCLOSED_MESSAGES = 20  # that Claude got and never closed: with more, the oldest are closed as `lapsed`
 HANDED = (REPORT, MESSAGE)  # the kinds that go to one session
+# What questions.json may hold. Nobody ever wrote another kind, and a look-alike of a name ("Message") must not get to a
+# `wait` under that name.
+PROJECT_KINDS = (QUESTION, REPORT, VERIFY)
+# How deep the lists and objects of the two files of a store may be nested: what the plugin writes has 7 levels. A file with
+# hundreds of them can be read and then not be copied, so that no change of the project could be saved any more.
+MAX_DEPTH = 32
+MESSAGES_VERSION = 1
+# A record of a message that was found in questions.json is somebody else's: the page tells the user about so many of
+# them, the newest, and goes on counting the others.
+MAX_UNVERIFIED = 20
 
-_NUMBER = (int, float)
-_TEXT_OR_NONE = (str, type(None))
-_QUESTION = {"id": int, "text": str, "context": str, "issue": (int, type(None)), "options": list, "multi": bool,
-             "allow_text": bool, "session": str, "status": str, "created_at": _NUMBER, "delivered": bool}
-_UPLOAD = {"question": int, "file": str, "name": str, "kind": str, "size": int}
-_ANSWER_FILE = {"path": str, "name": str, "kind": str, "size": int}
+MAX_ID = 10 ** 9        # an id has at most nine digits: so many go into the id of a shown file, see `Saved.file_path`
+SAFE_INTEGER = 2 ** 53  # from here on a page reads a whole number as another one
+STORED_NAME = re.compile(r"[0-9a-f]{32}\.[a-z0-9]{1,8}")  # as `uploads.received` names a file: no folder, no device
+FIELD_TYPES = (TEXT, LINES, SELECT)
+
+# --- the law of the two files: what they may hold. Said once, here, for reading and for writing. ---
+
+_TEXT, _WHOLE, _FLAG, _NUMBER, _NONE = (str,), (int,), (bool,), (int, float), (type(None),)
 
 
-def _has(item, shape):
-    return isinstance(item, dict) and all(isinstance(item.get(key), kind) for key, kind in shape.items())
+def _is(value, kinds):
+    """isinstance, but true and false are no numbers: Python takes them for 1 and 0, and a page does not."""
+    return isinstance(value, kinds) and (bool in kinds or not isinstance(value, bool))
 
 
-def _all(items, shape):
-    return isinstance(items, list) and all(_has(item, shape) for item in items)
+def _is_time(moment):
+    return _is(moment, _NUMBER) and 0 <= moment < LATEST_TIME
+
+
+def _is_id(number):
+    return _is(number, _WHOLE) and 0 < number < MAX_ID
+
+
+def _is_path(path):
+    return isinstance(path, str) and "\0" not in path
+
+
+def _or_none(check):
+    return lambda value: value is None or check(value)
+
+
+def _one(part):
+    return lambda entry: _obeys(entry, LAW[part])
+
+
+def _each(part):
+    return lambda entries: isinstance(entries, list) and all(_obeys(entry, LAW[part]) for entry in entries)
+
+
+def _table(part):
+    """Entries by a name."""
+    return lambda entries: isinstance(entries, dict) and all(_obeys(entry, LAW[part]) for entry in entries.values())
+
+
+def _are_texts(items):
+    return isinstance(items, list) and all(isinstance(item, str) for item in items)
+
+
+def _are_named_texts(items):
+    return isinstance(items, dict) and all(isinstance(item, str) for item in items.values())
+
+
+def _are_fields(fields):
+    """A field to choose from says from what, be it from nothing: the page reads the list without asking."""
+    return _each("field")(fields) and all("options" in field for field in fields if field["type"] == SELECT)
+
+
+def _are_uploads(entries):
+    """A file of the user has its sheet of frames and its length, be it as null; a sheet names the video it is of."""
+    return _table("upload")(entries) and all("sheet_of" in entry or {"sheet", "seconds"} <= set(entry) for entry in entries.values())
+
+
+def _are_questions(items):
+    """Records of any kind, no two with the same id."""
+    return isinstance(items, list) and all(map(_is_question, items)) and len({item["id"] for item in items}) == len(items)
+
+
+def _are_the_users(items):
+    return _are_questions(items) and all(item.get("kind") == MESSAGE and item["status"] != OPEN for item in items)
+
+
+def _whatever(value):
+    return True
+
+
+# For every key that the server or the page reads: what its value has to be. Each part: (the keys an entry must have,
+# the keys it may have), with the kinds of the value or a check for it. A key that is not named here is kept and written
+# back as it is, and no line of code may read it; tests/test_inbox_law.py holds both to it. That is how a later version
+# adds a key that this one does not lose. Whoever lets the code read a new key names it here first.
+LAW = {
+    "store": ({"next_id": lambda number: _is(number, _WHOLE) and 0 < number <= MAX_ID, "questions": _are_questions},
+              {"sessions": _table("session"), "uploads": _are_uploads, "people": _whatever}),
+    "messages": ({"version": lambda version: _is(version, _WHOLE) and version == MESSAGES_VERSION, "messages": _are_the_users},
+                 {"unverified": _or_none(_one("notice"))}),
+    "question": ({"id": _is_id, "text": _TEXT, "context": _TEXT, "issue": _WHOLE + _NONE, "options": _each("option"), "multi": _FLAG,
+                  "allow_text": _FLAG, "session": _TEXT, "status": _TEXT, "created_at": _is_time, "delivered": _FLAG,
+                  "answer": _or_none(_one("answer")), "closed_at": _or_none(_is_time)},
+                 {"kind": _TEXT, "asked_by": _TEXT, "taken_by": _TEXT, "to": _TEXT, "send_id": _TEXT, "submit": _TEXT,
+                  "worker": _WHOLE + _NONE, "read_by": _TEXT + _NONE, "delivered_at": _or_none(_is_time), "read_at": _is_time,
+                  "seen_at": _is_time, "lapsed": _FLAG, "suspect": _FLAG, "revoked": _FLAG, "withdrawn": _FLAG, "reply": _one("reply"),
+                  "fields": _are_fields, "files": _one("files"), "holds": _each("hold"), "show": _each("shown")}),
+    "option": ({"label": _TEXT}, {"description": _TEXT, "recommended": _FLAG}),
+    "field": ({"name": _TEXT, "label": _TEXT, "type": lambda kind: kind in FIELD_TYPES, "required": _FLAG, "value": _TEXT, "hint": _TEXT},
+              {"options": _each("choice")}),
+    "choice": ({"value": _TEXT, "label": _TEXT}, {}),
+    "files": ({"max": _WHOLE, "required": _FLAG}, {}),
+    "hold": ({"issue": _WHOLE, "title": _TEXT}, {}),
+    "shown": ({"path": _is_path}, {"alt": _TEXT, "kind": _TEXT, "size": _WHOLE}),
+    "reply": ({"text": _TEXT, "at": _is_time}, {}),
+    "answer": ({"choices": _are_texts, "text": _TEXT}, {"fields": _are_named_texts, "files": _each("attached")}),
+    "attached": ({"path": _is_path, "name": _TEXT, "kind": _TEXT, "size": _WHOLE}, {"sheet": _TEXT + _NONE, "seconds": _NUMBER + _NONE}),
+    "upload": ({"question": _WHOLE, "name": _TEXT, "kind": _TEXT, "size": _WHOLE,
+                "file": lambda name: isinstance(name, str) and STORED_NAME.fullmatch(name) is not None},
+               {"sheet": _TEXT + _NONE, "sheet_of": _TEXT, "seconds": _NUMBER + _NONE}),
+    "session": ({"pid": _WHOLE + _NONE, "stamp": _TEXT + _NONE}, {}),
+    # The names for the form can be asked for again: what is wrong with them empties them and damages nothing, see
+    # `reportform.saved_people`. So the law only names the keys here.
+    "people": ({}, {"names": _whatever, "ask_after": _whatever}),
+    "person": (reportform.PERSON, {}),
+    "notice": ({"count": _WHOLE, "since": _is_time, "items": _each("found")}, {}),
+    "found": ({"text": _TEXT, "long": _FLAG, "found_at": _is_time}, {}),
+}
+
+
+def _obeys(entry, part):
+    must, may = part
+    return isinstance(entry, dict) and all(key in entry and _fits(entry[key], kind) for key, kind in must.items()) \
+        and all(key not in entry or _fits(entry[key], kind) for key, kind in may.items())
+
+
+def _fits(value, kind):
+    return _is(value, kind) if isinstance(kind, tuple) else kind(value)
 
 
 def _is_question(item):
-    if not _has(item, _QUESTION) or not isinstance(item.get("taken_by", ""), str) \
-            or not isinstance(item.get("read_by"), _TEXT_OR_NONE) \
-            or not {"issue", "answer", "closed_at"} <= set(item) \
-            or not _all(item["options"], {"label": str}) or not _all(item.get("show", []), {"path": str}) \
-            or not _all(item.get("fields", []), {"name": str, "label": str}) \
-            or not all(_all(field.get("options") or [], {"value": str, "label": str}) for field in item.get("fields", [])):
+    """One record of any kind. An open one has no answer, no end and no reader; one that is over has its end."""
+    if not _obeys(item, LAW["question"]):
         return False
-    times = [item["created_at"]] + ([] if item["status"] == OPEN else [item["closed_at"]])
-    if not all(isinstance(moment, _NUMBER) and 0 <= moment < LATEST_TIME for moment in times):
+    if item["status"] == OPEN:
+        return item["answer"] is None and item["closed_at"] is None and not item["delivered"]
+    return item["closed_at"] is not None and item["status"] in ((OUTDATED,) if item["answer"] is None else (ANSWERED, RESOLVED, OUTDATED))
+
+
+def _is_shallow(data):
+    """No list or object is nested deeper than MAX_DEPTH: the outermost one is level 1, and what is no list and no object
+    does not count. Walks level by level and never calls itself, since the depth is what is in doubt."""
+    level = [data]
+    for _ in range(MAX_DEPTH):
+        level = [inner for item in level if isinstance(item, (dict, list))
+                 for inner in (item.values() if isinstance(item, dict) else item)]
+    return not any(isinstance(item, (dict, list)) for item in level)
+
+
+def _has_plain_numbers(data):
+    """Every number, wherever it stands, is one that a page, a sum and a file can hold: finite, and as a whole number
+    below 2**53. A larger one comes back from the page as another number; one with thousands of digits cannot even be
+    written again once something was added to it."""
+    left = [data]
+    while left:
+        item = left.pop()
+        if isinstance(item, dict):
+            left.extend(item.values())
+        elif isinstance(item, list):
+            left.extend(item)
+        elif isinstance(item, float):
+            if not math.isfinite(item):
+                return False
+        elif isinstance(item, int) and not -SAFE_INTEGER < item < SAFE_INTEGER:
+            return False
+    return True
+
+
+def _can_be_written(data):
+    """Half of a character (one of a pair of surrogates) can be read from a file and never be written to one: with it
+    in memory, every later change of the project would fail. Only for what has passed `_is_shallow`."""
+    try:
+        json.dumps(data, ensure_ascii=False).encode("utf-8")
+    except ValueError:
         return False
-    if item["answer"] is None:
-        return item["status"] in (OPEN, OUTDATED)
-    return item["status"] in (ANSWERED, RESOLVED, OUTDATED) and _is_answer(item["answer"])
+    return True
 
 
-def _is_answer(answer):
-    return _has(answer, {"choices": list, "text": str}) and all(isinstance(choice, str) for choice in answer["choices"]) \
-        and isinstance(answer.get("fields", {}), dict) and _all(answer.get("files", []), _ANSWER_FILE) \
-        and all(isinstance(item.get("sheet"), _TEXT_OR_NONE) for item in answer.get("files", []))
-
-
-def _is_session(entry):
-    return _has(entry, {"pid": (int, type(None)), "stamp": _TEXT_OR_NONE}) and {"pid", "stamp"} <= set(entry)
-
-
-def _is_upload(entry):
-    return _has(entry, _UPLOAD) and isinstance(entry.get("sheet"), _TEXT_OR_NONE) \
-        and ("sheet_of" in entry or {"sheet", "seconds"} <= set(entry))
+def _is_sound(data):
+    """What holds for every value of a file, whatever its place and whoever knows its key: depth, numbers, characters."""
+    return _is_shallow(data) and _has_plain_numbers(data) and _can_be_written(data)
 
 
 def _well_formed(data):
     """One server shows all projects, so nothing in a damaged file may surprise it later."""
-    if not _has(data, {"next_id": int, "questions": list}):
-        return False
-    sessions, uploaded = data.get("sessions") or {}, data.get("uploads") or {}
-    return all(map(_is_question, data["questions"])) and isinstance(sessions, dict) and isinstance(uploaded, dict) \
-        and all(map(_is_session, sessions.values())) and all(map(_is_upload, uploaded.values()))
+    return _is_sound(data) and _obeys(data, LAW["store"])
+
+
+def _are_messages(kept):
+    """The message file as this version writes it."""
+    return _is_sound(kept) and _obeys(kept, LAW["messages"])
+
+
+def _checked(project, kept):
+    """Nothing is ever written that would not be read again: the next start would set the whole file aside. Raises
+    before anything is on disk; what is in memory stays as it was."""
+    if not (_well_formed(project) and _are_messages(kept)):
+        raise OrcError("change_refused", "Không lưu được thay đổi này vì nó làm file câu hỏi của dự án không đọc lại được. "
+                                         "Đây là lỗi của plugin; nội dung đang có không đổi.")
+
+
+def _free_name(path):
+    """`path`, or `path-2`, `path-3`, ... when something has that name already: two files that were damaged within one
+    second are two copies."""
+    number, name = 1, path
+    while os.path.lexists(name):
+        number += 1
+        name = "%s-%d" % (path, number)
+    return name
+
+
+def _kept(messages, notice):
+    """What the message file holds for these messages and this notice."""
+    return dict({"version": MESSAGES_VERSION, "messages": messages}, **({"unverified": notice} if notice else {}))
+
+
+def _merged(questions, messages):
+    """One list of what the two files hold. The place of a record in it says how old it is; its number is only a name, and
+    may be lower than that of an older one. First what is over, each file as it stands: what was over last is last. Then
+    what waits, in the order in which it was made: each file as it stands, whatever its times say, and between the two
+    files the times decide. `Store._commit` keeps this order."""
+    over = [record for record in questions + messages if record["delivered"]]
+    waiting = [[record for record in records if not record["delivered"]] for records in (questions, messages)]
+    return over + list(heapq.merge(*waiting, key=lambda record: (record["created_at"], record["id"])))
+
+
+def _split(data):
+    """(what questions.json holds: never a message; what the message file holds)."""
+    project = {key: value for key, value in data.items() if key != "unverified"}
+    project["questions"] = [question for question in data["questions"] if question["kind"] != MESSAGE]
+    return project, _kept([question for question in data["questions"] if question["kind"] == MESSAGE], data["unverified"])
+
+
+def _noted(notice, texts, now):
+    """The notice with these texts of foreign records added. `count` goes on counting what is no longer kept."""
+    notice = notice or {"count": 0, "since": now, "items": []}
+    found = [{"text": text[:MAX_MESSAGE], "long": len(text) > MAX_MESSAGE, "found_at": now} for text in texts]
+    return {"count": min(notice["count"] + len(found), SAFE_INTEGER - 1), "since": notice["since"],
+            "items": (notice["items"] + found)[-MAX_UNVERIFIED:]}
 
 
 def _upgraded(question):
@@ -141,10 +337,12 @@ def already_taken(message_id):
 
 
 class Saved:
-    """What questions.json holds. Reading never changes anything on disk."""
+    """What questions.json holds, and the messages of the user from their own file. Reading never changes anything on
+    disk. `messages`: the path of that file; None: this reader knows no message at all."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, messages=None):
         self.path = os.path.join(directory, FILE_NAME)
+        self.message_path = messages
         self.files_dir = os.path.join(os.path.abspath(directory), uploads.FOLDER)
         self._data = self._read()
 
@@ -160,9 +358,47 @@ class Saved:
         if not _well_formed(data):
             raise OrcError("store_damaged", "File câu hỏi của dự án này bị hỏng. Chạy `inbox start` thì file hỏng được cất "
                                             "riêng và trang bắt đầu lại từ đầu.")
-        return dict(data, questions=[_upgraded(question) for question in data["questions"]],
+        self._kept = self._read_messages()
+        messages = self._kept["messages"]
+        taken = {message["id"] for message in messages}
+        written = [_upgraded(question) for question in data["questions"]]
+        # A message in the file of the project is not the user's word, whatever it says, and neither is a record that
+        # has the number of one of his messages or a kind that nobody writes: nothing of them gets into memory.
+        self._foreign = [question["text"] for question in written if question["kind"] == MESSAGE and not question["delivered"]]
+        questions = [question for question in written if question["kind"] in PROJECT_KINDS and question["id"] not in taken]
+        self._dropped = len(questions) < len(written)
+        merged = _merged(questions, messages)
+        # No new entry ever gets the number of one that is there, also when the file of the project was put back to an
+        # older one: a message with the number of a question would be answered as that question and never be handed out.
+        return dict(data, questions=merged, next_id=max([data["next_id"]] + [question["id"] + 1 for question in merged]),
                     sessions=data.get("sessions") or {}, uploads=data.get("uploads") or {},
-                    people=reportform.saved_people(data.get("people")))
+                    people=reportform.saved_people(data.get("people")), unverified=self._kept.get("unverified"))
+
+    def _read_messages(self):
+        """What the message file holds. A file that cannot be opened is not an empty one: the next change would write over
+        the messages that wait in it."""
+        if self.message_path is None:
+            return _kept([], None)
+        try:
+            kept = read_json(self.message_path)
+        except (OrcError, RecursionError):
+            kept = {}
+        except OSError as error:
+            raise OrcError("store_failed", "Không đọc được file tin nhắn của dự án này (%s)." % type(error).__name__)
+        if kept is None:
+            return _kept([], None)
+        if not _are_messages(kept):
+            self._set_damaged_messages_aside()
+            return _kept([], None)
+        return _kept(kept["messages"], kept.get("unverified"))
+
+    def _set_damaged_messages_aside(self):
+        """Not here: this reader leaves the disk as it is."""
+
+    def unverified(self):
+        """The notice about records of messages that were found in the file of the project, as it is kept, or None:
+        {"count", "since", "items": [{"text", "long", "found_at"}]}."""
+        return self._data["unverified"]
 
     @property
     def questions(self):
@@ -197,7 +433,8 @@ class Saved:
         return [q for q in self.questions if q["status"] != OPEN]
 
     def messages(self):
-        """What the user sent to the orchestrator, the oldest first."""
+        """What the user sent to the orchestrator: first what is over, what was over last at the end, then what is not, in
+        the order in which it was sent."""
         return [q for q in self.questions if q["kind"] == MESSAGE]
 
     def attached(self, question):
@@ -242,29 +479,60 @@ class Saved:
 class Store(Saved):
     """Every change is on disk before it becomes visible, so an acknowledged answer survives a crash.
 
-    Exactly one form for bug reports is open at any time, see `_put_form`."""
+    Exactly one form for bug reports is open at any time, see `_put_form`. Without a message file (tests only) no message
+    can be sent."""
 
-    def __init__(self, directory, now=time.time):
+    def __init__(self, directory, now=time.time, messages=None):
         self.now = now
         self.recovered_from = None  # set when an unreadable file was moved aside
         try:
-            super().__init__(directory)
+            super().__init__(directory, messages)
         except OrcError as damage:
             if damage.code != "store_damaged":
                 raise
-            self.recovered_from = "%s%s%d" % (self.path, BROKEN_MARK, int(now()))
+            self.recovered_from = _free_name("%s%s%d" % (self.path, BROKEN_MARK, int(now())))
             try:
                 os.replace(self.path, self.recovered_from)
             except OSError as error:
                 raise OrcError("store_failed", "File câu hỏi của dự án này bị hỏng và chưa cất riêng được (%s)."
                                % type(error).__name__)
             self._data = self._read()
+        self._clear_foreign()
         self._keep_form()
 
     def reload(self):
         """Somebody else may have written while this server did not hold the lock."""
         self._data = self._read()
+        self._clear_foreign()
         self._keep_form()
+
+    def _set_damaged_messages_aside(self):
+        """Only a fault of the disk does this: nobody but the server writes the file. The messages that waited are lost."""
+        try:
+            os.replace(self.message_path, _free_name("%s%s%d" % (self.message_path, BROKEN_MARK, int(self.now()))))
+        except OSError as error:
+            raise OrcError("store_failed", "File tin nhắn của dự án này bị hỏng và chưa cất riêng được (%s)."
+                           % type(error).__name__)
+
+    def _clear_foreign(self):
+        """What `_read` left out of memory goes from the file of the project too. Before that, the user's folder gets the
+        notice about the records of messages that nobody had marked as done: the trace is there before they are gone. A
+        process that ends between the two counts them once more the next time."""
+        found, dropped = self._foreign, self._dropped
+        self._foreign, self._dropped = [], False
+        if found and self.message_path is not None:
+            data = dict(self._data, unverified=_noted(self._data["unverified"], found, self.now()))
+            project, kept = _split(data)
+            _checked(project, kept)
+            self._write_messages(kept)
+            self._data = data
+        if dropped:
+            self._commit(lambda data: None)
+
+    def acknowledge_unverified(self):
+        """The user has read the notice: it is forgotten."""
+        if self._data["unverified"]:
+            self._commit(lambda data: data.update(unverified=None))
 
     def _keep_form(self):
         """Nothing is written when the form is there already."""
@@ -310,7 +578,19 @@ class Store(Saved):
 
     def _add(self, data, question, session):
         question_id = data["next_id"]
-        data["next_id"] += 1
+        if question_id < MAX_ID:
+            data["next_id"] += 1
+        else:
+            # No store counts this far by itself: another program wrote such a number, here or as the id of a record. It
+            # must not close the project. The counter stays spent, and the number is the first of the longest row of free
+            # ones: there the numbers go up for as long as anybody counts, and none that was given a moment ago comes back
+            # when its record is dropped. In use: every record of both files, open or closed, and what a file that came
+            # in belongs to, so that the file of a question long gone is not found at a new one. Such an entry may name
+            # any whole number, hence the bounds.
+            used = {record["id"] for record in data["questions"]} | {entry["question"] for entry in data["uploads"].values()}
+            marks = [0] + sorted(number for number in used if 0 < number < MAX_ID) + [MAX_ID]
+            below, _ = max(zip(marks, marks[1:]), key=lambda pair: pair[1] - pair[0])  # of several, the lowest
+            question_id = below + 1
         data["questions"].append(dict(question, id=question_id, session=session, status=OPEN, answer=None,
                                       created_at=self.now(), closed_at=None, delivered=False))
         return question_id
@@ -405,6 +685,8 @@ class Store(Saved):
     def send_message(self, text, to="", send_id=""):
         """Keep an already validated message; returns its id. `to`: the session whose window the user chose. `send_id`:
         what the page calls this attempt; the same one with the same text is not kept twice."""
+        if self.message_path is None:
+            raise OrcError("store_failed", "Không lưu được tin nhắn: kho này không có file tin nhắn.")
         known = self.sent_before(text, send_id)
         if known is not None:
             return known
@@ -420,8 +702,9 @@ class Store(Saved):
             for message in [q for q in data["questions"] if q["id"] in lapsed]:
                 message["lapsed"] = True
                 self._mark_read(message)
-            # The shape of a question that was answered the moment it was asked, so that a plugin of any version reads the
-            # store. The text of the user is the text of the entry; its answer says nothing.
+            # The shape of a question that was answered the moment it was asked, because questions and messages are one
+            # list in memory; on disk a message is in the message file only. The text of the user is the text of the
+            # entry; its answer says nothing.
             entry = {"kind": MESSAGE, "worker": None, "text": text, "context": "", "issue": None, "options": [],
                      "multi": False, "allow_text": False, "to": to}
             message = self._find(data, self._add(data, dict(entry, send_id=send_id) if send_id else entry, ""))
@@ -502,9 +785,10 @@ class Store(Saved):
     def _prune(self, data):
         with_files = {entry["question"] for entry in data["uploads"].values()}
         with_files |= {q["id"] for q in data["questions"] if "show" in q}
-        done = [q for q in data["questions"] if q["delivered"]]
+        # Each file for itself: whoever can write the file of the project must not push out what the user sent.
+        done = [[q for q in data["questions"] if q["delivered"] and (q["kind"] == MESSAGE) == is_sent] for is_sent in (False, True)]
         # Files are kept through their question, so it stays for their whole time.
-        drop = {q["id"] for q in done[:-KEEP_CLOSED] if q["id"] not in with_files or self._long_over(q)}
+        drop = {q["id"] for over in done for q in over[:-KEEP_CLOSED] if q["id"] not in with_files or self._long_over(q)}
         data["questions"] = [q for q in data["questions"] if q["id"] not in drop]
 
     def take(self, question_ids, session):
@@ -563,7 +847,7 @@ class Store(Saved):
     def expect_sheet(self, video_id):
         entry = self._upload(video_id)
         self._require_open(self.get(entry["question"]))
-        if entry["kind"] != media.VIDEO:
+        if entry["kind"] != media.VIDEO or "sheet_of" in entry:  # a sheet has no sheet, whatever it says it is
             raise OrcError("not_a_video", "Chỉ video mới có ảnh tổng hợp.", id=video_id)
 
     def add_sheet(self, video_id, seconds, stored):
@@ -644,12 +928,32 @@ class Store(Saved):
             raise OrcError("store_failed", "Không lưu được vì thư mục của dự án này không còn trên máy.")
         data = copy.deepcopy(self._data)
         result = change(data)
+        # What is over now goes behind what was over before. The rest keeps its order, and `_merged` finds the same one.
+        data["questions"].sort(key=lambda q: (not q["delivered"], q["delivered"] and q["kind"] == MESSAGE))
+        project, kept = _split(data)
+        _checked(project, kept)
         try:
-            write_json(self.path, data)
+            write_json(self.path, project)
         except OSError as error:
-            raise OrcError("store_failed", "Không lưu được vào máy (%s). Hãy thử lại." % type(error).__name__)
+            raise self._not_saved(error)
+        # The file of the project first, the message file last: that one is where a message is sent, taken back or done,
+        # and the page is told only after it. A failure in between leaves a number that is never used, and no message
+        # that the page has called "not saved".
+        if kept != self._kept:
+            self._write_messages(kept)
         self._data = data
         return result
+
+    def _write_messages(self, kept):
+        try:
+            write_json(self.message_path, kept)
+        except OSError as error:
+            raise self._not_saved(error)
+        self._kept = kept
+
+    @staticmethod
+    def _not_saved(error):
+        return OrcError("store_failed", "Không lưu được vào máy (%s). Hãy thử lại." % type(error).__name__)
 
     def _close(self, data, question_id, status, answer, delivered):
         question = self._find(data, question_id)

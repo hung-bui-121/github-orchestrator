@@ -1,5 +1,6 @@
 """The two files that belong to the user and not to a project: settings.json and projects.json. Losing them costs nothing
-that matters, so a damaged file counts as empty and a failed write is no error."""
+that matters, so a damaged file counts as empty and a failed write is no error. The messages of the user are beside them,
+one file for each project: only its name is known here, see store.Saved."""
 import hashlib
 import os
 import re
@@ -54,6 +55,13 @@ def project_id(directory):
     """The same for every way to write the path of a folder. Drives made with `subst` and junctions are resolved."""
     path = os.path.normcase(os.path.realpath(directory))
     return hashlib.sha256(path.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+
+
+def message_file(folder, project):
+    """Where the messages of the user to this project are kept: in the folder of the user, never in that of the project."""
+    if not isinstance(project, str) or not _ID.fullmatch(project):
+        raise ValueError("not the id of a project")
+    return os.path.join(folder, "messages-%s.json" % project)
 
 
 def _spelling(path):

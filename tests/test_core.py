@@ -90,6 +90,18 @@ class FilesTest(unittest.TestCase):
             core.read_json(path, {})
         self.assertEqual(caught.exception.code, "json_invalid")
 
+    def test_a_file_nested_beyond_reading_is_an_invalid_one(self):
+        """Lists in lists: Python reads them only so deep, and then says so in a way of its own. To whoever reads the
+        file it is one more damaged file."""
+        path = os.path.join(self.folder, "x.json")
+        helpers.write_file(self.folder, "x.json", '{"a": %s}' % ("[" * 100 + "]" * 100))
+        self.assertEqual(list(core.read_json(path)), ["a"])
+        helpers.write_file(self.folder, "x.json", '{"a": %s}' % ("[" * 5000 + "]" * 5000))
+        for read in (core.read_json, core.read_json_patiently):
+            with self.assertRaises(core.OrcError) as caught:
+                read(path)
+            self.assertEqual((caught.exception.code, caught.exception.details["path"]), ("json_invalid", path))
+
     def test_program_in_the_current_folder_is_not_run(self):
         name = "tool.exe" if os.name == "nt" else "tool"
         path = os.path.join(self.folder, name)

@@ -87,9 +87,24 @@ def save(session):
     patiently(lambda: os.replace(path + ".new-%d" % os.getpid(), path))
 
 
+def note(args):
+    """One line for this call. Several of us run at the same moment, and on Windows lines that are appended to one file at
+    the same moment get lost or torn: there one writes at a time. The lock sits far behind the end of the file, where nobody
+    who reads the file meets it, and goes when the file is closed."""
+    line = (json.dumps(args, ensure_ascii=False) + "\n").encode("utf-8")
+    calls = os.open(state_path("calls"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0))
+    try:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(calls, 1 << 30, os.SEEK_SET)
+            patiently(lambda: msvcrt.locking(calls, msvcrt.LK_NBLCK, 1))
+        os.write(calls, line)
+    finally:
+        os.close(calls)
+
+
 def main(args):
-    with open(state_path("calls"), "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(args, ensure_ascii=False) + "\n")
+    note(args)
     positional, options = parse(args)
     found = settings()
     if "--version" in options:

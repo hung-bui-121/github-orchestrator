@@ -208,12 +208,14 @@ class DeliveryTest(DeliveryTestCase):
         os.remove(os.path.join(self.repo, ".git", "hooks", "reference-transaction"))
         self.assertEqual(self.github.labels_of(7), ["bug", "status:needs-verify"], result)
 
+    @helpers.deep
     def test_running_deliver_again_does_not_overrule_the_tester(self):
         self.land_with_the_branch_kept()
         self.ok("issue", "verify", 7, "--result", "passed")
         self.assertIsNone(self.ok("submit", "deliver")["issue_status"])
         self.assertEqual(self.github.labels_of(7), ["bug"])
 
+    @helpers.deep
     def test_running_deliver_again_does_not_close_what_was_reopened_on_github(self):
         self.land_with_the_branch_kept()
         with self.github.edit_repo() as repo:

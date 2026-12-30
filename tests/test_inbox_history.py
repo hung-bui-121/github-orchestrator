@@ -124,8 +124,12 @@ class HistoryTest(BoardCase):
         self.hub.store.get(FIRST)["text"] = None
         data = self.board.history()
         self.assertEqual(([item["project_name"] for item in data["items"]], data["skipped"]), (["shop", "bank"][1:] + ["shop"], []))
-        data = self.board.history(text="gi")
+        with self.fault_log() as log:
+            data = self.board.history(text="gi")
         self.assertEqual(([item["project_name"] for item in data["items"]], data["skipped"]), (["bank"], ["shop"]))
+        # It is a fault of the server and no trouble with a disk, so it is noted, with the kind of the error and no more.
+        (fault, times), = self.faults().items()
+        self.assertEqual((fault[:2], times, log[0].count(fault[2])), ((self.shop, "history"), 1, 1))
 
 
 class HistoryFileTest(HttpCase):

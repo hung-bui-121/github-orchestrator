@@ -95,6 +95,7 @@ class DirectTest(OriginCase):
         self.assertEqual((self.ok("issue", "get", 7)["issue"]["status"], self.ok("issue", "list", "--status", "needs-verify")["issues"]),
                          (None, []))
 
+    @helpers.deep
     def test_a_bug_that_an_app_filed_is_closed(self):
         """An app never sees the page nor presses its button."""
         self.begin_bug(author="renovate", author_type="Bot")
@@ -109,6 +110,7 @@ class DirectTest(OriginCase):
         shown = self.ok("issue", "get", 7)["issue"]
         self.assertEqual((shown["author"], shown["reporter"], shown["status"]), ("app/renovate", None, None))
 
+    @helpers.deep
     def test_a_person_named_like_an_app_is_waited_for(self):
         self.begin_bug(author="renovate-bot")
         self.change()
@@ -202,6 +204,7 @@ class PullRequestTest(OriginCase):
         self.github.merge_pull(BRANCH, closes=7)
         self.assertEqual(self.ok("issue", "get", 7)["issue"]["status"], "in-review")
 
+    @helpers.deep
     def test_a_bug_whose_reporter_has_no_account_any_more_is_closed_by_the_merge(self):
         self.begin_bug(author=None)
         self.change()
@@ -214,6 +217,7 @@ class PullRequestTest(OriginCase):
                          ("in-review", []))
         self.fails("not_waiting_for_verification", "issue", "verify", 7, "--result", "passed")
 
+    @helpers.deep
     def test_a_bug_that_an_app_filed_is_closed_by_the_merge(self):
         self.begin_bug(author="github-actions", author_type="Bot")
         self.change()
@@ -295,6 +299,7 @@ class MeanwhileTest(OriginCase):
         self.assertEqual((issue["state"], self.status_labels(), self.github.calls("issue close")), ("OPEN", ["status:needs-verify"], []))
         self.assertIn("Issue vẫn mở, chờ người báo kiểm tra lại.", issue["comments"][0]["body"])
 
+    @helpers.deep
     def test_an_agent_had_found_it_after_all(self):
         result = self.deliver_while("direct", text.PERSON, text.AGENT)
         self.assertEqual((result["issue_closed"], result["issue_status"], result["waits_for"]), (True, None, None))
@@ -314,6 +319,7 @@ class MeanwhileTest(OriginCase):
         self.assertEqual((result["issue_closed"], result["issue_status"], result["waits_for"]), (True, None, None))
         self.assertEqual((self.last_message(), self.github.issue(7)["state"]), (SUBJECT + "\n\nCloses #7", "CLOSED"))
 
+    @helpers.deep
     def test_a_pull_request_for_a_bug_whose_reporter_left_github_meanwhile(self):
         self.assertIsNone(self.deliver_while_its_reporter_leaves("pr")["waits_for"])
         body = self.pulls()[0]["body"]
@@ -324,6 +330,7 @@ class MeanwhileTest(OriginCase):
         body = self.pulls()[0]["body"]
         self.assertEqual((body.count("Refs #7\n"), body.count("Closes")), (1, 0))
 
+    @helpers.deep
     def test_a_pull_request_for_a_bug_that_an_agent_had_found_after_all(self):
         self.assertIsNone(self.deliver_while("pr", text.PERSON, text.AGENT)["waits_for"])
         body = self.pulls()[0]["body"]
@@ -363,6 +370,7 @@ class AutoTest(AutoTestCase):
         self.assertEqual(self.remote_git("log", "-1", "--format=%B", "main").strip(), "fix: issue #12 Lỗi\n\nRefs #12")
         self.assertEqual(self.github.issue(12)["state"], "OPEN")
 
+    @helpers.deep
     def test_what_lands_by_itself_closes_a_bug_whose_reporter_has_no_account_any_more(self):
         with self.github.edit_repo() as repo:
             repo["issues"]["12"]["author"] = None
