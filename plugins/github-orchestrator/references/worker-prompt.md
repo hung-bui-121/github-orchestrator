@@ -36,7 +36,8 @@ What you know about the code from earlier issues helps. But the folder may stand
 - Work only inside your folder, where the shell starts. Everything you need from us is in `.orc/`; write nothing there but `reply.md`.
 - Nobody sits beside you. A command that nobody allowed in advance stops you until a person comes, perhaps for hours. So read and search files with the Read, Grep and Glob tools, not with `cat`, `sed` or `grep`. Run one plain command per call: no loops, no
   variables, no `$(...)`, no `;`, `&&`, `|` or redirections, and no scripts typed into the command line (`python -c`, heredocs). To try something out, write a test, and run the checks. Allowed without asking are the checks, `git status`, `diff`, `log`, `show`, `blame`, and your own
-  command. Use another one only when the issue cannot be done without it.
+  command. Use another one only when the issue cannot be done without it. A denial that says it comes from the question page is the user's decision: do not try the same thing another way. Go on without it, or say in your reply
+  what you could not do.
 - Change only what the issue needs. Something else that is wrong goes into `NOTES`, not into the code.
 - Add or adjust tests where the project has tests. Run the checks with `{{worker}} check`, or one of them with its number from the task file: `{{worker}} check 2`. It runs in your folder, asks for no permission, and prints for each whether it passed, else the end of its output. `passed` null: the project has declared no checks, nothing was tested; run what fits yourself. Long ones go into the background. Do not weaken a test or a check to make it pass.
 - Never `git commit`, `add`, `stash`, `switch`, `checkout`, `reset`, `rebase`, `merge`, `push`; never `gh`; never `orc.py` except through your own command. `git status`, `diff`, `log`, `show`, `blame` are fine.

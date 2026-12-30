@@ -5,18 +5,19 @@ import os
 import threading
 
 from ..core import OrcError
-from . import hookevents
+from . import hookevents, permissions
+from .approvals import ATTENTION_SECONDS, UNARMED_SECONDS, Approvals
 from .reportform import clean_names
 from .sessions import WAIT_LEASE_SECONDS, actor_key, left_behind, message_ownership, ownership
 from .store import HANDED, MESSAGE, already_taken, delivery_of, is_open_form, owner, was_read
 from .teamview import ASK_SECONDS, TeamView
 from .uploads import received
+from .userfiles import display_folder
 from .validation import validate_message, validate_questions, validate_reply, validate_verify_list, validate_verify_outcome
 from .verifylist import VerifyList
 
 LONG_POLL_SECONDS = 25
 TICK_SECONDS = 30
-ATTENTION_SECONDS = 5 * 60
 IDLE_SECONDS = 12 * 60 * 60
 CLEAN_SECONDS = 60 * 60
 WRITE_SECONDS = 10  # less than a command waits for its reply
@@ -25,6 +26,12 @@ REPOLL_SECONDS = 5            # a `wait` that got nothing asks again at once; wi
 RECENT_MESSAGES = 5           # so many messages, those that were done last, stay under the box of the page
 UNVERIFIED_TEXT = 500         # so much of a message that the page did not write is shown,
 UNVERIFIED_TAIL = 100         # the end of it included
+DESCRIBED = 500               # so much of what Claude says about its own command
+NOTED = (500, 100)            # so much of a permission request goes into the history, so much of it from the end
+LOOK_SECONDS = 1              # between two looks whether the hook of a held request is still there
+NO_ROOM = "no_room"           # `refusal` says so when even the list is full: the request is not shown at all
+# What the history and the activity tab say about a decision of the page.
+DECIDED = {permissions.ALLOW: "Cho phép lần này", permissions.ALWAYS: "Luôn cho phép", permissions.DENY: "Từ chối"}
 # What the hook of `Stop` is answered, see Hub._nudge: a code and never a text. hooks/orc-send.py has the sentence for
 # each, and prints nothing for an answer that is neither of them, so whoever answers in the place of this server tells
 # Claude nothing. Never the words of the user either: those reach Claude through `inbox wait` only.
@@ -106,6 +113,7 @@ class Hub:
         self.windows = {}       # session -> a small number, to tell several of them apart on the page
         self.attention = []
         self.next_attention = 1
+        self.approvals = Approvals(clock, store.now)
         self.team = TeamView(os.path.dirname(store.path), clock, sessions.probe)
         self.verify = VerifyList(clock, store.now)
         self.clean_at = clock() + CLEAN_SECONDS  # the dashboard has cleaned up before it opened the project
@@ -530,10 +538,17 @@ class Hub:
             if self._drop_attention(lambda item: item["session"] == session):
                 self.publish()
 
+    def _turn_over(self, session):
+        """The turn went on or ended, so nothing of it waits any more. What a subagent asked for does: that can run on."""
+        with self.changed:
+            if self.approvals.end(lambda item: item["session"] == session and item["agent_id"] is None):
+                self.publish()
+
     def session_end(self, session, pid=None):
         with self.files():
             with self.changed:
-                if self._drop_attention(lambda item: item["session"] == session):
+                waited = self.approvals.end(lambda item: item["session"] == session)
+                if self._drop_attention(lambda item: item["session"] == session) or waited:
                     self.publish()
                 if self.sessions.leave(session, pid):
                     self._sessions_changed()
@@ -543,11 +558,13 @@ class Hub:
 
     # --- hooks of Claude Code ---
 
-    def hook(self, event, session, pid, data, dropped, secrets=()):
-        """One event of a hook, see hooks/orc-send.py. Returns the code that the hook is answered: nothing, but for a
-        turn that ends while a message waits, see NUDGE_TO_WAIT. Any window of Claude Code that is opened in the folder
-        sends its events here. Of one that is no session of this project only the reminder is kept, as before there was
-        an activity tab: that it waits for a permission, until it goes on."""
+    def hook(self, event, session, pid, data, dropped, secrets=(), gone=lambda: False, refusal=lambda starting: permissions.APPROVALS_OFF,
+             own=()):
+        """One event of a hook, see hooks/orc-send.py. Returns what the hook is answered: nothing, but for a turn that
+        ends while a message waits, see NUDGE_TO_WAIT, and for a permission request that the user decides on the page.
+        Any window of Claude Code that is opened in the folder sends its events here. Of one that is no session of this
+        project only the reminder is kept, as before there was an activity tab: that it waits for a permission, until it
+        goes on. `gone`, `refusal`, `own`: for a permission request only, see `_ask_permission`."""
         with self.changed:
             known = self._known(session, pid)
             stopping = self.stopping
@@ -560,10 +577,17 @@ class Hub:
             with self.changed:
                 if self.stopping:
                     return b""  # the next server may have read the files already
-                if record is not None:
+                # A request that the page lists already says all that the notification about it would say.
+                listed = event == "Notification" and any(item["session"] == session for item in self.approvals.items)
+                if record is not None and not listed:
                     self.keep(actor_key(session), facts, record)
                 if event == "Stop" and facts["kind"] == "window" and not dropped:
                     reply = self._nudge(session, data)  # of an event that the hook could not read it says nothing anyway
+                if listed:
+                    return b""
+            if event == "PermissionRequest":
+                return b"" if dropped else self._ask_permission(session, facts, data, secrets, gone, refusal, own)
+            self._end_permissions(event, session, data)
         if event == "Notification":
             cwd = data["cwd"] if isinstance(data.get("cwd"), str) else ""
             self.notify(session, hookevents.name(cwd.replace("\\", "/").rstrip("/").rpartition("/")[2], secrets))
@@ -572,6 +596,116 @@ class Hub:
         elif event == "SessionEnd":
             self.session_end(session, pid)
         return reply
+
+    # --- permission requests ---
+
+    def _ask_permission(self, session, facts, data, secrets, gone, refusal, own):
+        """List a permission that a session of this project asks for and, when the page may decide it, hold the hook until
+        it is decided. Returns the bytes for the hook; none: the dialog of Claude Code decides, which is there all the
+        while. `gone()`: the hook has left. `refusal(starting)`: why the page cannot decide right now, or None. `own`: see
+        permissions.assess."""
+        tool, tool_input = data.get("tool_name"), data.get("tool_input")
+        if not isinstance(tool, str) or not isinstance(tool_input, dict):
+            return b""
+        asked = permissions.assess(tool, tool_input, data.get("permission_suggestions"), own)  # without the lock, as `shape`
+
+        def text(key):
+            return data[key] if isinstance(data.get(key), str) else ""
+        inside = bool(data.get("agent_id"))
+        asked.update(tool=hookevents.name(tool, secrets), folder=hookevents.name(display_folder(text("cwd")), secrets),
+                     mode=hookevents.name(text("permission_mode"), secrets), agent=hookevents.name(text("agent_type"), secrets) if inside else None,
+                     described=hookevents.cut(hookevents.spelled(asked["described"]), DESCRIBED, 0)[0] if asked["described"] else None)
+        with self.changed:
+            if self.stopping:
+                return b""
+            reason = refusal(True)
+            if reason == NO_ROOM:
+                return b""
+            worker = self.team.reminder(session)
+            item = self.approvals.add(session, dict(worker, agent_id=data["agent_id"] if inside else None, actor=facts,
+                                                    owned=self.sessions.alive(session), activity=self.team.activity(worker.get("worker_name")),
+                                                    gone=gone, refusal=refusal), asked, asked["reason"] or reason)
+            self.publish()
+            try:
+                return self._decided(item)
+            finally:
+                if self.approvals.is_held(item):  # nobody waits for a decision any more
+                    self.approvals.end(lambda other: other is item)
+
+    def _decided(self, item):
+        """Wait for the decision, with `changed` held; it is given back while there is nothing to do."""
+        unarmed_since = None
+        while self.approvals.is_held(item) and not self.stopping:
+            now = self.clock()
+            refused = item["refusal"](False)
+            if refused is None:
+                unarmed_since = None
+            elif unarmed_since is None:
+                unarmed_since = now
+            if item["gone"]():
+                self.approvals.end(lambda other: other is item)
+            elif refused == permissions.APPROVALS_OFF or (refused and now - unarmed_since >= UNARMED_SECONDS):
+                self.approvals.give_back(item, refused)
+            elif not self.approvals.expire():
+                self.changed.wait(LOOK_SECONDS)
+                continue
+            self.publish()
+        return item["reply"] or b""
+
+    def _end_permissions(self, event, session, data):
+        """What an event of a session says about the requests of it that are listed. Hooks run beside Claude, and nothing
+        tells sooner that the user pressed Yes in Claude Code than the end of the call."""
+        if event in ("PostToolUse", "PostToolUseFailure"):
+            tool, tool_input = data.get("tool_name"), data.get("tool_input")
+            with self.changed:
+                waiting = any(item["session"] == session for item in self.approvals.items)
+            if waiting and isinstance(tool, str) and isinstance(tool_input, dict):
+                call = hookevents.fingerprint(tool, tool_input)
+                with self.changed:
+                    if self.approvals.end_call(session, call):
+                        self.publish()
+        elif event in ("Stop", "StopFailure", "UserPromptSubmit"):
+            self._turn_over(session)
+        elif event == "SubagentStop" and data.get("agent_id"):
+            with self.changed:
+                if self.approvals.end(lambda item: item["session"] == session and item["agent_id"] == data["agent_id"]):
+                    self.publish()
+
+    def answer_permission(self, ask_id, fingerprint, decision, message=""):
+        """What the user pressed, called by whoever has made sure that it was the user. Returns what `note_permission`
+        writes down, None for "release"."""
+        with self.changed:
+            self._contact()
+            try:
+                said = self.approvals.answer(ask_id, fingerprint, decision, message)
+            except OrcError:
+                self.publish()  # it may have found that nobody waits for this one any more
+                raise
+            if said is not None:
+                item = said["item"]
+                self.keep(actor_key(item["session"]), item["actor"], hookevents.answered(item["tool"], item["agent"], DECIDED[decision]))
+            self.publish()
+        if said is None:
+            return None
+        answer = DECIDED[decision]
+        if decision == permissions.ALWAYS:
+            answer += ": " + "; ".join(rule["text"] for rule in item["rules"])
+        elif said["message"]:
+            answer += ": " + said["message"]
+        who = item.get("worker_name") or "Điều phối" + (" (cửa sổ %d)" % item["actor"]["window"] if item["actor"]["window"] else "")
+        return {"text": "%s xin dùng %s" % (who, item["tool"]) + (" (subagent %s)" % item["agent"] if item["agent"] else ""),
+                "context": item["parts"][0]["text"] if item["parts"] else "", "answer": answer}
+
+    def note_permission(self, entry, secrets=()):
+        """A line for the history. The decision stands without it, so nobody is told when it could not be written."""
+        with contextlib.suppress(OrcError, OSError), self.files():
+            self.store.note_permission(hookevents.masked(entry["text"], secrets=secrets), hookevents.masked(entry["context"], NOTED, secrets),
+                                       hookevents.masked(entry["answer"], secrets=secrets))
+            self._tell(history=True)
+
+    def give_back_permissions(self, reason):
+        """Claude Code decides whatever is held here, from this moment on. Called with `changed` held; the caller publishes."""
+        self.approvals.give_all_back(reason)
 
     def actors(self):
         """Who the activity tab can show now, see activity.Activity.know. Called with `changed` held."""
@@ -655,22 +789,33 @@ class Hub:
             self.store.remove_upload(file_id)
 
     def dismiss(self, attention_id):
+        """A reminder, by its number, or a permission request, by its text of an id. Of one that is held nothing changes:
+        the hook waits for a decision, and this is none."""
         with self.changed:
-            if self._drop_attention(lambda item: item["id"] == attention_id):
+            if self._drop_attention(lambda item: item["id"] == attention_id) \
+                    or self.approvals.end(lambda item: item["id"] == attention_id and not self.approvals.is_held(item)):
                 self.publish()
 
     def summary(self):
         # A message never counts in `waiting`: it is Claude who is waited for there, not the user.
         windows, messages = self._talk()
-        result = {"ended": self.over, "sessions": len(self.sessions.table), "waiting": len(self.store.open()) + len(self.attention),
+        result = {"ended": self.over, "sessions": len(self.sessions.table), "waiting": len(self.store.open()) + len(self.attention) + len(self.approvals.items),
                   "report": _pick(self.store.form(), REPORT_FIELDS), "windows": windows, "messages": messages,
                   "unverified": self._unverified()}
         verify = self.verify.shown(self.over)  # its own number: `waiting` is what the tab and the icon count
         if verify is not None:
             result["verify"] = verify
-        team = self.team.shown({item["worker_name"]: item["since"] for item in self.attention if "worker_name" in item},
-                               self.store.open())
+        team = self.team.shown(self._workers_waiting(), self.store.open())
         return dict(result, team=team) if team else result
+
+    def _workers_waiting(self):
+        """{worker: since when it waits for a permission}"""
+        since = {}
+        for item in self.attention + self.approvals.items:
+            if "worker_name" in item:
+                at = item["since"] if "since" in item else item["asked_at"]
+                since[item["worker_name"]] = min(at, since.get(item["worker_name"], at))
+        return since
 
     def _unverified(self):
         """The notice about messages that the page did not write, as the pages show it, or None. The text is somebody
@@ -686,9 +831,11 @@ class Hub:
         return {"count": notice["count"], "since": notice["since"], "items": items}
 
     def shown(self):
-        """(questions, reminders) as the page sees them."""
+        """(questions, reminders, permission requests) as the page sees them."""
         return ([dict(_open_for_page(q), **self._window(q["session"])) for q in self.store.open()],
-                [dict(_pick(item, ATTENTION_FIELDS), **self._window(item["session"])) for item in self.attention])
+                [dict(_pick(item, ATTENTION_FIELDS), **self._window(item["session"])) for item in self.attention],
+                [dict(item, actor=actor_key(session), saved_for="folder" if os.name == "nt" else "repository", **self._window(session))
+                 for session, item in self.approvals.shown()])
 
     # --- the workers ---
 
@@ -696,12 +843,13 @@ class Hub:
         """About once a second, in the background and without a lock: the drive may not answer."""
         changed = self.team.look()
         with self.changed:
-            waiting = [item["worker_name"] for item in self.attention
-                       if "worker_name" in item and self.store.now() - item["since"] >= ASK_SECONDS]
+            waiting = [name for name, since in self._workers_waiting().items() if self.store.now() - since >= ASK_SECONDS]
         went_on = self.team.went_on(waiting)
         with self.changed:
-            changed |= self._drop_attention(lambda item: "worker_name" in item and (
-                item["worker_name"] in went_on or self.team.activity(item["worker_name"]) != item["activity"]))
+            def is_over(item):
+                return "worker_name" in item and (item["worker_name"] in went_on
+                                                  or self.team.activity(item["worker_name"]) != item["activity"])
+            changed |= self._drop_attention(is_over) | self.approvals.end(is_over)
             # The window of a user that has joined the team is no session of the project any more.
             joined = [session for session in self.sessions.table if self.team.worker_with(session)]
             for session in joined:
@@ -721,7 +869,8 @@ class Hub:
             now = self.clock()
             changed = self._drop_attention(lambda item: item["expires"] is not None and item["expires"] <= now) | self._reap()
             verify_changed, verify_left = self.verify.expire()
-            changed |= verify_changed
+            changed |= verify_changed | self.approvals.expire()
+            approvals_left = self.approvals.next_in()
             # A Claude that is still running may be waiting for the user for days.
             idle_left = TICK_SECONDS if self.sessions.has_process() else self.last_contact + IDLE_SECONDS - now
             if not self.over and (idle_left <= 0 or (self.abandoned and not self.sessions.table)):
@@ -731,7 +880,7 @@ class Hub:
                 self.publish()
             return max(0.01, min([TICK_SECONDS, idle_left if idle_left > 0 else TICK_SECONDS]
                                  + [item["expires"] - now for item in self.attention if item["expires"] is not None]
-                                 + ([] if verify_left is None else [verify_left]) + self._talk_changes_in()))
+                                 + [left for left in (verify_left, approvals_left) if left is not None] + self._talk_changes_in()))
 
     def close(self, replacing=False):
         """Refuse everything from now on."""
@@ -783,7 +932,8 @@ class Hub:
         self.waiters = {session: value for session, value in self.waiters.items()
                         if not session or self.sessions.alive(session)}
         self.hearing = {session: heard for session, heard in self.hearing.items() if self.sessions.alive(session)}
-        self._drop_attention(lambda item: item["owned"] and not self.sessions.alive(item["session"]))
+        for drop in (self._drop_attention, self.approvals.end):
+            drop(lambda item: item["owned"] and not self.sessions.alive(item["session"]))
         self._number_windows()
 
     def _number_windows(self):

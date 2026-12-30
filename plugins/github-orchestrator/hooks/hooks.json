@@ -1,5 +1,5 @@
 {
-  "description": "Question page: show what the sessions of the project are doing, remind the user when Claude waits for a permission, tell Claude at the end of a turn that a message waits, stop the page with the last session",
+  "description": "Question page: show what the sessions of the project are doing, remind the user when Claude waits for a permission, tell Claude at the end of a turn that a message waits, hand a permission request to the page when the user has switched that on, stop the page with the last session",
   "hooks": {
     "SessionStart": [
       {
@@ -41,6 +41,13 @@
       {
         "hooks": [
           {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" PermissionDenied", "async": true}
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/orc-hook.sh\" PermissionRequest", "timeout": 1800}
         ]
       }
     ],

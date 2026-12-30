@@ -45,10 +45,11 @@ class Settings:
         port = data.get("port")
         self.theme = data.get("theme") if data.get("theme") in THEMES else DEFAULT_THEME
         self.port = port if type(port) is int and 1024 <= port <= 65535 else None
+        self.approvals = data.get("approvals") is True  # the page may answer permission requests: off unless switched on
 
     def save(self, **values):
         vars(self).update(values)
-        return _write(self._path, {"theme": self.theme, "port": self.port})
+        return _write(self._path, {"theme": self.theme, "port": self.port, "approvals": self.approvals})
 
 
 def project_id(directory):

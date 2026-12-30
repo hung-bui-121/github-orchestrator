@@ -283,7 +283,7 @@ Re-running `deliver` after an interruption must not land or create anything twic
   allows it. Text is inserted with `textContent` only. Vietnamese UI, keyboard usable, light and dark.
 - Hooks: `Notification` (`permission_prompt`) adds an attention item that counts in the badge; it clears when dismissed, on the
   next user prompt, on `Stop`, or after 5 minutes. `SessionEnd` unregisters the session; the server stops when none is left, or
-  after 12 hours without contact when no Claude process is known. Since 0.7 more events are sent, by a program of their own instead of `inbox` commands. Hooks must exit fast and silently when no
+  after 12 hours without contact when no Claude process is known. Since 0.7 more events are sent, by a program of their own instead of `inbox` commands, and a permission request is an item of its own (see "Permission requests"). Hooks must exit fast and silently when no
   server runs, and never fail the session.
 
 ## Bug reports with media, severity, verification (0.2)
@@ -1239,7 +1239,7 @@ creation; rewriting old commits of a branch; reopening an issue that somebody cl
 
 Product view: `design.md` section 19. The user writes to the orchestrator on the page instead of in the terminal, and sees on the tab "Hoạt động" what the sessions of a project do. That needs three
 things the page did not have: a way to tell the user's tab from everybody who knows the token, commands and hooks that provably talk to the user's server, and a place for the user's words that no
-project can write to. `PROTOCOL` stays 2. Permission dialogs are not answered here; Claude Code asks for them as before.
+project can write to. `PROTOCOL` stays 2. Once the user has switched it on, an armed tab also answers the permission requests of Claude Code.
 
 | Module | Job |
 |---|---|
@@ -1250,7 +1250,10 @@ project can write to. `PROTOCOL` stays 2. Permission dialogs are not answered he
 | `inboxlib/hookevents` (new) | One hook event as the tab shows it: masked first, then cut. Pure |
 | `inboxlib/store` | Two files, one list in memory: `questions.json` of the project and the messages in the user folder; the table `LAW` of what both may hold |
 | `inboxlib/hub`, `dashboard`, `server`, `validation`, `history`, `userfiles`, `browser` | Life of a message, the state for the page, routes, keeping a fault to one project, the names of the message files, opening the browser |
-| `hooks/orc-hook.sh`, `orc-send.py` | Passing on the events of Claude Code |
+| `inboxlib/permissions` (new) | Whether the page can show a request as it is and so offer to decide it; what the hook prints for a decision. Pure |
+| `inboxlib/approvals` (new) | The requests of one project that wait, in memory only. No HTTP, no lock, no file |
+| `permissionrules` | Also: which suggested rule the page may hand back for "always allow" |
+| `hooks/orc-hook.sh`, `orc-send.py` | Passing on the events of Claude Code; printing a decision of the page |
 
 ### Finding the server
 
@@ -1327,14 +1330,14 @@ left out of the state and named in `faulty`; the others go on. `server.log` gets
 
 ### Hooks and the activity tab
 
-- `hooks.json` registers twelve events: `SessionStart`, `UserPromptSubmit`, `PreToolUse` (commands, subagents, skills, web and MCP tools only), `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`,
-  `Notification` (`permission_prompt`), `SubagentStart`, `SubagentStop`, `StopFailure`, all of them `async`; and `Stop` and `SessionEnd`, for which Claude Code waits.
+- `hooks.json` registers thirteen events: `SessionStart`, `UserPromptSubmit`, `PreToolUse` (commands, subagents, skills, web and MCP tools only), `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`,
+  `Notification` (`permission_prompt`), `SubagentStart`, `SubagentStop`, `StopFailure`, all of them `async`; and `Stop`, `SessionEnd` and `PermissionRequest`, for which Claude Code waits (the last one: see below).
 - `orc-hook.sh` runs for every one of them in every project. It reads the pointer of the project and `server.json` of the user folder with what the shell has built in; without a page it ends there and
   no Python is started. It takes the path of Python from the user folder only and always ends with 0.
 - `orc-send.py` greets the server and sends the event on the same connection: `POST /api/hook`, at most 4 MiB, signed (`X-Orc-Sign`) over the event name, project, session, process id and body.
-  When anything goes wrong it prints nothing and ends well; all of it takes 5 s at most. A larger event is not sent; the tab says that one was left out.
+  When anything goes wrong it prints nothing and ends well; all of it takes 5 s at most, but for a permission request that is held. A larger event is not sent; the tab says that one was left out.
 - The answer is always 200, as text: nothing, or for `Stop` the code `wait` or `close 3,4`. For these two the hook prints one of two fixed sentences as `{"decision": "block", "reason": …}`: a message
-  waits and no `inbox wait` runs, or a message was received and not closed. Each once per message, never while `stop_hook_active`. No text of the server or of the user reaches Claude this way.
+  waits and no `inbox wait` runs, or a message was received and not closed. Each once per message, never while `stop_hook_active`. No text of the server or of the user reaches Claude this way; a decision about a permission is the one exception.
 - Shown is only a session that has run an `inbox` command in the project, or a worker of its team. Of any other window only the permission reminder is kept, as before.
 - `hookevents.shape` masks (the rules of `secretscan`, passwords on a command line, the token and keys of the page), writes hidden characters as codes, then cuts. Of a file only the number of lines
   and, for `Write` and `Edit`, the first five.
@@ -1342,6 +1345,40 @@ left out of the state and named in `faulty`; the others go on. `server.log` gets
   `quiet`: Claude Code tells nobody that the user pressed Esc.
 - The stream carries it beside the state: `GET /api/stream?activity=<epoch>.<seq>`, lines `{"type": "activity", "epoch", "seq", "reset", "since", "actors": [...], "events": [...]}` with at most 200
   events. `epoch` is new with every server; a page that comes back gets what it missed, or everything with `reset`.
+
+### Permission requests
+
+Off unless the user switched it on (`approvals` in the settings of the user folder; `POST /api/control/approvals`). The dialog of Claude Code is shown all the while; whoever answers first counts.
+
+- **The way.** `PermissionRequest` -> `orc-hook.sh` -> `orc-send.py`, which sends the signed event and waits on that connection -> `Hub.hook` holds the request in the thread of that very HTTP request,
+  on `changed` -> an armed tab answers -> the answer goes back on the same connection and nowhere else. Every other end is an empty body: the hook prints nothing and the dialog decides.
+- **What the hook prints.** The body as it came, and only when all of it holds: status 200, a proof for the event name `PermissionRequest`, at most 16 KiB, one of the two known beginnings (`allow`,
+  `deny`), nothing but printable ASCII. For any other event a decision is never printed.
+- **Who gets a card.** A session of the project or a worker of its team. Held is a request that can be decided on the page, while the switch is on, an armed tab is connected and fewer than 16 are held;
+  otherwise the hook is answered at once and the card is read only, with a `reason`. 32 cards at most for the whole server; the next request gets none.
+- **What can be decided.** `permissions.assess`: every key of the input is shown as it came, neither masked nor cut. Not offered: `not_answerable` (`AskUserQuestion`, `ExitPlanMode`, `Monitor`),
+  `too_long` (over 32 KiB), `hidden_characters`, `touches_control` (names the page, this plugin, the user folder or `.claude`; a net by words, no wall).
+- **Exactly what was seen.** The page sends back the `fingerprint` it drew (SHA-256 over the tool and its input). Another one: `permission_changed`. The first valid press wins.
+- **"Always allow"** hands back a suggestion of Claude Code as it came; the page never writes a rule and never opens a settings file. `permissionrules.page_entry` takes the first suggestion that is
+  `addRules`, `allow`, `localSettings`, has 1 to 5 rules and no unknown key, and of which `never_permanent` refuses no rule: `tool_kind`, `whole_tool`, `not_one_command`, `broad_wildcard`,
+  `runs_anything` (`RUNNERS`), `dangerous` (`DANGEROUS`). Without one there is no button.
+
+| What happens | Hook gets | Card |
+|---|---|---|
+| Allowed, always allowed, denied on the page | the decision | gone, a line in the history |
+| "Để tôi bấm trong Claude Code"; 1500 s; 60 s without an armed tab | nothing | read only: `released`, `expired`, `not_armed` |
+| "Tắt điều khiển", a ticket used twice; the switch turned off | nothing, at once | read only: `not_armed`; `approvals_off` |
+| The hook hangs up: No in Claude Code, a session that was killed | | gone |
+| `PostToolUse` or `PostToolUseFailure` with the same fingerprint: Yes in Claude Code, and the call is over | nothing | gone |
+| `Stop`, `StopFailure`, `UserPromptSubmit`; `SubagentStop`; the end of the session; a worker that went on | nothing | gone; a request of a subagent only with that subagent or the session |
+
+- Nothing tells the server that Yes was pressed in Claude Code before the call is over, so the card stays until then and says so. A press has no effect in that time, and the history says "Bấm trên trang",
+  not that the command ran.
+- A read-only card of a window goes after 5 minutes, that of a worker when the worker goes on. While a session has a card, `Notification` adds no reminder.
+- A key taken away by the alarm: what it allowed is counted in `alarm_decisions`. A decision that went out cannot be called back.
+- Limits of time: 1500 s in the server, 1560 s in `orc-send.py`, 1800 s in `hooks.json`; each one ends before the next.
+- The history gets an entry of kind `permission` in the store of the project: who asked, the tool, the masked beginning of the first part, the decision with its rules or its reason. 100 are kept, apart from
+  the questions. It can be forged like every entry there. No request, reason or rule goes to `server.log` or into an error.
 
 ### Routes and state
 
@@ -1352,12 +1389,16 @@ left out of the state and named in `faulty`; the others go on. `server.log` gets
 | `POST /api/sign-in` | page | ticket -> `{"token", "page_key"}` or `{"token", "view_only": true}` |
 | `POST /api/control/open` | page | opens a tab that gets a key |
 | `POST /api/control/lock`, `/api/control/acknowledge` | armed page | forgets all keys; "Tôi đã đọc" for the alarm |
+| `POST /api/control/approvals` `{"on"}` | armed page | the switch -> `{"saved"}` |
+| `POST /api/permission/answer` `{"project", "id", "fingerprint", "decision", "message"}` | armed page | `decision`: `allow`, `always`, `deny`, `release` |
 | `POST /api/message` `{"project", "text", "window", "send_id"}` | armed page | -> `{"id"}` |
 | `POST /api/message/withdraw`, `/api/message/acknowledge` | armed page | takes a message back; "Tôi đã đọc" for `unverified` |
 
 An armed page sends its key as `X-Orc-Page`. Routes of commands refuse a request with an `Origin`. `/api/notify`, `/api/clear` and `/api/session-end` stay for the hooks of older plugins.
 
-`state` gains `faulty: [{"id", "name"}]`, `control: {"can_open", "alarm", "alarm_at", "alarm_reached"}` and `armed` (of this very tab). Each project gains
+`state` gains `faulty: [{"id", "name"}]`, `control: {"can_open", "approvals", "alarm", "alarm_at", "alarm_reached", "alarm_decisions"}`, `armed` (of this very tab) and
+`permissions: [{"id", "kind", "project", "tool", "folder", "mode", "agent", "parts", "described", "fingerprint", "rules", "saved_for": "folder" | "repository",
+"asked_at", "expires_at", "offer", "reason", "actor", "window"?, "worker_name"?, "worker_id"?}]`. A card counts once in `waiting`, like a reminder. Each project gains
 `windows: [{"window", "actor", "listening", "takes_messages", "holds_team"}]`,
 `messages: [{"id", "text", "created_at", "window", "status", "handed_at", "seen_at", "unheard", "reply", "from_earlier_session", "send_id", "revoked", "suspect"}]` and
 `unverified: {"count", "since", "items": [{"text", "cut", "found_at"}]}` or `null`.
@@ -1378,13 +1419,15 @@ An armed page sends its key as `X-Orc-Page`. Routes of commands refuse a request
 | `control_unavailable`, `control_open_failed`, `control_busy` | `/api/control/open` | |
 | `message_invalid`, `too_many_messages`, `no_session`, `window_not_found` | `/api/message` | |
 | `message_already_taken` | `/api/message/withdraw` | `id` |
+| `permission_not_pending`, `permission_changed`, `approvals_off`, `rule_not_offered` | `/api/permission/answer` | |
 
 ### Where things live
 
 | What | Lives in | Survives |
 |---|---|---|
 | Messages, notice about foreign ones | `messages-<project id>.json` in the user folder | everything but the loss of that folder; a project that moves, or another `ORC_HOME`, has another file, and messages that still wait are left behind without a word |
-| Page keys, tickets, alarm, activity | memory of the server | nothing |
+| Page keys, tickets, alarm, activity, permission requests | memory of the server | nothing |
+| The switch for approvals | the settings file of the user folder | everything but the loss of that folder |
 | `hook_key` | `server.json` of the user folder | the server process |
 | Token, view-only mark, drafts | `sessionStorage` of a tab | a reload |
 
@@ -1392,11 +1435,12 @@ An armed page sends its key as `X-Orc-Page`. Routes of commands refuse a request
 
 `test_inbox_control` (tickets, keys, alarm), `test_inbox_messages`, `test_inbox_law` (the table against stores with faults put into them, and `tests/old_stores/`), `test_inbox_activity`,
 `test_hookevents` (shape, masking), `test_hook_sender` (shell script and sender against a server, a dead port and a foreign one), `test_proof`, `test_inbox_lifecycle` (replacing, handover, older
-servers), `test_runner` (the runner itself), `test_skill_examples` (what `common.md` says about messages). The browser tests go through arming, the message box and the tab.
+servers), `test_permissions` (what can be decided, which rule can be kept, the exact bytes for the hook), `test_inbox_approvals` (how a request ends, and the whole way through the real hook),
+`test_runner` (the runner itself), `test_skill_examples` (what `common.md` says about messages). The browser tests go through arming, the message box, the tab and two permission requests.
 
 What is not covered: `design.md` 19.7.
 
 ### Left out on purpose
 
-Answering permission dialogs on the page (planned); writing to a worker; interrupting a running turn; files in a message; starting or waking a session; keeping activity on disk; proving that answers
+Taking back a rule from the page; answering `AskUserQuestion` and `ExitPlanMode` there; writing to a worker; interrupting a running turn; files in a message; starting or waking a session; keeping activity on disk; proving that answers
 and reports in `questions.json` are the user's.

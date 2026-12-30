@@ -38,6 +38,7 @@ từ `mps-git-flow` (GitLab + Jira).
 | 27 | Tab "Hoạt động" cho xem điều phối và worker đang làm gì. Dữ liệu chỉ nằm trong bộ nhớ của trang, không ghi ra ổ đĩa. |
 | 28 | Lệnh và hook chỉ tin trang chứng minh được nó giữ khóa nằm trong thư mục người dùng. Thứ nằm trong thư mục dự án không chỉ đường tới trang được. |
 | 29 | Tin của người dùng chỉ lưu trong thư mục người dùng, không bao giờ trong dự án. Cái giá được chấp nhận: mất thư mục đó, hoặc dời dự án đi chỗ khác, thì mất các tin còn chờ mà không có báo. |
+| 30 | Người dùng bật được việc duyệt quyền ngay trên trang, cho cả điều phối và worker. Tắt sẵn; chỉ thẻ đã bật điều khiển quyết được, trên đúng nội dung đang hiện. Mọi lỗi đều trả về hộp thoại của Claude Code. |
 
 ## 2. Vai trò
 
@@ -188,8 +189,8 @@ worker <--SendMessage-- điều phối <--orc wait kết thúc-- server local <-
 
 ### 6.3 Giới hạn
 
-- **Hộp thoại xin quyền của Claude Code** (cho phép chạy lệnh) vẫn chỉ bấm được trong Claude Code. Hook sẽ đưa lên trang
-  một mục nhắc "Claude đang chờ bạn cho phép", có tính vào badge.
+- **Hộp thoại xin quyền của Claude Code** (cho phép chạy lệnh) bấm trong Claude Code. Hook đưa lên trang một mục có tính vào badge. Từ 0.7,
+  người dùng bật thêm được việc duyệt ngay trên trang (mục 19.8).
 - Phiên Claude đã đóng thì câu trả lời được lưu lại và xử lý ở lần mở sau.
 - Trang chỉ mở được trên chính máy đang chạy Claude Code.
 
@@ -436,7 +437,7 @@ Thay cho cách của 0.3, mỗi issue một worker và một thư mục mới. M
    - Không liên quan ai: giao cho worker rảnh, bắt đầu với trí nhớ mới.
    - Gấp (bug nghiêm trọng, hoặc người dùng yêu cầu): giao cho worker rảnh bất kỳ, kèm tóm tắt bối cảnh. Không chen ngang issue đang làm.
 7. **Trang câu hỏi có dải "Worker"** nằm dưới phần câu hỏi: mỗi worker một dòng, nhìn là biết đang làm gì, bao lâu, việc tiếp theo và vì sao. Câu hỏi vẫn đứng trước. Chỉ worker đang chờ người dùng mới có chấm đỏ.
-8. **Quyền của worker:** được sửa file trong thư mục của mình và chạy các lệnh kiểm tra của dự án. Lệnh khác thì phải xin; trang câu hỏi báo worker nào đang chờ và cách mở nó ra để bấm. File cấu hình của repo có thể cho phép thêm từng lệnh một, không mở được tất cả cùng lúc; khi có quyền mới từ đó, điều phối báo cho người dùng. Worker chạy bài kiểm tra mà chính nó sửa được, nên chỉ dùng cho repo có người viết issue đáng tin.
+8. **Quyền của worker:** được sửa file trong thư mục của mình và chạy các lệnh kiểm tra của dự án. Lệnh khác thì phải xin; trang câu hỏi báo worker nào đang chờ và cách mở nó ra để bấm, và từ 0.7 cho duyệt ngay ở đó nếu người dùng đã bật. File cấu hình của repo có thể cho phép thêm từng lệnh một, không mở được tất cả cùng lúc; khi có quyền mới từ đó, điều phối báo cho người dùng. Worker chạy bài kiểm tra mà chính nó sửa được, nên chỉ dùng cho repo có người viết issue đáng tin.
 9. **Cần từ máy:** Claude Code 2.1.234 trở lên, và project đã được mở bằng Claude Code rồi bấm tin cậy một lần.
 
 ## 17. Bản lite và bản đầy đủ (bản 0.7)
@@ -934,7 +935,7 @@ Chưa thử:
 
 ## 19. Nhắn điều phối và xem hoạt động từ trang (bản 0.7)
 
-Quyết định 25 đến 29. Người dùng đang phải đổi qua đổi lại giữa trang và terminal: câu hỏi ở trang, còn giao việc và xem Claude đang làm gì thì ở terminal. Từ
+Quyết định 25 đến 30. Người dùng đang phải đổi qua đổi lại giữa trang và terminal: câu hỏi ở trang, còn giao việc và xem Claude đang làm gì thì ở terminal. Từ
 0.7 cả hai việc đó làm được ngay trên trang.
 
 ### 19.1 Nhắn điều phối
@@ -953,8 +954,8 @@ dòng "Tin từ trang: …", làm việc đó, và câu trả lời hiện ngay 
 - Tin không tính vào badge: badge đếm việc đang chờ người dùng, còn tin thì chờ Claude.
 - Đang gõ dở thì trang không tự chuyển sang câu hỏi của dự án khác. Bỏ đó quá 2 phút thì trang coi là bản nháp để quên và lại chuyển như thường; chữ vẫn còn.
 
-Chưa có: đính kèm file, lệnh bắt đầu bằng `/`, ngắt việc Claude đang làm, nhắn thẳng cho worker. Hộp thoại xin quyền vẫn chỉ bấm được trong Claude Code; duyệt
-trên trang là việc của lần sau, tin nhắn không thay được.
+Chưa có: đính kèm file, lệnh bắt đầu bằng `/`, ngắt việc Claude đang làm, nhắn thẳng cho worker. Tin nhắn không thay được việc duyệt quyền; việc đó
+có chỗ riêng trên trang và phải bật (mục 19.8).
 
 ### 19.2 Thẻ nào được nói thay người dùng
 
@@ -1041,3 +1042,29 @@ Chưa thử:
 - macOS và Linux: toàn bộ. Firefox và Safari.
 - Một phiên Claude Code thật: Claude nhận tin, trả lời, và làm theo câu nhắc cuối lượt; hook do chính Claude Code gọi. Các phần này mới chạy với sự kiện giả.
 - Cập nhật một plugin đã cài khi nhiều phiên đang mở.
+- Duyệt quyền trên trang với Claude Code thật: giữ đủ 25 phút, bấm "No" hoặc "Yes" trong Claude Code lúc trang đang giữ, luật được ghi vào đúng file, subagent xin
+  quyền, hai worker xin cùng lúc, và app Desktop.
+
+### 19.8 Duyệt quyền trên trang
+
+Quyết định 30. Điều phối và worker hay dừng lại vì một hộp thoại xin quyền nằm ở cửa sổ khác. Ô "Duyệt quyền trên trang" cho người dùng trả lời ngay ở trang.
+**Tắt sẵn**, và chỉ thẻ đã bật điều khiển mới gạt được. Lựa chọn được nhớ cho máy này.
+
+- **Hộp thoại trong Claude Code vẫn hiện song song,** bấm bên nào trước thì tính. Trang tắt, công tắc tắt, không có thẻ nào bật điều khiển, hết hạn, hay bất cứ lỗi gì:
+  chỉ còn hộp thoại đó, như khi không có plugin.
+- **Thấy gì thì duyệt đúng cái đó.** Thẻ hiện nguyên văn mọi phần của yêu cầu, không che, không cắt. Mô tả do Claude viết đứng riêng, vì nó không phải lệnh. Con trỏ
+  đặt ở phần nội dung, nên gõ Enter theo quán tính không duyệt gì.
+- **Chỉ đọc, không có nút:** câu hỏi và kế hoạch của Claude, lệnh theo dõi, yêu cầu dài hơn 32 KiB hoặc có ký tự ẩn, và yêu cầu đụng tới trang, plugin, thư mục người
+  dùng của plugin hoặc `.claude`. Loại cuối nhận ra theo chữ, là lưới chứ không phải tường.
+- **"Luôn cho phép…"** chỉ có khi Claude Code tự gợi ý một luật và luật đó hẹp: một lệnh, nêu ít nhất hai từ, không thuộc loại chạy được mọi thứ (`python`, `bash`,
+  `npx`, `docker`…) hay loại nguy hiểm (`rm`, `git push`, `curl`…). Trang cho xem luật, nơi lưu và ai hưởng rồi mới hỏi lại. Trang không tự soạn luật, không ghi file:
+  Claude Code ghi vào `.claude/settings.local.json`. Gỡ bằng `/permissions`.
+- **Thời hạn:** trang giữ một yêu cầu 25 phút, nhiều nhất 16 yêu cầu. Không còn thẻ nào bật điều khiển quá một phút thì trả về Claude Code; bấm "Tắt điều khiển" hay
+  gạt tắt công tắc thì trả về ngay. Một phút đó đủ để tải lại trang rồi bật lại điều khiển.
+- **Đã bấm "Yes" trong Claude Code** thì thẻ còn tới khi lệnh xong: Claude Code không báo sớm hơn. Bấm vào thẻ lúc đó không có tác dụng.
+- **Từ chối** kèm lý do được: Claude nhận lý do đó là lời của người dùng và không thử đường khác.
+- **Mã mở trang bị dùng hai lần:** mọi yêu cầu đang giữ trở về Claude Code, và cảnh báo nêu thẻ đó đã cho phép bao nhiêu lệnh. Quyết định đã gửi thì không rút lại được.
+- **Lưu lại gì:** một dòng ở "Đã xong" gồm ai xin, công cụ, đoạn đầu của lệnh (đã che theo mẫu, tối đa 500 ký tự), quyết định, tên luật hoặc lý do
+  từ chối. Dòng đó nằm trong thư mục dự án nên sửa được, không phải bằng chứng.
+
+Chưa có: gỡ luật từ trang, trả lời câu hỏi và kế hoạch của Claude trên trang.

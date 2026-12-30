@@ -38,9 +38,13 @@ MESSAGE = "message"
 MAX_OPEN_MESSAGES = 20      # that no `wait` has printed yet: the user can always wait, or take one back
 MAX_UNCLOSED_MESSAGES = 20  # that Claude got and never closed: with more, the oldest are closed as `lapsed`
 HANDED = (REPORT, MESSAGE)  # the kinds that go to one session
+# A fifth kind: the user allowed or refused on the page what Claude Code asked for. Like VERIFY only ever a closed entry of the
+# history, for the user to look back at, and no proof: whoever can write the folder of the project can write it.
+PERMISSION = "permission"
+KEEP_DECISIONS = 100        # counted for themselves: a day with many of them must not push the questions out
 # What questions.json may hold. Nobody ever wrote another kind, and a look-alike of a name ("Message") must not get to a
 # `wait` under that name.
-PROJECT_KINDS = (QUESTION, REPORT, VERIFY)
+PROJECT_KINDS = (QUESTION, REPORT, VERIFY, PERMISSION)
 # How deep the lists and objects of the two files of a store may be nested: what the plugin writes has 7 levels. A file with
 # hundreds of them can be read and then not be copied, so that no change of the project could be saved any more.
 MAX_DEPTH = 32
@@ -356,8 +360,8 @@ class Saved:
         if data is None:
             data = {"version": 1, "next_id": 1, "questions": []}
         if not _well_formed(data):
-            raise OrcError("store_damaged", "File câu hỏi của dự án này bị hỏng. Chạy `inbox start` thì file hỏng được cất "
-                                            "riêng và trang bắt đầu lại từ đầu.")
+            raise OrcError("store_damaged", "File câu hỏi của dự án này bị hỏng. Chạy `inbox stop` rồi `inbox start` thì file "
+                                            "hỏng được cất riêng và trang bắt đầu lại từ đầu.")
         self._kept = self._read_messages()
         messages = self._kept["messages"]
         taken = {message["id"] for message in messages}
@@ -667,10 +671,18 @@ class Store(Saved):
     def note_verified(self, issue, title):
         """For the history: the user has verified this issue on the page. Claude has nothing to read here, so it counts as
         delivered from the start and no `wait` ever returns it."""
+        self._note(VERIFY, title[:MAX_LABEL] or "#%d" % issue, "", issue, VERIFIED_TEXT)
+
+    def note_permission(self, text, context, answer):
+        """For the history: what the user decided on the page about a permission that Claude Code asked for, with the
+        texts as they are to be shown. No `wait` ever returns it either."""
+        self._note(PERMISSION, text, context, None, answer)
+
+    def _note(self, kind, text, context, issue, answer):
         def change(data):
-            entry = {"kind": VERIFY, "worker": None, "text": title[:MAX_LABEL] or "#%d" % issue, "context": "", "issue": issue,
-                     "options": [], "multi": False, "allow_text": False}
-            self._close(data, self._add(data, entry, ""), ANSWERED, {"choices": [], "text": VERIFIED_TEXT}, delivered=True)
+            entry = {"kind": kind, "worker": None, "text": text, "context": context, "issue": issue, "options": [], "multi": False,
+                     "allow_text": False}
+            self._close(data, self._add(data, entry, ""), ANSWERED, {"choices": [], "text": answer}, delivered=True)
             self._prune(data)
         self._commit(change)
 
@@ -786,9 +798,13 @@ class Store(Saved):
         with_files = {entry["question"] for entry in data["uploads"].values()}
         with_files |= {q["id"] for q in data["questions"] if "show" in q}
         # Each file for itself: whoever can write the file of the project must not push out what the user sent.
-        done = [[q for q in data["questions"] if q["delivered"] and (q["kind"] == MESSAGE) == is_sent] for is_sent in (False, True)]
+        done = {MESSAGE: [], PERMISSION: [], None: []}
+        for question in data["questions"]:
+            if question["delivered"]:
+                done[question["kind"] if question["kind"] in done else None].append(question)
         # Files are kept through their question, so it stays for their whole time.
-        drop = {q["id"] for over in done for q in over[:-KEEP_CLOSED] if q["id"] not in with_files or self._long_over(q)}
+        drop = {q["id"] for kind, over in done.items() for q in over[:-(KEEP_DECISIONS if kind == PERMISSION else KEEP_CLOSED)]
+                if q["id"] not in with_files or self._long_over(q)}
         data["questions"] = [q for q in data["questions"] if q["id"] not in drop]
 
     def take(self, question_ids, session):

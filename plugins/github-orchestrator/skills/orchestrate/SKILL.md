@@ -48,7 +48,7 @@ A worker is a Claude session of its own with a folder of its own. It stays from 
 ## While it runs
 
 - `team status`: who does what since when, what waits, the settings and where they come from, and `rules`, what workers may do without asking. Retell it as a short table; `asleep` is normal, the next issue wakes such a worker.
-- A worker waits for a permission: the page names it. The user answers in that worker's own window: `claude attach <session>` in a terminal, or the list of `claude agents`. The same permission again and again: offer to put it
+- A worker waits for a permission: the page names it and shows what it asks for. The user answers there when approvals are switched on, or in that worker's own window: `claude attach <session>` in a terminal, or the list of `claude agents`. The same permission again and again: offer to put it
   into the settings (`project setup --worker-allow ...`, setup skill).
 - A worker behaves oddly or its memory misleads it: `team restart NAME`. It keeps its folder and its issue.
 - The user wants to bring a window of their own into the team: the worker skill, in that window.

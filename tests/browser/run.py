@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import unittest
 
@@ -19,7 +20,9 @@ from chrome import Browser, find_browser  # noqa: E402
 import helpers  # noqa: E402
 from inbox_case import FIRST, SECOND, THIRD, CommandCase, message_record, plant, wait_until  # noqa: E402
 from inbox_case import ORC  # noqa: E402
-from orclib.inboxlib import client  # noqa: E402
+from orclib import teamstate  # noqa: E402
+from orclib.inboxlib import client, permissions  # noqa: E402
+from orclib.inboxlib.sessions import process_stamp  # noqa: E402
 
 A_AND_B = [{"label": "Lưu tạm trên máy", "description": "Làm thêm nửa ngày", "recommended": True}, {"label": "Đánh lại từ đầu"}]
 WORKER = {"text": "Rớt mạng thì giữ kết quả thế nào?", "issue": 12, "worker": 12, "options": A_AND_B,
@@ -41,6 +44,7 @@ WORKERS = "[...document.querySelectorAll('.worker')].map((row) => row.innerText.
 BUGS = "[...document.querySelectorAll('#verify-list > li')].map((row) => row.innerText.trim().replace(/\\s+/g, ' '))"
 BUG_BUTTON = "document.querySelectorAll('#verify-list button')[%d]"
 SAID = "$('announcer').textContent"
+BUTTONS = "[...%s.querySelectorAll('.ask-body button')].filter((node) => node.checkVisibility()).map((node) => node.textContent)" % VIEW  # of the open card
 THREAD = "[...document.querySelectorAll('#talk-thread > li')].map((node) => node.innerText.trim().replace(/\\s+/g, ' '))"
 BANNER = "$('banner').innerText.replace(/\\s+/g, ' ').trim()"
 REFUSED = "post('message', { project: place.project, text: 'lén gửi', window: null }).then(() => 'sent', (reason) => reason.code)"
@@ -73,6 +77,7 @@ ACTORS = "[...document.querySelectorAll('#activity-rail .act-actor')].map((node)
 TO_END = "Math.round($('activity-log').scrollHeight - $('activity-log').scrollTop - $('activity-log').clientHeight)"
 SILENT = "Phiên này không gửi hoạt động (bản plugin cũ, hook bị tổ chức chặn, hoặc Claude Code và trang dùng hai thư mục dữ liệu khác nhau)."
 BASH = {"tool_name": "Bash", "tool_input": {"command": "npm test"}, "tool_use_id": "toolu_01"}
+NPM_TEST = {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test *"}], "behavior": "allow", "destination": "localSettings"}
 GITHUB_TOKEN = "ghp_" + "a1B2" * 9  # built from parts, so that this file passes the scan for secrets
 # How a tab stands that will never hold a key.
 VIEW_ONLY_LOOK = ("[$('talk-arm-title').textContent, $('talk-arm-go').textContent, $('talk-arm-go').checkVisibility(), pageKey, "
@@ -1558,6 +1563,119 @@ class PageCase(CommandCase):
         copy.wait("connection === 'connected' && snapshot")
         self.addCleanup(lambda: self.assertEqual(copy.problems, []))
         return copy
+
+    # --- a permission that Claude Code asks for ---
+
+    def ask_permission(self, session="s1", **data):
+        """The hook of a request, which waits for what the page says: the list that gets what it prints."""
+        printed = []
+        asked = dict({"tool_name": "Bash", "tool_input": {"command": "npm test"}, "permission_mode": "default"}, **data)
+        thread = threading.Thread(target=lambda: printed.append(self.hook("PermissionRequest", env={"CLAUDE_CODE_SESSION_ID": session}, **asked)), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        return printed
+
+    def press(self, page, name):
+        """Clicks a button of the open card, once a click there counts."""
+        time.sleep(0.45)
+        page.run("[...%s.querySelectorAll('button')].find((node) => node.textContent === %s && node.checkVisibility()).click()" % (VIEW, json.dumps(name)))
+
+    def test_a_permission_is_given_on_the_page(self):
+        page, _ = self.control_page()
+        self.assertEqual(page.run("[$('approvals').disabled, $('approvals').checked]"), [False, False])
+        self.ask_permission(tool_input={"command": "ls"})
+        page.wait(TITLE + " === 'Claude xin dùng Bash'")  # switched off: it can be read, and no more
+        self.assertIn("Duyệt quyền trên trang đang tắt lúc yêu cầu này tới, hoặc vừa được tắt. Hãy đọc yêu cầu rồi bấm trong Claude Code.",
+                      page.run(VIEW + ".innerText"))
+        self.assertEqual(page.run(BUTTONS), ["Đã xem"])
+        self.press(page, "Đã xem")
+        page.wait(LIST + "[0] === 'Đã cất lời nhắc'")
+        page.run("$('approvals').click()")
+        page.wait(SAID + ".startsWith('Đã bật.')")
+        page.run("document.activeElement.blur()")
+
+        command = SCRIPT + "\n" + "x" * 3000 + "\n" * 40 + "npm test"
+        printed = self.ask_permission(tool_input={"command": command, "timeout": 5, "description": "Chỉ " + SCRIPT}, permission_suggestions=[NPM_TEST])
+        page.wait(TITLE + " === 'Claude xin dùng Bash'")
+        page.wait("document.activeElement.className === 'exact'")
+        self.assertEqual(page.run("[...%s.querySelectorAll('.exact-text')].map((node) => node.textContent)" % VIEW), [command, "5"])
+        text = page.run(VIEW + ".innerText")
+        for said in ("Chế độ quyền: default", "Nội dung yêu cầu, nguyên văn", "42 dòng, %d ký tự" % len(command), "Claude tự mô tả, không phải lệnh: Chỉ " + SCRIPT,
+                     "Hộp thoại trong Claude Code vẫn bấm được, bên nào bấm trước thì tính."):
+            self.assertIn(said, text)
+        self.assertRegex(text, r"Trang giữ yêu cầu này tới \d\d:\d\d\. ")
+        self.assertRegex(text, r"Còn \d+ dòng bên dưới")
+        page.run("document.activeElement.scrollTop = 1e6")
+        page.wait("!%s.querySelector('.exact-more').textContent" % VIEW)
+        self.assertFalse(page.run("Boolean(document.querySelector('main :is(img, b)'))"))
+        self.assertEqual(page.run(BUTTONS), ["Cho phép lần này", "Luôn cho phép…", "Từ chối", "Để tôi bấm trong Claude Code"])
+        page.run("%s.querySelector('.exact').focus()" % VIEW)
+        page.key("Enter")
+        page.key(" ")
+        self.press(page, "Luôn cho phép…")  # only opens what it would do
+        text = page.run(VIEW + ".innerText")
+        for said in ("Bash(npm test *): mọi lệnh bắt đầu bằng npm test, với bất kỳ gì viết sau đó.", "Lưu ở .claude/settings.local.json", "gõ /permissions"):
+            self.assertIn(said, text)
+        self.assertEqual(page.run("document.activeElement.textContent"), "Lưu luật để không bị hỏi lại")
+        self.press(page, "Quay lại")
+        self.assertEqual((page.run("document.activeElement.textContent"), printed), ("Luôn cho phép…", []))
+        scrolled = page.run("%s.querySelector('.exact').scrollTop" % VIEW)
+        self.ask({"text": "Câu khác?"})  # a new state draws nothing of the card anew
+        page.wait("$('badge').textContent === '2'")
+        self.assertEqual(page.run("%s.querySelector('.exact').scrollTop" % VIEW), scrolled)
+        page.run("%s.querySelector('.button.primary').focus()" % VIEW)
+        self.press(page, "Cho phép lần này")
+        page.wait(LIST + ".includes('Đã cho phép lần này')")
+        wait_until(lambda: printed)
+        self.assertEqual(printed, [permissions.hook_output("allow")])
+        self.assertEqual(page.run("[%s, document.activeElement.className]" % TITLE), ["Câu khác?", "ask-head"])
+
+        page.run("$('tab-done').click()")
+        page.wait(ROWS + ".length === 1")
+        self.assertIn("Điều phối xin dùng Bash Cho phép lần này", page.run(ROWS)[0])
+        page.run("document.querySelector('.past-row').click()")
+        details = page.run("document.querySelector('.past-details').innerText")
+        for said in ("Bạn trả lời yêu cầu xin quyền", "Bấm trên trang. Nếu trước đó đã bấm trong Claude Code thì lần bấm ở đó mới có tác dụng."):
+            self.assertIn(said, details)
+
+    def test_a_worker_is_refused_with_the_keyboard_after_a_reload(self):
+        page, shown = self.control_page()
+        page.run("$('approvals').click()")
+        page.wait(SAID + ".startsWith('Đã bật.')")
+        folder = os.path.dirname(self.state)
+        with teamstate.changing(folder) as team:
+            session = teamstate.new_session(id="0a1b2c3d-1111", short_id="0a1b2c3d", pid=os.getpid(), stamp=process_stamp(os.getpid()), background=True)
+            team["workers"] = {"worker-1": teamstate.new_worker(folder=self.root, issue=12, title="Lưu", state=teamstate.WORKING, busy=True,
+                                                                since=time.time(), session=session)}
+        page.wait(WORKERS + "[0]?.startsWith('worker-1')")
+        printed = self.ask_permission("0a1b2c3d-1111")
+        page.wait(TITLE + " === 'worker-1 xin dùng Bash'")
+        self.assertEqual(page.run(WORKERS), ["worker-1 Chờ bạn cho phép một lệnh"])
+        self.reload(page)
+        page.wait(TITLE + " === 'worker-1 xin dùng Bash'")  # it is held for a minute more, and nobody can answer it here
+        self.assertEqual((page.run(BUTTONS), page.run("$('approvals').disabled"), printed), (["Bật điều khiển"], True, []))
+        self.assertIn("Thẻ này chưa bật điều khiển nên chưa trả lời được.", page.run(VIEW + ".innerText"))
+        before = len(shown())
+        self.press(page, "Bật điều khiển")
+        wait_until(lambda: len(shown()) > before)
+        self.helper_tab(shown()[-1])
+        page.wait("pageKey && connection === 'connected'")
+        self.assertEqual(page.run(BUTTONS), ["Cho phép lần này", "Từ chối", "Để tôi bấm trong Claude Code"])
+        page.run("%s.querySelector('.exact').focus()" % VIEW)
+        page.key("Tab")
+        page.key("Tab")
+        self.assertEqual(page.run("document.activeElement.textContent"), "Từ chối")
+        page.key("Enter")
+        page.type('dùng "npm ci"')
+        page.key("Enter")
+        page.type("nhé")
+        self.assertEqual(page.run("document.activeElement.value"), 'dùng "npm ci"\nnhé')  # Enter sends nothing
+        time.sleep(0.45)
+        page.key("Tab")
+        page.key("Enter")
+        page.wait(LIST + ".includes('Đã từ chối')")
+        wait_until(lambda: printed)
+        self.assertEqual(printed, [permissions.hook_output("deny", 'dùng "npm ci"\nnhé')])
 
     def test_a_message_goes_to_claude_and_says_how_far_it_got(self):
         page, shown = self.control_page()

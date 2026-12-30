@@ -106,7 +106,7 @@ class SeparateTest(TwoCase):
         self.assertEqual({project["report"].pop("id") for project in state["projects"]}, {1})
         self.assertTrue(all(project.pop("report")["fields"] for project in state["projects"]))
         self.assertEqual(set(state), {"type", "build", "theme", "history_version", "projects", "questions", "attention",
-                                      "control", "faulty"})
+                                      "permissions", "control", "faulty"})
         self.assertEqual(state["faulty"], [])
         # Whom the user can write to: a window is named by a key, never by the id of its session.
         windows = [project.pop("windows") for project in state["projects"]]

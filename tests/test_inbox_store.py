@@ -728,6 +728,18 @@ class StoreTest(unittest.TestCase):
             self.store.mark_delivered([])
         self.assertEqual([q["id"] for q in self.store.questions], ids[-2:] + [self.store.form()["id"], still_open])
 
+    def test_a_day_of_many_decisions_pushes_no_question_out(self):
+        ids = [self.ask() for _ in range(5)]
+        for question in ids:
+            self.store.resolve(question, "ok")
+        self.store.mark_delivered([])
+        for number in range(250):
+            self.store.note_permission("Điều phối xin dùng Bash", "npm test %d" % number, "Cho phép lần này")
+        self.assertEqual([number for number in ids if any(q["id"] == number for q in self.store.questions)], ids)
+        noted = [q for q in Store(self.folder).questions if q["kind"] == store_module.PERMISSION]
+        self.assertEqual(len(noted), store_module.KEEP_DECISIONS)
+        self.assertEqual((noted[-1]["context"], noted[-1]["answer"]["text"], noted[-1]["delivered"]), ("npm test 249", "Cho phép lần này", True))
+
     def test_what_is_over_last_goes_last(self):
         """What is dropped is what was over the longest time ago. The number of a record says when it was made: a question
         that waited for weeks, a bug report (its number is that of the empty form) and a message that Claude answered

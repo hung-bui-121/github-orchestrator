@@ -47,6 +47,7 @@ INPUTS = {
     "PostToolUse": dict(BASH, tool_response={"stdout": "ok 12 tests", "stderr": "", "interrupted": False}, duration_ms=4187),
     "PostToolUseFailure": dict(BASH, error="Exit code 1\nError: Cannot find module", is_interrupt=False, duration_ms=12),
     "PermissionDenied": dict(BASH, reason="[Irreversible Local Destruction]"),
+    "PermissionRequest": {"tool_name": "Bash", "tool_input": BASH["tool_input"], "permission_suggestions": []},
     "Notification": {"message": "Claude needs your permission", "notification_type": "permission_prompt"},
     "SubagentStart": {"agent_id": "agent-1", "agent_type": "Explore"},
     "SubagentStop": {"agent_id": "agent-1", "agent_type": "Explore", "last_assistant_message": "Tìm thấy 3 chỗ.",
@@ -82,6 +83,7 @@ class EventTest(unittest.TestCase):
             "PostToolUse": ("tool_end", "Bash", "toolu_01ABC", "npm test", 4187, True),
             "PostToolUseFailure": ("tool_failed", "Bash", "toolu_01ABC", "npm test", 12, False),
             "PermissionDenied": ("auto_denied", "Bash", "toolu_01ABC", "npm test", None, False),
+            "PermissionRequest": ("permission_asked", "Bash", None, "npm test", None, None),
             "Notification": ("waiting", None, None, "Claude needs your permission", None, None),
             "SubagentStart": ("subagent_start", None, None, "Explore", None, None),
             "SubagentStop": ("subagent_end", None, None, "Explore", None, None),
@@ -101,6 +103,7 @@ class EventTest(unittest.TestCase):
                                    "Lỗi": "Exit code 1\nError: Cannot find module"},
             "PermissionDenied": {"command": "npm test", "description": "Run test suite",
                                  "Lý do từ chối": "[Irreversible Local Destruction]"},
+            "PermissionRequest": {"command": "npm test", "description": "Run test suite"},
             "Notification": {}, "SubagentStart": {},
             "SubagentStop": {"Câu trả lời cuối": "Tìm thấy 3 chỗ."},
             "Stop": {"Claude trả lời": "Đã xong.\nTóm tắt: …"},
@@ -111,8 +114,12 @@ class EventTest(unittest.TestCase):
         self.assertEqual({event: record["background"] for event, record in records.items() if "background" in record}, {"Stop": 1})
 
     def test_what_is_no_event_of_ours_shows_nothing(self):
-        for event in ("PermissionRequest", "PreCompact", "notify", ""):
+        for event in ("PermissionAnswered", "PreCompact", "notify", ""):
             self.assertIsNone(shaped(event, **BASH))
+
+    def test_the_record_of_a_decision_on_the_page(self):
+        record = hookevents.answered("Bash", None, "Từ chối")
+        self.assertEqual((sorted(record), record["kind"], record["tool"], record["title"]), (KEYS, "permission_answered", "Bash", "Từ chối"))
 
     def test_how_a_session_begins(self):
         titles = [shaped("SessionStart", source=source)["title"] for source in ("startup", "resume", "clear", "compact", None, 7)]

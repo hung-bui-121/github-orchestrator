@@ -4,6 +4,7 @@ An event is whatever a session did, and may hold what no page should show. So ev
 afterwards, a file is never kept as a whole, and nothing of an event is ever part of an error or a log line.
 """
 import functools
+import hashlib
 import json
 import re
 import sys
@@ -13,12 +14,13 @@ from ..secretscan import MASK, SHOWN_RULES, mask
 from .activity import RECORD_BYTES
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied",
-          "Notification", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "SessionEnd")
+          "PermissionRequest", "Notification", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "SessionEnd")
 KINDS = {"SessionStart": "session_start", "UserPromptSubmit": "prompt", "PreToolUse": "tool_start", "PostToolUse": "tool_end",
-         "PostToolUseFailure": "tool_failed", "PermissionDenied": "auto_denied", "Notification": "waiting",
-         "SubagentStart": "subagent_start", "SubagentStop": "subagent_end", "Stop": "turn_end", "StopFailure": "turn_failed",
+         "PostToolUseFailure": "tool_failed", "PermissionDenied": "auto_denied",
+         "PermissionRequest": "permission_asked", "Notification": "waiting", "SubagentStart": "subagent_start", "SubagentStop": "subagent_end", "Stop": "turn_end", "StopFailure": "turn_failed",
          "SessionEnd": "session_end"}
 DROPPED = "dropped"
+PERMISSION_ANSWERED = "permission_answered"  # no event of a hook: the user decided on the page
 
 # (how many characters are kept, how many of them from the end)
 LONG, RESULT, PATH, OTHER, TITLE, NAME = (4000, 1000), (2000, 500), (500, 100), (1000, 200), (200, 0), (100, 0)
@@ -83,6 +85,37 @@ def cut(text, limit, tail):
 def name(text, secrets=()):
     """A name that comes with an event, as it may be shown: masked, spelled, one short line."""
     return _Cleaner(secrets).line(text, NAME)
+
+
+def exact_input(tool, tool_input):
+    """([{"label", "text"}], what Claude says about it itself or None) of the input of a tool call that the user is asked
+    to allow: every key in the order in which it came, nothing masked and nothing cut. For a shell `description` is no
+    part of what runs, so it stands apart; for every other tool it is an input like any other."""
+    said = tool_input.get("description") if tool in SHELLS and isinstance(tool_input.get("description"), str) else None
+    return [{"label": key, "text": value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}
+            for key, value in tool_input.items() if said is None or key != "description"], said
+
+
+def input_bytes(tool_input):
+    """The input of a tool call as bytes that are the same for the same input, however its keys are ordered."""
+    return json.dumps(tool_input, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "surrogatepass")
+
+
+def fingerprint(tool, tool_input):
+    """What stands for exactly this call of a tool: a page sends it back, and only for what it has shown."""
+    return hashlib.sha256(tool.encode("utf-8", "surrogatepass") + b"\n" + input_bytes(tool_input)).hexdigest()
+
+
+def answered(tool, agent, said):
+    """The record of a decision that the user made on the page, as `shape` makes one of an event. `tool`, `agent`: as
+    `name` gives them."""
+    return {"kind": PERMISSION_ANSWERED, "agent": agent, "tool": tool or None, "call": None, "title": said, "detail": [], "ms": None, "ok": None}
+
+
+def masked(text, limits=None, secrets=()):
+    """A text of the user or of a request as it may be written down: masked, spelled and, with `limits`, cut."""
+    text = _Cleaner(secrets).safe(text)
+    return cut(text, *limits)[0] if limits else text
 
 
 def shape(event, data, dropped, secrets=()):
@@ -277,6 +310,10 @@ def _auto_denied(record, data, clean):
     record["detail"] += _said("Lý do từ chối", data, "reason", RESULT, clean)
 
 
+def _permission_asked(record, data, clean):
+    _tool(record, data, clean)
+
+
 def _waiting(record, data, clean):
     record["title"] = clean.line(_text(data, "message")) or "Claude đang chờ bạn cho phép"
 
@@ -306,6 +343,6 @@ def _session_end(record, data, clean):
 
 
 _FILL = {"SessionStart": _session_start, "UserPromptSubmit": _prompt, "PreToolUse": _tool_start, "PostToolUse": _tool_end,
-         "PostToolUseFailure": _tool_failed, "PermissionDenied": _auto_denied, "Notification": _waiting,
-         "SubagentStart": _subagent_start, "SubagentStop": _subagent_end, "Stop": _turn_end, "StopFailure": _turn_failed,
+         "PostToolUseFailure": _tool_failed, "PermissionDenied": _auto_denied, "PermissionRequest": _permission_asked,
+         "Notification": _waiting, "SubagentStart": _subagent_start, "SubagentStop": _subagent_end, "Stop": _turn_end, "StopFailure": _turn_failed,
          "SessionEnd": _session_end}

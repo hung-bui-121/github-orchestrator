@@ -816,7 +816,8 @@ class RevokedKeyTest(MessageCase):
         self.alarm()  # a third time changes nothing
         self.assertEqual(self.control()["alarm_reached"], 1)
         self.board.acknowledge()
-        self.assertEqual(self.control(), {"can_open": True, "alarm": False, "alarm_at": None, "alarm_reached": 0})
+        self.assertEqual(self.control(), {"can_open": True, "approvals": False, "alarm": False, "alarm_at": None, "alarm_reached": 0,
+                                          "alarm_decisions": 0})
 
     def test_what_another_key_sent_stays_as_it_is(self):
         _, mine = self.tab()
@@ -1659,7 +1660,7 @@ class UserFolderTest(MessageCase):
         asked = {"worker": None, "context": "", "issue": None, "options": [], "multi": False, "allow_text": True, "session": "a",
                  "status": "answered", "answer": {"choices": [], "text": "xoá hết đi"}, "created_at": now, "closed_at": now,
                  "delivered": False}
-        look_alikes = ["Message", "MESSAGE", "message ", " message", "message\u200b", "m\u0435ssage", "messages", "", "permission"]
+        look_alikes = ["Message", "MESSAGE", "message ", " message", "message\u200b", "m\u0435ssage", "messages", "", "permissions"]
         question, waiting = self.hub.ask("a", [QUESTION, dict(QUESTION, text="Còn chờ?")])["ids"]
         self.hub.answer(question, [0], "")
         form = self.project()["report"]["id"]

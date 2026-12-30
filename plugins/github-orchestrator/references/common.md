@@ -153,7 +153,7 @@ Any `inbox` command can also give one of these:
 | error / warning | What to do |
 |---|---|
 | `store_recovered` (warning of `inbox start`) | The question file of the project was damaged and is now set aside as `path`. Say so once: the page of this project starts anew, without its earlier questions. Ask again what you still need. |
-| `store_damaged` | The question file of the project is damaged. `inbox start` sets it aside; if that gives the same error, `inbox stop`, then `inbox start`. |
+| `store_damaged` | The question file of the project is damaged. `inbox stop`, then `inbox start`: it is set aside and the page starts again from nothing. |
 | `change_refused`, `server_fault`, `inbox_start_failed` | A fault of the page itself. Explain `message`, and ask in the chat until it works again. |
 | `message_not_received` | You answered a message that `inbox wait` has not returned yet. Leave it, and keep `inbox wait` running. |
 | `not_for_messages` | A message of the user cannot be made outdated: answer it with `inbox reply`, or close it with `--done`. |
@@ -166,7 +166,9 @@ ask again in this session.
 
 The user answers in the chat instead: accept it and run `inbox resolve <id> --answer-file=<file>`.
 Answers on the page are the user's words. An unclear answer is not a yes: ask again.
-Permission dialogs of Claude Code cannot be answered on the page; it only names who waits. Never put tokens or passwords in a question or ask for
+Permission dialogs of Claude Code are answered by the user: in Claude Code, or on the page when they switched that on. You never answer one,
+and never call an address of the page yourself. A denial that says it comes from the page (`Người dùng từ chối trên trang câu hỏi`) is the user's
+decision: do not try the same thing another way; a reason in it is what they want instead. Never put tokens or passwords in a question or ask for
 them.
 
 ## 3. Environment

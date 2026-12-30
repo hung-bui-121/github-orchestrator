@@ -8,9 +8,12 @@ file in the folder of the project, can be written by anybody who can write to th
 which id the page has the project. Before one byte of the event leaves, whoever listens on the port has to prove that it
 holds the key, and the event goes out on that very connection, with a sum that only a holder of the key can make.
 
-It never prints a byte that came over the network. The server answers with a code, the sentences are here, and only the
-hook of `Stop` says one of them, and only when the answer came with the proof for this very event. Whatever else happens,
-it prints nothing and ends with 0: a hook that fails would disturb Claude.
+It prints in two cases only, and only when the answer came with the proof for this very event. To `Stop` the server answers
+with a code, and the sentence for it is here. To `PermissionRequest` it answers with the decision that the user made on the
+page, and that is the one answer whose bytes are printed as they came: the rule and the reason in it are known to nobody
+else. It can be trusted because the proof ties it to this request and to the key, and it has to begin like a decision and
+hold nothing but printable ASCII. Until the user decides, this program waits, while Claude Code shows its own dialog.
+Whatever else happens, it prints nothing and ends with 0: a hook that fails would disturb Claude.
 
 Whatever it does with the event, it reads all of it first: Claude Code is writing it, and must never find that the hook
 has left. So it ends when stdin is closed, and not before.
@@ -30,6 +33,12 @@ MAX_IDS = 20
 CONNECT_SECONDS = 0.3       # the server is on this machine: it answers at once or it is gone
 HELLO_SECONDS = 1           # for the proof; whoever has the port of a server that died may never answer
 REPLY_SECONDS = 5           # for all of it: the proof, sending the event and reading the whole answer, however slowly it comes
+DECISION_EVENT = "PermissionRequest"  # the one event whose answer waits for the user, so it has limits of its own:
+MAX_DECISION = 16 * 1024    # headers and body
+DECISION_SECONDS = 1560     # longer than the server holds a request (1500), shorter than the timeout in hooks.json (1800)
+DECISIONS = (b'{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"',
+             b'{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny"')
+PRINTABLE = frozenset(range(0x20, 0x7f))
 # Nothing else may stand in a header: the token and the ids are made of these.
 PLAIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
 HEX = frozenset("0123456789abcdef")
@@ -164,11 +173,11 @@ def greeted(connection, port, key, until):
         reply += chunk
 
 
-def answered(connection, until):
-    """All that the other side says before it closes, or b"" when that is more than an answer can be or takes too long."""
+def answered(connection, until, most):
+    """All that the other side says before it closes, or b"" when that is more than `most` bytes or takes too long."""
     reply = b""
-    while len(reply) <= MAX_REPLY:
-        chunk = receive(connection, until, MAX_REPLY + 1 - len(reply))
+    while len(reply) <= most:
+        chunk = receive(connection, until, most + 1 - len(reply))
         if not chunk:
             return reply if until > time.monotonic() else b""
         reply += chunk
@@ -191,7 +200,8 @@ def exchange(port, token, key, event, project, session, pid, dropped, body):
         request = "POST /api/hook HTTP/1.1\r\n" + "".join("%s: %s\r\n" % header for header in headers) + "\r\n"
         connection.settimeout(max(started + REPLY_SECONDS - time.monotonic(), 0.001))
         connection.sendall(request.encode("ascii") + body)
-        status, proof, length, code = parts(answered(connection, started + REPLY_SECONDS))
+        seconds, most = (DECISION_SECONDS, MAX_DECISION) if event == DECISION_EVENT else (REPLY_SECONDS, MAX_REPLY)
+        status, proof, length, code = parts(answered(connection, started + seconds, most))
         whole = length == len(code)  # half an answer is none
         right = proved(proof, reply_proof(key, nonce, "POST", "/api/hook", event, body, 200, code))
         return code if whole and status == b"200" and right else b""
@@ -225,6 +235,11 @@ def sentence(code):
     return BLOCK % (NUDGE_TO_CLOSE % ", ".join(str(number) for number in numbers))
 
 
+def decision(code):
+    """What the hook of `PermissionRequest` prints: the answer of the server when it is a decision, byte for byte."""
+    return code if code.startswith(DECISIONS) and PRINTABLE.issuperset(code) else b""
+
+
 def drain():
     """Read what is left of the event, and throw it away."""
     while sys.stdin.buffer.read(1 << 16):
@@ -245,14 +260,18 @@ def main(pointer, event):
     session, pid = (value if plain(value) else "" for value in map(os.environ.get, ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID"), ("", "")))
     body = sys.stdin.buffer.read(MAX_BODY + 1)
     dropped = "1" if len(body) > MAX_BODY else ""
-    silent = event != "Stop" or bool(dropped) or goes_on(body)  # of an event that was not read to its end nothing is known
+    silent = bool(dropped) or (event == "Stop" and goes_on(body))  # of an event that was not read to its end nothing is known
     if dropped:
         body = b""
         drain()  # before the connection: whoever writes the event must not wait for the server
     code = exchange(port, token, key, event, project, session, pid, dropped, body)  # also when nothing will be said: the server gets the event
-    said = "" if silent else sentence(code)
+    said = b""
+    if event == "Stop" and not silent:
+        said = sentence(code).encode("ascii")
+    elif event == DECISION_EVENT and not silent:
+        said = decision(code)
     if said:
-        sys.stdout.buffer.write(said.encode("ascii"))
+        sys.stdout.buffer.write(said)
         sys.stdout.buffer.flush()
 
 

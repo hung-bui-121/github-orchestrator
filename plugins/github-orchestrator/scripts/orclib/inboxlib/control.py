@@ -1,4 +1,4 @@
-"""Which browser tabs may act for the user: send Claude a message today, answer a permission request later.
+"""Which browser tabs may act for the user: send Claude a message, answer a permission request.
 
 The token in server.json is on disk, where every session of the project can read it, so it proves nothing about who is
 asking. A page key is made here, kept in memory only, and given once to the tab that brings a control ticket. The server
@@ -12,6 +12,8 @@ import hashlib
 import hmac
 import secrets
 
+from ..core import OrcError
+
 CONTROL_TICKET_SECONDS = 60   # the server opens the browser itself, so the ticket is used within moments
 KEY_GRACE_SECONDS = 60        # a key without a live stream for longer is forgotten
 REUSE_MEMORY_SECONDS = 600    # how long a used control ticket is remembered (as a SHA-256), to notice a second use
@@ -20,6 +22,12 @@ TICKET_PREFIX = "c."          # tells a control ticket from the ticket of a page
 
 def _digest(text):
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+def control_required():
+    """One error for everything that is missing, so that nobody learns which part was right."""
+    return OrcError("control_required", "Thẻ trình duyệt này chưa được bật điều khiển. Hãy bấm \"Bật điều khiển\" trên trang rồi "
+                                        "thử lại.")
 
 
 class Control:

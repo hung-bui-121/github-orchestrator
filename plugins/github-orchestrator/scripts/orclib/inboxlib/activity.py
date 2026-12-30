@@ -146,7 +146,7 @@ class Activity:
             entry.state, entry.background = IDLE, background
         elif kind == "session_end":
             entry.state, entry.background = ENDED, 0
-        elif kind == "waiting":
+        elif kind in ("waiting", "permission_asked"):
             entry.state, entry.background = WAITING, 0
         elif kind == "session_start":
             # In the middle of a turn after a compaction: only a session that was over begins anew.

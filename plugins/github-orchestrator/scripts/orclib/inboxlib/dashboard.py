@@ -14,10 +14,11 @@ import time
 import traceback
 
 from ..core import OrcError
-from . import browser, history
+from . import browser, history, permissions
 from .activity import Activity
-from .control import TICKET_PREFIX, Control
-from .hub import TICK_SECONDS, Hub
+from .approvals import MAX_ASKS, MAX_HELD
+from .control import TICKET_PREFIX, Control, control_required
+from .hub import NO_ROOM, TICK_SECONDS, Hub
 from .runfiles import Claim, locked
 from .sessions import Sessions, process_stamp
 from .store import Saved, Store
@@ -39,6 +40,7 @@ ACTIVITY_LINE_EVENTS = 200  # so many records of what the sessions did go into o
 SLOW_SECONDS = 5 * 60       # how long a project that was too slow is left out
 _PROJECT_ID = re.compile(r"[0-9a-f]{12}")
 FAULT_MARK = "A fault of the question page"  # how such a line of the log begins
+PLUGIN_FOLDER = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 
 
 def _in_background(work, *args):
@@ -75,6 +77,8 @@ class Dashboard:
         self.revoked_keys = set()           # `key_id` of every key that was taken away because its ticket came twice
         self.alarm_since = None             # when that last happened, as the pages are told
         self.alarm_reached = 0              # how many messages of such keys Claude had by then; until the user has read it
+        self.allowed_with = {}              # `key_id` -> how many permission requests that key allowed: in memory only
+        self.alarm_decisions = 0            # so many of them by keys that were taken away; until the user has read it
         self.folder = folder    # of the user: the messages of every project are kept here, see store.Saved
         self.settings, self.known = Settings(folder), KnownProjects(folder, now)
         self.address = {}       # what commands need to reach this server; set by server.Server
@@ -249,20 +253,42 @@ class Dashboard:
             self._settle()
         self._hand_back()
 
-    def hook(self, project, event, session, pid, data, dropped):
-        """One event of a Claude Code hook, see Hub.hook; returns the code for the hook. Never waits for a project and
-        says nothing about one that is not open: a hook must not hold Claude up."""
+    def hook(self, project, event, session, pid, data, dropped, gone=lambda: False):
+        """One event of a Claude Code hook, see Hub.hook; returns what the hook is answered. Never waits for a project and
+        says nothing about one that is not open: a hook must not hold Claude up. Only a permission request that the user
+        can decide on the page waits, for him, while Claude Code asks him too. `gone()`: that hook has left."""
         with self.changed:
             hub = None if self.stopping else self.hubs.get(project)
-            secrets = [self.address.get("token", ""), self.hook_key, *self.control.secrets(), *self.tickets]
+            secrets = self._secrets()
         if hub is None:
             return b""
-        reply = hub.hook(event, session, pid, data, dropped, secrets)
+        reply = hub.hook(event, session, pid, data, dropped, secrets, gone, self._refusal, self.own_names())
         if event == "SessionEnd":
             with self.changed:
                 self._settle()
             self._hand_back()
         return reply
+
+    def own_names(self):
+        """What names this server and this plugin in a command: a request that has one of them is not decided on the page.
+        The folders without their drive, which a shell on Windows writes in another way."""
+        folders = [os.path.dirname(self.folder) if os.path.basename(self.folder) == "inbox" else self.folder, PLUGIN_FOLDER]
+        return ["%s:%s" % (host, self.address.get("port")) for host in ("127.0.0.1", "localhost")] \
+            + [os.path.splitdrive(folder)[1] for folder in folders]
+
+    def _refusal(self, starting):
+        """Why a permission request cannot be decided on the page right now, or None. `starting`: it has just come and is
+        not held yet. Called with the lock held."""
+        if starting and sum(len(hub.approvals.items) for hub in self.hubs.values()) >= MAX_ASKS:
+            return NO_ROOM
+        if not self.settings.approvals:
+            return permissions.APPROVALS_OFF
+        self._let_closed_pages_go()
+        if not self.control.any_armed():
+            return permissions.NOT_ARMED
+        if starting and sum(len(hub.approvals.held()) for hub in self.hubs.values()) >= MAX_HELD:
+            return permissions.TOO_MANY
+        return None
 
     def _keep(self, project, actor, facts, record):
         """Called with the lock held. The state of the pages does not change: their streams send the record by itself."""
@@ -402,6 +428,39 @@ class Dashboard:
             self._publish()
             return {"saved": saved}
 
+    def set_approvals(self, on):
+        """The switch of an armed page: whether permission requests can be decided on the page at all. It counts at once,
+        and what is held when it goes off is Claude Code's again."""
+        if not isinstance(on, bool):
+            raise OrcError("bad_request", "`on` phải là true hoặc false.")
+        with self.changed:
+            self._require_running()
+            saved = self.settings.save(approvals=on)
+            if not on:
+                self._give_back_permissions(permissions.APPROVALS_OFF)
+            self._publish()
+            return {"saved": saved}
+
+    def _give_back_permissions(self, reason):
+        """Called with the lock held; the caller publishes, which wakes the hooks that wait."""
+        for hub in self.hubs.values():
+            hub.give_back_permissions(reason)
+
+    def answer_permission(self, project, ask_id, fingerprint, decision, message, key):
+        """What the user pressed on an armed page. The key is looked at again in the moment of the decision: it may have
+        been taken away since the request was let in."""
+        hub = self.hub(project)
+        with self.changed:
+            if not self.control.is_armed(key):
+                raise control_required()
+            entry = hub.answer_permission(ask_id, fingerprint, decision, message)
+            if decision in (permissions.ALLOW, permissions.ALWAYS):
+                key_id = self.control.key_id(key)
+                self.allowed_with[key_id] = self.allowed_with.get(key_id, 0) + 1
+            secrets_now = self._secrets()
+        if entry:  # the hook has its answer: the history can wait for a slow drive, and nothing depends on it
+            self.background(hub.note_permission, entry, secrets_now)
+
     def expect_pages(self):
         """Taking over from another server: its pages connect again by themselves, so do not open one right away."""
         with self.changed:
@@ -431,6 +490,8 @@ class Dashboard:
             if revoked:
                 self.revoked_keys.update(revoked)
                 self.alarm_since = self.now()
+                self.alarm_decisions += sum(self.allowed_with.pop(key_id, 0) for key_id in revoked)
+                self._give_back_permissions(permissions.NOT_ARMED)
                 barred = self._bar_revoked()
                 self._publish()  # every page says that the code was used twice
         if revoked:
@@ -459,7 +520,7 @@ class Dashboard:
         program that stole a code must not be able to wipe the trace."""
         with self.changed:
             self.control.acknowledge()
-            self.alarm_since, self.alarm_reached = None, 0
+            self.alarm_since, self.alarm_reached, self.alarm_decisions = None, 0, 0
             self._publish()
 
     def send_message(self, project, text, window, key, send_id=""):
@@ -494,6 +555,7 @@ class Dashboard:
         """No page may act for the user any more, until one is armed again."""
         with self.changed:
             self.control.lock()
+            self._give_back_permissions(permissions.NOT_ARMED)
             self._publish()
 
     def open_control_page(self):
@@ -650,7 +712,7 @@ class Dashboard:
 
     def _state(self):
         """`faulty`: the projects that are open and are not in this line, because building their part failed."""
-        projects, questions, attention, faulty = [], [], [], []
+        projects, questions, attention, asks, faulty = [], [], [], [], []
         known = {entry["id"]: shown(entry) for entry in self.known.newest_first()}
         for project, hub in sorted(self.hubs.items(), key=lambda pair: (known[pair[0]]["name"].casefold(), pair[0])):
             try:
@@ -667,12 +729,14 @@ class Dashboard:
             projects.append(part[0])
             questions += part[1]
             attention += part[2]
+            asks += part[3]
         return {"type": "state", "build": self.build, "theme": self.settings.theme, "history_version": self.history_version,
                 "faulty": faulty,
                 "projects": projects, "questions": sorted(questions, key=lambda item: item["created_at"]),
                 "attention": sorted(attention, key=lambda item: item["since"]),
-                "control": {"can_open": self.can_open, "alarm": self.control.alarm_at is not None,
-                            "alarm_at": self.alarm_since, "alarm_reached": self.alarm_reached}}
+                "permissions": sorted(asks, key=lambda item: item["asked_at"]),
+                "control": {"can_open": self.can_open, "approvals": self.settings.approvals, "alarm": self.control.alarm_at is not None,
+                            "alarm_at": self.alarm_since, "alarm_reached": self.alarm_reached, "alarm_decisions": self.alarm_decisions}}
 
     # --- life of the server ---
 
@@ -787,6 +851,10 @@ class Dashboard:
                 self.changed.notify_all()
 
     # --- helpers, called with the lock held ---
+
+    def _secrets(self):
+        """What the server itself has to keep out of every text."""
+        return [self.address.get("token", ""), self.hook_key, *self.control.secrets(), *self.tickets]
 
     def _require_running(self):
         if self.stopping:

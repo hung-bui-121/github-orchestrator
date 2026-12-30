@@ -93,6 +93,9 @@ body {
 .dot { width: 0.625rem; height: 0.625rem; border-radius: 0.125rem; background: #41cf90; }
 .connection:not([data-state="connected"]) .dot { background: none; border: 0.125rem solid #ffbe1a; }
 .notification-note { font-size: 0.875rem; color: #d5dfe5; }
+.approvals { display: flex; gap: 0.5rem; align-items: center; min-height: 2.25rem; font-size: 0.875rem; cursor: pointer; }
+.approvals input { flex: none; width: 1.125rem; height: 1.125rem; margin: 0; accent-color: var(--signal); cursor: inherit; }
+.approvals:has(:disabled) { color: #a6b4be; cursor: not-allowed; }
 .theme { display: flex; border: 0.0625rem solid #5e707d; border-radius: var(--radius); }
 .theme label { position: relative; display: flex; gap: 0.375rem; align-items: center; min-height: 2.25rem; padding: 0 0.625rem; font-size: 0.875rem; cursor: pointer; }
 .theme input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
@@ -254,6 +257,26 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
   padding: 0.4375rem 0.75rem; border: 0.0625rem solid var(--control); border-radius: var(--radius); background: var(--well);
   font: 0.9375rem/1.55 Consolas, ui-monospace, Menlo, monospace; user-select: all;
 }
+/* a permission: every letter of what is asked, so that neither a long line nor a script from right to left hides any of it */
+.exact-title { margin-top: 0.75rem; font-size: 0.9375rem; font-weight: 600; }
+.exact {
+  max-height: 24rem; margin-top: 0.375rem; padding: 0.625rem 0.875rem; overflow: auto; border: 0.0625rem solid var(--control); border-radius: var(--radius);
+  background: var(--well); font-size: 0.9375rem; line-height: 1.5rem;
+}
+.exact-text, .exact-label strong, .rule code {
+  white-space: break-spaces; overflow-wrap: anywhere; direction: ltr; unicode-bidi: bidi-override; font: 0.9375rem/1.5rem Consolas, ui-monospace, Menlo, monospace;
+}
+.exact-text { margin: 0; }
+.exact-text + .exact-label { margin-top: 0.75rem; padding-top: 0.5rem; border-top: 0.0625rem solid var(--rule); }
+.exact-label strong { font-weight: 600; }
+.exact-more { min-height: 1.375rem; }
+.exact-more:empty { display: block; }
+.grant { max-width: 44rem; margin-block: 0.75rem; }
+.grant > * + * { margin-top: 0.625rem; }
+.grant-line { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+.grant-line + .grant-line { margin-top: 1.25rem; }
+.grant-frame { padding: 0.75rem 0.875rem; border: 0.0625rem solid var(--rule); border-left: 0.375rem solid var(--signal); border-radius: var(--radius); }
+.grant-frame h4 { font-weight: 600; }
 .elsewhere { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 1rem; padding: 0.75rem 1rem; background: var(--sheet); border-radius: var(--radius); }
 .elsewhere p { flex: 1 1 14rem; }
 
@@ -511,13 +534,13 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
 }
 @media (max-width: 47.99rem) {
   .sign-inner { flex-direction: column-reverse; padding: 0; }
-  .tools { justify-content: flex-end; padding: 0.375rem 0.75rem 0; }
+  .tools { flex-wrap: wrap; justify-content: flex-end; padding: 0.375rem 0.75rem 0; }
   .connection { flex: 1; }
   [data-view="message"] h1 { align-self: flex-start; padding: 0.5rem 0.75rem; }
   [data-view="message"] .banner { margin: 2rem 0.75rem 0; }
   .tab { flex: 1 1 auto; justify-content: center; padding-inline: 0.625rem; font-size: 1.0625rem; }
   .band-text { flex-direction: column; }
-  .actions-line .button, .buttons .button, .elsewhere .button { width: 100%; }
+  .actions-line .button, .buttons .button, .elsewhere .button, .grant-line .button { width: 100%; }
   .option kbd { display: none; }
   .upload { grid-template-columns: 5.5rem 1fr; }
   .upload .button { grid-column: 2; justify-self: start; }
@@ -650,6 +673,7 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
       <p id="connection" class="connection" data-state="connecting"><span class="dot"></span><span id="connection-text">Đang kết nối…</span></p>
       <button id="allow-notifications" class="button notify" type="button" hidden aria-label="Bật thông báo trên máy tính" title="Bật thông báo trên máy tính"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg><span class="notify-text">Bật thông báo</span></button>
       <p id="notification-note" class="notification-note" role="status" hidden></p>
+      <label id="approvals-label" class="approvals"><input id="approvals" type="checkbox" disabled><span>Duyệt quyền trên trang</span></label>
       <fieldset class="theme"><legend class="sr-only">Màu trang</legend>
         <label title="Sáng"><input type="radio" name="theme" value="light"><svg class="icon" aria-hidden="true"><use href="#i-light"/></svg><span>Sáng</span></label>
         <label title="Tối"><input type="radio" name="theme" value="dark"><svg class="icon" aria-hidden="true"><use href="#i-dark"/></svg><span>Tối</span></label>
@@ -832,6 +856,9 @@ const OTHER = "other";
 const DESK = "desk";     // the parts of a project: what its orchestrator asks, its bug form,
 const REPORT = "report";
 const VERIFY = "verify"; // and, where fixed bugs wait for whoever reported them, those of this user
+const PERMISSION = "permission"; // what Claude Code asks the user to allow; in the history: what he decided about it on the page
+const MAX_REASON = 500;  // to a refusal; the server says the same
+const PRESS_GUARD_MS = 400; // a second click that was meant for what stood here a moment ago decides nothing
 const MESSAGE = "message"; // what the user wrote to the orchestrator: no card, it waits for Claude and not for the user
 const STOP_LOOKS = { [DESK]: "question", [REPORT]: "report", [VERIFY]: "check" }; // the pictogram of each part
 const THEMES = ["light", "dark", "auto"];
@@ -901,7 +928,26 @@ const OUTCOMES = {
   outdated: "Câu này không còn cần trả lời",
   closed: "Dự án của câu này đã đóng trên trang",
   left: "Phần viết dở từ trước khi trang được tải lại",
+  allowed: "Đã cho phép lần này",
+  always: "Đã lưu luật và cho phép",
+  denied: "Đã từ chối",
+  answered: "Yêu cầu này đã được trả lời trong Claude Code, hoặc phiên đã đi tiếp",
 };
+/** Those that the user brought about here: the next one opens after them. */
+const DONE_HERE = ["sent", "seen", "allowed", "always", "denied"];
+/** Why a permission cannot be given on the page. */
+const PERMISSION_REASONS = {
+  not_answerable: "Trang không trả lời thay được loại yêu cầu này.",
+  too_long: "Nội dung dài hơn 32 KB nên trang không hiện hết được.",
+  hidden_characters: "Nội dung có ký tự ẩn hoặc ký tự điều khiển nên trang không hiện đúng được.",
+  touches_control: "Yêu cầu này đụng tới trang câu hỏi, hoặc tới cấu hình, quyền, hook của Claude Code.",
+  approvals_off: "Duyệt quyền trên trang đang tắt lúc yêu cầu này tới, hoặc vừa được tắt.",
+  not_armed: "Không có thẻ nào bật điều khiển lúc yêu cầu này tới, hoặc thẻ đó đã đóng.",
+  too_many: "Trang đang giữ nhiều yêu cầu quá, nên yêu cầu này không giữ được.",
+  released: "Bạn đã trả yêu cầu này về Claude Code.",
+  expired: "Đã quá 25 phút nên yêu cầu này trở về Claude Code.",
+};
+const DECIDED_TEXT = "Bấm trên trang. Nếu trước đó đã bấm trong Claude Code thì lần bấm ở đó mới có tác dụng.";
 const REPORT_OUTCOMES = { sent: "Đã gửi cho điều phối", elsewhere: "Phiếu này đã được gửi ở nơi khác",
   closed: "Phiếu này chưa được gửi, vì dự án đã đóng" };
 const SEVERITY_TEXT = { critical: "Nghiêm trọng", major: "Lớn", minor: "Nhỏ" };
@@ -921,7 +967,8 @@ const SILENT_TEXT = "Phiên này không gửi hoạt động (bản plugin cũ, 
 const QUIET_TEXT = "Có thể lượt đã bị dừng bằng Esc, hoặc một lệnh đang chạy rất lâu.";
 /** The kind of a line of the timeline; a call of a tool is named by the tool and by how far it is. */
 const EVENT_KIND_TEXT = { session_start: "Phiên", session_end: "Phiên", prompt: "Bạn gõ", waiting: "Chờ cho phép",
-  subagent_start: "Subagent bắt đầu", subagent_end: "Subagent xong", turn_end: "Cuối lượt", turn_failed: "Lượt hỏng", dropped: "Không nhận" };
+  subagent_start: "Subagent bắt đầu", subagent_end: "Subagent xong", turn_end: "Cuối lượt", turn_failed: "Lượt hỏng", dropped: "Không nhận",
+  permission_asked: "Xin quyền", permission_answered: "Bạn trả lời trên trang" };
 const CALL_ENDS = ["tool_end", "tool_failed", "auto_denied"];
 const TURN_ENDS = ["turn_end", "turn_failed", "session_end"];
 const CALL_STATE_TEXT = { tool_start: "đang chạy", tool_end: "xong", tool_failed: "lỗi", auto_denied: "bị chế độ tự động từ chối",
@@ -966,7 +1013,7 @@ const isOffline = () => connection in BANNERS;
 
 /** Every project counts its questions from 1. A reminder gets a new number after a restart, so its time belongs to it. */
 function keyOf(item) {
-  return item.project + "-" + (item.text === undefined ? `reminder-${item.id}-${item.since}` : item.id);
+  return item.project + "-" + (item.text !== undefined ? item.id : item.kind === PERMISSION ? "permission-" + item.id : `reminder-${item.id}-${item.since}`);
 }
 
 const isOnPage = (project) => snapshot.projects.some((known) => known.id === project.id);
@@ -1796,12 +1843,12 @@ function createRun(holds, repository) {
 
 /* ---------- questions, reminders, bug forms ---------- */
 
-const createCard = (item) => item.text === undefined ? createReminder(item) : createQuestion(item);
+const createCard = (item) => item.text !== undefined ? createQuestion(item) : item.kind === PERMISSION ? createPermission(item) : createReminder(item);
 
 /** What all of them have in common. `heading` takes the focus, `body` holds what is asked. */
 function createBase(item, title, root, heading, body) {
-  return { key: keyOf(item), item, title, root, heading, body, project: projectOf(item.project), phase: "open", isReminder: false, isReport: false,
-    isExpanded: false, isNew: false, isStarted: false, number: 0, unsent: "", files: null, open() {}, refresh() {}, release() {}, setFields() {} };
+  return { focusOn() { return this.heading; }, key: keyOf(item), item, title, root, heading, body, project: projectOf(item.project), phase: "open", isReminder: false, isReport: false,
+    isPermission: false, isExpanded: false, isNew: false, isStarted: false, number: 0, changedAt: 0, unsent: "", files: null, open() {}, refresh() {}, release() {}, setFields() {} };
 }
 
 /** A line in the list of a project that opens in place. */
@@ -1826,11 +1873,11 @@ function createRow(item, title) {
     if (card.isExpanded) focusCard(card); // and what just opened comes into sight
   });
   card.refreshHead = () => {
-    const source = item.worker ? `từ worker #${item.worker}` : item.issue ? `issue #${item.issue}` : card.isReminder ? "nhắc xin quyền" : "";
+    const source = item.worker ? `từ worker #${item.worker}` : item.issue ? `issue #${item.issue}` : card.isPermission ? "xin quyền" : card.isReminder ? "nhắc xin quyền" : "";
     number.textContent = card.number;
     isNew.hidden = !card.isNew;
     dot.hidden = !isWaiting(card) || isOffline();
-    from.textContent = [source, windowText(item)].filter(Boolean).join(" · ");
+    from.textContent = [source, windowText(card.item)].filter(Boolean).join(" · ");
   };
   return card;
 }
@@ -1870,6 +1917,18 @@ function createReminder(item) {
   const command = attachCommand(item);
   const card = createRow(item, command ? `${worker} đang chờ bạn cho phép một lệnh`
     : `Mở cửa sổ ${worker ? `của ${worker}` : `Claude Code của dự án ${projectLabel(projectOf(item.project))}`} và bấm cho phép`);
+  card.isReminder = true;
+  card.refresh = card.refreshHead;
+  card.body.append(el("p", { className: "context", textContent: command
+    ? `${worker} chạy nền nên không có cửa sổ riêng, và trang này không bấm thay được. Hãy mở một cửa sổ dòng lệnh (terminal), dán lệnh dưới đây, đọc yêu cầu rồi chọn cho phép hoặc từ chối.`
+    : `${worker || "Claude"} muốn làm một việc cần bạn đồng ý. Trang này không bấm thay được: hãy đọc yêu cầu trong Claude Code rồi chọn cho phép hoặc từ chối ở đó.` }),
+  command ? createCommand(command) : item.folder && item.folder !== projectOf(item.project).folder.split("/").pop() ? el("p", { className: "context", textContent: "Thư mục đang mở: " + item.folder }) : "",
+  createSeen(card));
+  return card;
+}
+
+/** The button "Đã xem" of what the page cannot answer itself. */
+function createSeen(card) {
   const dismiss = el("button", { type: "button", className: "button primary", textContent: "Đã xem" });
   const error = el("p", { className: "error", role: "alert" });
   dismiss.addEventListener("click", async () => {
@@ -1877,7 +1936,7 @@ function createReminder(item) {
     dismiss.disabled = true;
     card.phase = "sending";
     try {
-      await post("dismiss", { project: item.project, id: item.id });
+      await post("dismiss", { project: card.item.project, id: card.item.id });
       if (isOpen(card)) finish(card, "seen"); // otherwise the stream was faster than the reply
     } catch {
       card.phase = "open";
@@ -1886,14 +1945,155 @@ function createReminder(item) {
       dismiss.focus();
     }
   });
-  card.isReminder = true;
-  card.refresh = card.refreshHead;
-  card.body.append(el("p", { className: "context", textContent: command
-    ? `${worker} chạy nền nên không có cửa sổ riêng, và trang này không bấm thay được. Hãy mở một cửa sổ dòng lệnh (terminal), dán lệnh dưới đây, đọc yêu cầu rồi chọn cho phép hoặc từ chối.`
-    : `${worker || "Claude"} muốn làm một việc cần bạn đồng ý. Trang này không bấm thay được: hãy đọc yêu cầu trong Claude Code rồi chọn cho phép hoặc từ chối ở đó.` }),
-  command ? createCommand(command) : item.folder && item.folder !== projectOf(item.project).folder.split("/").pop() ? el("p", { className: "context", textContent: "Thư mục đang mở: " + item.folder }) : "",
-  el("div", { className: "actions" }, el("div", { className: "actions-line" }, dismiss, el("div", { className: "messages" }, error))));
-  return card;
+  return el("div", { className: "actions" }, el("div", { className: "actions-line" }, dismiss, el("div", { className: "messages" }, error)));
+}
+
+const permissionTitle = ({ worker_name, window, tool, agent }) => (worker_name || "Claude" + (window ? ` (cửa sổ ${window})` : "")) +
+  ` xin dùng ${tool}` + (agent ? ` (subagent ${agent})` : "");
+
+/** All of what is asked, letter by letter, in a box that scrolls and takes the focus, and how much of it is still below. */
+function createExact(key, parts) {
+  const title = el("p", { id: "exact-" + key, className: "exact-title", textContent: "Nội dung yêu cầu, nguyên văn" });
+  const box = el("div", { className: "exact", tabIndex: 0, role: "region" }, ...parts.flatMap(({ label, text }) => [
+    el("p", { className: "exact-label" }, el("strong", { textContent: label }),
+      el("span", { className: "hint", textContent: ` · ${text.split("\n").length} dòng, ${[...text].length} ký tự` })),
+    el("pre", { className: "exact-text", textContent: text })]), parts.length ? null : el("p", { className: "hint", textContent: "Yêu cầu này không kèm nội dung nào." }));
+  const more = el("p", { className: "hint exact-more" });
+  const measure = () => {
+    const left = box.scrollHeight - box.clientHeight - box.scrollTop;
+    const lines = Math.round(left / parseFloat(getComputedStyle(box).lineHeight));
+    more.textContent = left > 1 ? `Còn ${Math.max(1, lines)} dòng bên dưới` : "";
+  };
+  box.setAttribute("aria-labelledby", title.id);
+  box.addEventListener("scroll", measure, { passive: true });
+  new ResizeObserver(measure).observe(box);
+  return { box, nodes: [title, box, more] };
+}
+
+/** What a rule allows, in words. */
+function describeRule({ text, reach, prefix }) {
+  const code = (value) => el("code", { textContent: value });
+  const allowed = reach === "exact" ? ["chỉ đúng lệnh này"]
+    : reach === "prefix" ? ["mọi lệnh bắt đầu bằng ", code(prefix), ", với bất kỳ gì viết sau đó"]
+    : reach === "site" ? ["mọi trang của ", code(prefix)]
+    : [text === "WebSearch" ? "mọi lần tìm trên web" : "mọi lần dùng công cụ này của MCP server, với mọi nội dung"];
+  return el("li", { className: "rule" }, code(text), ": ", ...allowed, ".");
+}
+
+const ruleReach = ({ saved_for, worker_name, folder }) => saved_for !== "folder"
+  ? "Lưu ở .claude/settings.local.json của dự án. Theo tài liệu của Claude Code, mọi phiên của dự án trên máy này được hưởng, kể cả worker."
+  : worker_name ? `Lưu ở .claude/settings.local.json trong thư mục của ${worker_name}. Chỉ ${worker_name} được hưởng.`
+  : `Lưu ở .claude/settings.local.json của thư mục ${folder}. Các phiên Claude Code mở ở thư mục đó được hưởng, worker thì không.`;
+
+/** What Claude Code asks the user to allow. As long as the server holds it (`offer`) a tab with a key can decide; else it
+    can only be read. There is no form and no button that Enter would press by itself. */
+function createPermission(item) {
+  const { fingerprint } = item; // of what is drawn here: a decision is about nothing else
+  const card = createRow(item, permissionTitle(item));
+  const exact = item.parts && createExact(card.key, item.parts);
+  const button = (textContent, press, className = "button") => {
+    const node = el("button", { type: "button", className, textContent });
+    node.addEventListener("click", press);
+    return node;
+  };
+  let view = "ask"; // or "always", "deny"
+  const turnTo = (next, target) => {
+    view = next;
+    card.changedAt = performance.now();
+    error.textContent = "";
+    refresh();
+    target.focus({ preventScroll: true });
+    target.closest(".grant").scrollIntoView({ block: "nearest" });
+  };
+
+  const allow = button("Cho phép lần này", () => decide("allow", "allowed"), "button primary");
+  const always = button("Luôn cho phép…", () => turnTo("always", frameTitle));
+  const refuse = button("Từ chối", () => turnTo("deny", reason));
+  const ask = el("div", { className: "grant" }, el("div", { className: "grant-line" }, allow, item.rules.length ? always : null),
+    el("div", { className: "grant-line" }, refuse, button("Để tôi bấm trong Claude Code", () => decide("release"), "go-to")));
+
+  const frameTitle = el("h4", { tabIndex: -1, textContent: "Lưu luật để không bị hỏi lại" });
+  const frame = el("section", { className: "grant-frame grant" }, frameTitle, el("p", { textContent: "Claude Code sẽ ghi các luật này, đúng như dưới đây:" }),
+    el("ul", {}, ...item.rules.map(describeRule)), el("p", { textContent: ruleReach(item) }),
+    el("p", { className: "hint", textContent: "Gỡ luật: gõ /permissions trong Claude Code, hoặc xóa dòng đó trong .claude/settings.local.json." }),
+    el("div", { className: "grant-line" }, button("Lưu luật và cho phép", () => decide("always", "always"), "button primary"),
+      button("Quay lại", () => turnTo("ask", always))));
+
+  const reason = el("textarea", { id: "reason-" + card.key, rows: 2, maxLength: MAX_REASON });
+  const refusing = el("div", { className: "grant" }, el("div", { className: "field" },
+    el("label", { htmlFor: reason.id, textContent: "Lý do gửi cho Claude (không bắt buộc)" }), reason),
+  el("div", { className: "grant-line" }, button("Gửi từ chối", () => decide("deny", "denied")), button("Quay lại", () => turnTo("ask", refuse))));
+
+  const armText = el("p");
+  const arm = button("", askForKey);
+  const armNote = el("p", { className: "hint", role: "status" });
+  const unarmed = el("div", { className: "grant" }, armText, arm, armNote);
+
+  const why = el("p", { className: "context", role: "status" });
+  const command = attachCommand(item);
+  const readOnly = el("div", {}, command ? createCommand(command) : null, createSeen(card));
+
+  const until = el("p", { className: "context hint" });
+  const sending = el("p", { className: "hint", role: "status" });
+  const error = el("p", { className: "error", role: "alert" });
+  const controls = el("div", {}, why, until, ask, frame, refusing, unarmed, readOnly);
+  card.body.append(el("p", { className: "hint", textContent: `Thư mục: ${item.folder || "không rõ"} · Chế độ quyền: ${item.mode || "không rõ"}` }),
+    ...(exact ? exact.nodes : []),
+    ...(item.described ? [el("p", { className: "context hint", textContent: "Claude tự mô tả, không phải lệnh: " + item.described })] : []),
+    controls, el("div", { className: "messages" }, sending, error));
+
+  function refresh() {
+    const { offer, expires_at, reason: code } = card.item;
+    const canDecide = offer && Boolean(pageKey);
+    const isSending = card.phase === "sending";
+    const focused = controls.contains(document.activeElement) ? document.activeElement : null;
+    card.title = permissionTitle(card.item); // a second session makes the first one "cửa sổ 1"
+    card.heading.querySelector(".ask-title").textContent = card.title;
+    card.refreshHead();
+    until.hidden = !offer;
+    until.textContent = offer ? `Trang giữ yêu cầu này tới ${new Date(expires_at * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}. Hộp thoại trong Claude Code vẫn bấm được, bên nào bấm trước thì tính. Nếu bạn đã bấm ở đó, thẻ này tự đóng khi lệnh chạy xong.` : "";
+    const explained = offer ? "" : `${PERMISSION_REASONS[code] || ""} Hãy đọc yêu cầu rồi bấm trong Claude Code.`.trim();
+    if (why.textContent !== explained) why.textContent = explained;
+    why.hidden = readOnly.hidden = offer;
+    ask.hidden = !canDecide || view !== "ask";
+    frame.hidden = !canDecide || view !== "always";
+    refusing.hidden = !canDecide || view !== "deny";
+    const cannotOpen = snapshot.control?.can_open === false;
+    unarmed.hidden = !offer || canDecide;
+    armText.textContent = cannotOpen ? NO_BROWSER_TEXT : isViewOnly ? VIEW_ONLY_TEXT : "Thẻ này chưa bật điều khiển nên chưa trả lời được.";
+    arm.textContent = isViewOnly ? "Mở thẻ điều khiển" : "Bật điều khiển";
+    arm.hidden = cannotOpen;
+    armNote.textContent = cannotOpen ? "" : talk.armNote;
+    for (const node of [ask, frame, refusing].flatMap((part) => [...part.querySelectorAll("button, textarea")])) node.disabled = isSending;
+    sending.textContent = isSending && canDecide ? "Đang gửi…" : "";
+    if (focused?.closest("[hidden]")) card.focusOn().focus({ preventScroll: true }); // the button he pressed is gone
+  }
+
+  async function decide(decision, how) {
+    if (card.phase !== "open" || performance.now() - card.changedAt < PRESS_GUARD_MS) return;
+    const pressed = document.activeElement;
+    error.textContent = "";
+    card.phase = "sending";
+    refresh();
+    try {
+      await post("permission/answer", { project: item.project, id: item.id, fingerprint, decision, message: decision === "deny" ? reason.value.trim() : "" });
+    } catch (problem) {
+      const text = refusal(problem);
+      card.phase = "open";
+      if (!itemsOf(snapshot).has(card.key)) return finish(card, "answered");
+      error.textContent = text;
+      render();
+      (pressed?.closest("[hidden]") ? card.focusOn() : pressed)?.focus();
+      return;
+    }
+    card.phase = "open";
+    if (how) return finish(card, how);
+    if (card.item.offer) card.item = { ...card.item, offer: false, reason: "released", expires_at: null }; // the state may say so a moment later
+    render();
+    card.focusOn().focus({ preventScroll: true });
+  }
+
+  return Object.assign(card, { isReminder: true, isPermission: true, refresh, focusOn: () => exact ? exact.box : card.heading });
 }
 
 /** "câu hỏi từ worker #12, Lưu tiến trình khi mất mạng" */
@@ -2125,7 +2325,7 @@ function finish(card, how, entry) {
   const active = document.activeElement;
   const wasInView = isInView(card);
   const hadFocus = isInPlace(card) && (card.root.contains(active) || (wasInView && active === document.body));
-  const isDone = how === "sent" || how === "seen";
+  const isDone = DONE_HERE.includes(how);
   const next = card.isReport ? null : nextRow(card);
   card.unsent = isDone || !card.unsentText ? "" : card.unsentText();
   card.phase = "done";
@@ -2147,7 +2347,7 @@ function finish(card, how, entry) {
   else if (wasInView && !card.isReport && !isDone) openFirst(card.project.id);
   render();
   if (card.isReport && wasInView) $("platform").scrollTop = 0;
-  if (goesOn) focusCard(next);
+  if (goesOn) focusCard(next, true);
   else if (hadFocus && card.root.isConnected) card.heading.focus({ preventScroll: true });
 }
 
@@ -2214,7 +2414,7 @@ function createLeftover({ project, item, unsent }) {
 function showOutcome(card, entry) {
   const { how, unsent, root } = card;
   const answered = how === "sent" ? answerText({ answer: card.sent }).replaceAll("\n", " · ") : how === "chat" && entry ? answerText(entry) : "";
-  const isDone = how === "sent" || how === "seen";
+  const isDone = DONE_HERE.includes(how);
   const status = el("span", { className: "hint", role: "status" });
   const command = attachCommand(card.item);
   const explained = { seen: `Nhớ bấm cho phép hoặc từ chối ${command ? `bằng lệnh ${command}` : `trong cửa sổ ${card.item.worker_name ? `của ${card.item.worker_name}` : "Claude Code"}`}, việc mới chạy tiếp được.`,
@@ -2223,7 +2423,7 @@ function showOutcome(card, entry) {
   root.dataset.kind = isDone ? "done" : "over";
   root.replaceChildren(el("div", { className: "ask-over" }, el("span", { className: "ask-number" }, icon(isDone || how === "chat" ? "check" : "minus")),
     el("div", {}, card.heading,
-      card.isReminder ? null : el("p", { className: "over-line hint", textContent: card.title }),
+      card.isReminder && !card.isPermission ? null : el("p", { className: "over-line hint", textContent: card.title }),
       answered ? el("p", { className: "over-line", textContent: "Trả lời: " + answered }) : null,
       explained ? el("p", { className: "hint", textContent: explained }) : null,
       unsent ? createUnsent(card, "Bỏ nội dung này", () => {
@@ -2273,6 +2473,7 @@ function showReportOutcome(card) {
 function expand(card, isExpanded) {
   card.isExpanded = isExpanded;
   if (isExpanded) card.isNew = false;
+  card.changedAt = performance.now();
   card.body.hidden = !isExpanded;
   card.heading.setAttribute("aria-expanded", String(isExpanded));
 }
@@ -2310,8 +2511,9 @@ function focusPlace() {
   else $(place.part + "-title").focus({ preventScroll: true });
 }
 
-function focusCard(card) {
-  card.heading.focus({ preventScroll: true });
+/** A permission request has to be read first, so the focus goes to what it says; `onHeading`: after the one before was decided. */
+function focusCard(card, onHeading = false) {
+  (onHeading ? card.heading : card.focusOn()).focus({ preventScroll: true });
   if (card.isReport) return;
   const space = NARROW.matches ? innerHeight : $("platform").clientHeight;
   card.root.scrollIntoView({ block: card.root.offsetHeight > space * 0.75 ? "start" : "nearest" });
@@ -2469,6 +2671,7 @@ function render() {
   $("loading").hidden = Boolean(place) || offline;
   if (snapshot) $("loading").textContent = "Chưa có dự án nào đang mở trong Claude Code.";
   showCount(waiting.length);
+  showApprovals();
   if (!$("panel-activity").hidden) showActivity();
 }
 
@@ -2951,7 +3154,9 @@ async function openControlTab() {
 function alarmText(control) {
   const reached = control.alarm_reached
     ? ` Có ${control.alarm_reached} tin gửi bằng khóa đó đã tới Claude trước khi phát hiện. Xem mục Điều phối và kiểm tra trong Claude Code.` : "";
-  return ALARM_TEXT[pageKey ? "armed" : "unarmed"] + reached;
+  const allowed = control.alarm_decisions
+    ? ` Có ${control.alarm_decisions} yêu cầu xin quyền đã được cho phép bằng khóa đó. Hãy xem mục Đã xong và kiểm tra trong Claude Code.` : "";
+  return ALARM_TEXT[pageKey ? "armed" : "unarmed"] + reached + allowed;
 }
 
 /** "Tôi đã đọc": the only thing that ends the alarm, and only a tab with a key can say it. */
@@ -2973,6 +3178,33 @@ async function lockControl() {
   pageKey = "";
   announce("Đã tắt điều khiển.");
   render();
+}
+
+let isSwitching = false; // the switch was moved, and the server has not said yet that it is so
+
+/** Whether permissions can be given on the page at all. Only a tab with a key can move it. */
+function showApprovals() {
+  const box = $("approvals");
+  box.disabled = !pageKey || connection !== "connected" || isSwitching;
+  if (!isSwitching) box.checked = snapshot?.control?.approvals === true;
+  $("approvals-label").title = pageKey ? "" : "Bật điều khiển trước rồi mới gạt được";
+}
+
+async function switchApprovals() {
+  const on = $("approvals").checked;
+  isSwitching = true;
+  showApprovals();
+  try {
+    const { saved } = await post("control/approvals", { on });
+    snapshot.control.approvals = on;
+    announce((on ? "Đã bật. Yêu cầu mới của Claude sẽ hiện ở mục Điều phối." : "Đã tắt. Yêu cầu đang chờ đã trả về Claude Code.")
+      + (saved ? "" : " Chỉ có hiệu lực tới khi trang tắt, vì chưa lưu được cài đặt."));
+  } catch (reason) {
+    announce(refusal(reason));
+  }
+  isSwitching = false;
+  render();
+  $("approvals").focus({ preventScroll: true });
 }
 
 /** Why a request that needs the key did not get through, in words. A tab whose key is not good any more learns it here. */
@@ -3255,6 +3487,7 @@ $("talk-foreign-read").addEventListener("click", () => {
   if (!$("talk-foreign-read").hasAttribute("aria-disabled")) acknowledgeForeign(talk.project);
 });
 $("talk-lock").addEventListener("click", lockControl);
+$("approvals").addEventListener("change", switchApprovals);
 
 /* ---------- state from the server ---------- */
 
@@ -3264,7 +3497,8 @@ const timeOf = (item) => item.created_at || item.since || 0;
 function itemsOf(state) {
   const reports = state.projects.filter((project) => project.report).map((project) =>
     ({ options: [], ...project.report, project: project.id, kind: "report" }));
-  return new Map([...reports, ...state.questions, ...state.attention].sort((a, b) => timeOf(a) - timeOf(b)).map((item) => [keyOf(item), item]));
+  const permissions = state.permissions.map((item) => ({ ...item, since: item.asked_at }));
+  return new Map([...reports, ...state.questions, ...state.attention, ...permissions].sort((a, b) => timeOf(a) - timeOf(b)).map((item) => [keyOf(item), item]));
 }
 
 /** Takes over a new state. Cards that are already there keep what was typed into them. */
@@ -3299,6 +3533,7 @@ function applyState(state) {
       if (known && isOpen(known)) {
         known.item.window = item.window; // a second session makes the first one "cửa sổ 1"
         if (item.fields) known.setFields(item.fields);
+        if (known.isPermission) known.item = item; // it may be held no longer
       }
       if ((known && isOpen(known)) || settled.has(key)) continue;
       if (known) { // its project was closed and is back, or its number was given to another question
@@ -3317,7 +3552,11 @@ function applyState(state) {
   const gone = [...cards.values()].filter((card) => isOpen(card) && !items.has(card.key) && !card.isReport);
   for (const card of gone.filter((card) => card.isReminder)) {
     if (card.phase === "sending") {
-      finish(card, "seen");
+      if (!card.isPermission) finish(card, "seen"); // of a permission only the reply says what became of it
+      continue;
+    }
+    if (card.isPermission && card.item.offer && isOnPage(card.project)) {
+      finish(card, "answered");
       continue;
     }
     mayFocus ||= card.root.contains(document.activeElement);
@@ -3747,7 +3986,8 @@ const pastProject = (entry) => projectLabel({ id: entry.project, name: entry.pro
 function createPast(entry, content, startOpen) {
   const isMessage = entry.kind === MESSAGE;
   const answer = isMessage ? (entry.reply ? "Claude: " + entry.reply.text : "") : answerText({ ...entry, files: [] });
-  const status = isMessage ? messageState({ ...entry, status: entry.delivery }) + (entry.suspect ? " " + SUSPECT_TEXT : "") : CLOSED_TEXT[entry.status];
+  const status = isMessage ? messageState({ ...entry, status: entry.delivery }) + (entry.suspect ? " " + SUSPECT_TEXT : "")
+    : entry.kind === PERMISSION ? DECIDED_TEXT : CLOSED_TEXT[entry.status];
   // A report says in its first field what happened; the title of the form says nothing.
   const line = entry.kind === "report" && entry.answer?.fields?.[entry.fields?.[0]?.name] || answer.replaceAll("\n", " · ");
   const when = new Date(entry.closed_at * 1000);
@@ -3777,7 +4017,7 @@ function createPast(entry, content, startOpen) {
 
 function pastDetails(entry, status, answer, gallery) {
   const source = el("p", { className: "hint" },
-    { report: "Phiếu báo lỗi", [VERIFY]: "Bạn đã kiểm tra", [MESSAGE]: "Bạn nhắn điều phối" }[entry.kind] || "Điều phối hỏi");
+    { report: "Phiếu báo lỗi", [VERIFY]: "Bạn đã kiểm tra", [MESSAGE]: "Bạn nhắn điều phối", [PERMISSION]: "Bạn trả lời yêu cầu xin quyền" }[entry.kind] || "Điều phối hỏi");
   const detail = describeSource(entry, entry.repository);
   if (detail.length) source.append(", ", ...detail);
   // The row above shows a message on one line; here it keeps the lines it was written with.

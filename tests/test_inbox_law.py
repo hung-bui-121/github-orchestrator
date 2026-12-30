@@ -322,6 +322,7 @@ class World:
         hub.answer(closed[7], [0], "")
         with hub.files():
             store.note_verified(44, "bug đã kiểm")
+            store.note_permission("Điều phối xin dùng Bash", "npm test", "Luôn cho phép: Bash(npm test *)")
         form = store.form()["id"]
         hub.upload(form, "trong phiếu.png", len(PNG), reader(PNG))
         report = {"what": "lỗi", "expected": "", "steps": "", "environment": "", "severity": "major", "assignee": "anna"}
@@ -552,7 +553,7 @@ class SampleTest(LawCase):
         self.assertTrue(store_module._well_formed(self.sample) and store_module._are_messages(self.kept))
         self.assertEqual({(record["kind"], record["status"]) for record in records},
                          {("question", "open"), ("question", "answered"), ("question", "resolved"), ("question", "outdated"),
-                          ("report", "open"), ("report", "answered"), ("verify", "answered")})
+                          ("report", "open"), ("report", "answered"), ("verify", "answered"), ("permission", "answered")})
         for is_open in (True, False):
             some = [record for record in records if (record["status"] == "open") == is_open and record["kind"] == "question"]
             with self.subTest(open=is_open):

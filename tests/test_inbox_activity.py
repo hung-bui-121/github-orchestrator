@@ -438,7 +438,7 @@ class HookTest(HookCase):
 
     def test_a_project_that_is_not_open_and_an_event_that_is_none(self):
         self.assertEqual(self.hook("UserPromptSubmit", project="0123456789ab", prompt="x"), b"")
-        self.assertEqual(self.hook("PermissionRequest", **BASH), b"")
+        self.assertEqual(self.hook("PreCompact", **BASH), b"")
         self.assertEqual(self.hook("notify"), b"")
         self.assertEqual(self.kept()[2], [])
 
@@ -830,7 +830,7 @@ class RouteTest(HttpCase):
         with mock.patch("sys.stderr", log):
             for headers in ({"token": self.server.token}, {"token": "t." + self.shop}, {"token": ""}, {"token": "x.%s" % self.shop},
                             {"token": "%s.0123456789ab" % self.server.token}, {"Origin": self.origin}, {"Origin": "https://example.com"},
-                            {"Host": "evil.example:%d" % port}, {"Host": "localhost:%d" % port}, {"event": "PermissionRequest"},
+                            {"Host": "evil.example:%d" % port}, {"Host": "localhost:%d" % port}, {"event": "PreCompact"},
                             {"event": ""}, {"session": "stranger"}):
                 self.assertEqual(self.send(**headers), (200, b"", "0"), headers)
         self.assertEqual((self.titles(), log.getvalue()), ([], ""))  # nothing kept, and nothing in server.log either
@@ -847,6 +847,21 @@ class RouteTest(HttpCase):
         self.assertEqual((titles[0][:9], titles[1], titles[2:]),
                          ("đầu xxxxx", "kh\ufffdng ph\ufffdi UTF-8", ["Sự kiện không đọc được hoặc lớn hơn 4 MB"] * 8))
 
+    def test_a_permission_request_that_cannot_be_read_exactly_is_left_to_claude_code(self):
+        """What the user would be shown must be what runs: no letter is replaced, as it is for the other events."""
+        for broken in (b'{"session_id": "a", "tool_name": "Bash", "tool_input": {"command": "rm \xff"}}', b"", b"{", b"[1]",
+                       b'{"session_id": "a", "tool_name": "Bash", "tool_input": "rm x"}', b'{"session_id": "a", "tool_input": {}}'):
+            self.assertEqual(self.send("PermissionRequest", body=broken, X_Orc_Session="a"), (200, b"", "0"), broken)
+        self.assertEqual(self.state()["permissions"], [])
+        self.assertEqual(self.send("PermissionRequest", body=json.dumps(dict(BASH, session_id="a")).encode()), (200, b"", "0"))
+        self.assertEqual([item["reason"] for item in self.state()["permissions"]], ["approvals_off"])
+
+    def test_a_fault_in_a_permission_request_prints_nothing(self):
+        with self.fault_log() as log, mock.patch.object(server.Dashboard, "hook", side_effect=KeyError("rm secret")):
+            self.assertEqual(self.send("PermissionRequest", body=json.dumps(dict(BASH, session_id="a")).encode()), (200, b"", "0"))
+        self.assertNotIn("rm secret", log[0])
+        self.faults()
+
     def test_more_than_a_hook_ever_sends(self):
         fits = b'{"session_id": "a", "prompt": "v\xe1\xbb\xaba "}'
         fits += b" " * (server.MAX_HOOK_BODY - len(fits))
@@ -860,7 +875,7 @@ class RouteTest(HttpCase):
         with mock.patch.object(self.board, "hook", return_value=b"close 3,7") as hook:
             status, body, length = self.send("Stop", body=b'{"session_id": "a", "stop_hook_active": false}', X_Orc_Pid="10")
         self.assertEqual((status, body, length), (200, b"close 3,7", "9"))
-        hook.assert_called_once_with(self.shop, "Stop", "a", 10, {"session_id": "a", "stop_hook_active": False}, False)
+        hook.assert_called_once_with(self.shop, "Stop", "a", 10, {"session_id": "a", "stop_hook_active": False}, False, mock.ANY)
         self.assertEqual(self.send("Stop", body=b"{}"), (200, b"", "0"))
         self.assertEqual((self.answered.getheader("Content-Type"), self.proved("Stop", b"{}", b"")), ("text/plain; charset=utf-8", True))
 

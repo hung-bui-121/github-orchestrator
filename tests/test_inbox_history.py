@@ -94,6 +94,12 @@ class HistoryTest(BoardCase):
         self.assertEqual([item["text"] for item in self.board.history(self.shop, "o")["items"]], ["Đồng  bộ\nlúc nào?"])
         self.assertEqual(fold("Ứng DỤNG  Đỗ\n"), fold("ung dung do"))
 
+    def test_a_decision_is_found_by_its_rule(self):
+        with self.board.hub(self.shop).files():
+            self.board.hub(self.shop).store.note_permission("Điều phối xin dùng Bash", "npm test", "Luôn cho phép: Bash(npm test *)")
+        for text in ("npm test *", "luon cho phep", "xin dùng bash"):
+            self.assertEqual([item["kind"] for item in self.board.history(text=text)["items"]], ["permission"], text)
+
     def test_projects_that_are_not_open(self):
         self.close_one(self.shop, "Một")
         self.close_one(self.bank, "Hai")

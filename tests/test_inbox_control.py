@@ -22,7 +22,7 @@ from orclib.inboxlib.sessions import QUIET_SECONDS
 from orclib.secretscan import MASK
 
 ARMED_ROUTES = ("/api/message", "/api/message/withdraw", "/api/message/acknowledge", "/api/control/lock",
-                "/api/control/acknowledge")
+                "/api/control/acknowledge", "/api/control/approvals", "/api/permission/answer")
 
 
 class Clock:
@@ -359,7 +359,8 @@ class RouteTest(HttpCase):
         self.assertEqual([line()["control"]["alarm"] for line in (armed, plain)], [True, True])
         self.assertEqual(self.as_page("/api/control/acknowledge", {}, key), (200, {}))
         for line in (armed(), plain()):  # every page hears it at once
-            self.assertEqual(line["control"], {"can_open": True, "alarm": False, "alarm_at": None, "alarm_reached": 0})
+            self.assertEqual(line["control"], {"can_open": True, "approvals": False, "alarm": False, "alarm_at": None, "alarm_reached": 0,
+                                               "alarm_decisions": 0})
 
     def test_only_an_armed_page_says_that_the_user_has_read_what_the_page_found(self):
         """Whoever put a record of a message into the folder of a project has the token as well, and must not be able to
@@ -410,7 +411,8 @@ class RouteTest(HttpCase):
         _, guessing = self.stream("guess")
         lines = [armed(), plain(), guessing()]
         self.assertEqual([line["armed"] for line in lines], [True, False, False])
-        self.assertEqual(lines[0]["control"], {"can_open": True, "alarm": False, "alarm_at": None, "alarm_reached": 0})
+        self.assertEqual(lines[0]["control"], {"can_open": True, "approvals": False, "alarm": False, "alarm_at": None, "alarm_reached": 0,
+                                               "alarm_decisions": 0})
         self.as_page("/api/message", {"text": "x"}, key)
         lines += [armed(), plain()]
         for secret in (key, ticket, self.server.token):

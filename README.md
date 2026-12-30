@@ -19,7 +19,7 @@ Plugin Claude Code giúp team nhỏ quản lý issue và source code trên GitHu
   lời ở đó, Claude tự làm tiếp. Nhiều dự án chạy
   cùng lúc vẫn dùng chung một trang; có theme sáng, tối.
 - **Nhắn điều phối và xem hoạt động (bản 0.7):** giao việc cho Claude ngay trên trang, không phải sang terminal. Tab "Hoạt động" cho xem điều phối và các
-  worker đang làm gì.
+  worker đang làm gì. Muốn thì bật thêm việc duyệt quyền ngay trên trang.
 
 Xem [thiết kế](docs/design.md).
 
@@ -193,7 +193,7 @@ trên GitHub thật.
 - Trang ghi rõ tin đang ở đâu: chưa nhận, đã nhận, đã trả lời. Claude chưa nhận thì bạn còn "Thu hồi" được.
 - Cần một phiên Claude Code của dự án đang mở và đang chờ trên trang, ví dụ sau "khởi động orchestrator". Trang báo "phiên chưa chạy lệnh chờ" thì gõ một
   câu bất kỳ trong Claude Code. Claude đang bận thì đọc tin ở bước kế tiếp; trang không ngắt được việc đang chạy.
-- Chưa đính kèm được file, chưa chạy được lệnh bắt đầu bằng `/`. Hộp thoại xin quyền vẫn phải bấm trong Claude Code.
+- Chưa đính kèm được file, chưa chạy được lệnh bắt đầu bằng `/`. Tin nhắn không thay được việc duyệt quyền.
 
 **Bật điều khiển.** Chỉ thẻ trình duyệt đã bật điều khiển mới nhắn được. Thẻ do plugin tự mở thì có sẵn. Tải lại trang là mất: bấm "Bật điều khiển" để có
 lại, một thẻ phụ hiện lên rồi tự đóng. Thẻ mở bằng địa chỉ Claude đưa trong chat chỉ trả lời câu hỏi và báo lỗi được; bấm "Mở thẻ điều khiển" để có một thẻ
@@ -201,6 +201,19 @@ nhắn được.
 
 **Tab "Hoạt động".** Hiện trực tiếp từng phiên và worker của dự án: câu bạn gõ, lệnh Claude chạy kèm kết quả rút gọn, subagent, lúc xong lượt, lúc chờ cấp
 quyền. Chỉ để xem. Dữ liệu nằm trong bộ nhớ của trang, tắt trang là hết. Không thấy được suy nghĩ của Claude và những gì xảy ra lúc trang không chạy.
+
+**Duyệt quyền trên trang.** Tắt sẵn. Bật bằng ô "Duyệt quyền trên trang" ở đầu trang, trên thẻ đã bật điều khiển. Khi đó, lúc điều phối hoặc worker xin
+quyền, trang hiện nguyên văn yêu cầu với các nút "Cho phép lần này", "Luôn cho phép…", "Từ chối" (kèm lý do nếu muốn) và "Để tôi bấm trong Claude Code".
+
+- Hộp thoại trong Claude Code vẫn hiện, bấm ở đâu trước thì tính. Đã bấm cho phép ở đó thì thẻ trên trang còn tới khi lệnh chạy xong, bấm thêm không có tác dụng.
+- Trang giữ một yêu cầu tối đa 25 phút, và tối đa 16 yêu cầu cùng lúc. Hết hạn thì bấm trong Claude Code. Tải lại trang (F5) thì phải bật lại điều khiển trong
+  một phút, quá đó yêu cầu cũng trở về Claude Code.
+- **Không duyệt được trên trang**, chỉ đọc: câu hỏi và kế hoạch của Claude, lệnh theo dõi (`Monitor`), yêu cầu quá dài hoặc có ký tự ẩn, và thứ đụng tới trang này,
+  plugin hoặc thư mục `.claude`. Việc nhận ra loại cuối chỉ dựa vào chữ trong lệnh nên bỏ lọt được: lớp bảo vệ thật là bạn đọc lệnh trước khi bấm.
+- **"Luôn cho phép…"** cho xem đúng luật sẽ lưu rồi mới hỏi lại. Nút không có với lệnh nguy hiểm, lệnh ghép, lệnh chạy được mọi thứ (`python`, `bash`, `npx`…) và luật
+  quá rộng. Claude Code ghi luật vào `.claude/settings.local.json`: trên Windows ở thư mục của phiên xin quyền, nên luật của một worker chỉ worker đó hưởng; trên
+  macOS và Linux, theo tài liệu Claude Code, ở thư mục gốc của dự án nên mọi phiên cùng hưởng. Gỡ luật: gõ `/permissions` trong Claude Code.
+- Dòng trong "Đã xong" ghi bạn đã bấm gì, để nhớ lại. Nó không phải bằng chứng: chương trình ghi được vào thư mục dự án thì sửa được dòng đó.
 
 **Những điều trang không chặn được.** Trang chỉ nghe trên máy bạn. Tin của bạn chỉ lưu trong thư mục người dùng, nên file trong dự án không giả làm tin của
 bạn được. Nhưng:
@@ -213,14 +226,15 @@ bạn được. Nhưng:
 - **Mật khẩu, token có dạng lạ:** tab "Hoạt động" che theo mẫu, nên vẫn có thể bỏ sót.
 
 **Khi file câu hỏi của một dự án bị hỏng,** các dự án khác vẫn chạy. Lần bật trang sau, file hỏng được cất riêng và dự án đó bắt đầu lại; số thứ tự câu hỏi
-cũng tính lại từ đầu, nên ô trả lời của câu mới có thể hiện chữ bạn gõ dở cho câu cũ.
+cũng tính lại từ đầu, nên ô trả lời của câu mới có thể hiện chữ bạn gõ dở cho câu cũ. File tin nhắn bị hỏng (do đĩa hoặc chương trình khác) cũng được cất riêng, và
+tin đang chờ trong đó phải gửi lại.
 
 **Lên 0.7 từ bản cũ.** Sau khi cập nhật, hãy đóng và mở lại các cửa sổ Claude Code đang chạy: cửa sổ chưa mở lại vẫn chạy như bản cũ, kể cả các lỗ hổng của
 nó, không nhận tin và không gửi hoạt động. Thẻ trang câu hỏi tự nối lại, rồi bấm "Bật điều khiển". Riêng thẻ của bản trước 0.4 thì đóng đi, thẻ mới sẽ được
 mở.
 
 **Đã chạy thử đến đâu.** Trên Windows, bộ test máy và bộ test trình duyệt đều đạt. Chưa được chạy thử: macOS, Linux, và một phiên Claude Code thật nhận
-tin, gửi hoạt động. Chi tiết: [thiết kế, mục 19](docs/design.md).
+tin, gửi hoạt động, xin quyền qua trang. Chi tiết: [thiết kế, mục 19](docs/design.md).
 
 ## Đội worker
 
@@ -234,7 +248,7 @@ chuyện với bạn. Mỗi máy chỉ một cửa sổ điều phối một d�
 - **Tự giao việc:** mọi issue có label `status:ready` được giao mà không hỏi lại. Việc liên quan tới nhau vào cùng một worker, việc khẩn được làm trước.
   Với `direct` và `auto_merge`, code của worker vào nhánh chính mà không có người xem trước. Muốn xem trước thì tắt `auto_merge` hoặc dùng `pr`.
 - **Quyền:** worker tự sửa file trong thư mục của nó, chạy các lệnh trong `checks` và `workers.allow`. Lệnh khác thì nó dừng lại hỏi; trang câu hỏi báo worker nào đang chờ,
-  bạn trả lời bằng `claude attach <mã phiên>` trong terminal. Lệnh hay dùng thì thêm vào `workers.allow`.
+  bạn trả lời trên trang nếu đã bật duyệt quyền, hoặc bằng `claude attach <mã phiên>` trong terminal. Lệnh hay dùng thì thêm vào `workers.allow`.
 - **Chỉ dùng với repo mà bạn tin người viết issue.** Worker chạy test của dự án và cũng sửa được test, tức là nó chạy được code tùy ý trên máy bạn bằng
   quyền của bạn. Nội dung issue được đánh dấu là dữ liệu chứ không phải mệnh lệnh, nhưng đó không phải hàng rào tuyệt đối.
 - **Khi đóng máy hoặc đóng cửa sổ:** không mất việc. Worker làm nốt issue rồi dừng; lần sau nói "khởi động orchestrator" là tiếp tục.

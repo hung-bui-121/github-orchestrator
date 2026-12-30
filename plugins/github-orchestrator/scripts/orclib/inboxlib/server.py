@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .. import VERSION, media
 from ..core import OrcError, write_json
 from . import proof
+from .control import control_required
 from .dashboard import Dashboard, hung_up
 from .proof import NONCE_HEADER, PROOF_HEADER, SIGN_HEADER
 from .runfiles import HANDOVER_GRACE_SECONDS, HANDOVER_NAME, INFO_NAME, acquire_lock, handed_over, remove
@@ -35,7 +36,7 @@ PAGE_HEADER = "X-Orc-Page"
 # What only a tab with a page key may ask for. The token is not enough: it is in server.json, where every session of the
 # project reads it, and these requests speak for the user. See control.Control.
 FOR_ARMED_PAGES = ("/api/control/lock", "/api/control/acknowledge", "/api/message", "/api/message/withdraw",
-                   "/api/message/acknowledge")
+                   "/api/message/acknowledge", "/api/control/approvals", "/api/permission/answer")
 SEND_ID = re.compile(r"[0-9a-f]{32}")  # what a page calls one attempt to send a message; no secret
 PAGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "inbox", "index.html")
 
@@ -67,6 +68,7 @@ STATUS = {"forbidden": 403, "not_found": 404, "question_not_found": 404, "file_n
           "verify_unavailable": 409, "control_required": 403, "ticket_reused": 403, "control_unavailable": 409,
           "control_open_failed": 409, "control_busy": 409, "too_many_messages": 409, "no_session": 409,
           "window_not_found": 409, "message_already_taken": 409, "message_not_received": 409,
+          "permission_not_pending": 409, "permission_changed": 409, "rule_not_offered": 409, "approvals_off": 409,
           "body_too_large": 413, "attachment_too_large": 413, "store_failed": 500, "inbox_stopped": 503,
           "change_refused": 500, "server_fault": 500}
 SERVER_FAULT = ("Trang câu hỏi gặp một lỗi của chính nó khi làm việc này (%s), nên việc có thể chưa được làm xong. Các dự án khác "
@@ -211,7 +213,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/answer": lambda b: hub(b).answer(_int(b, "id"), b.get("choices"), _str(b, "text"), b.get("fields"),
                                                   b.get("files")),
             "/api/upload/remove": lambda b: hub(b).remove_upload(_str(b, "file")),
-            "/api/dismiss": lambda b: hub(b).dismiss(_int(b, "id")),
+            "/api/dismiss": lambda b: hub(b).dismiss(b["id"] if isinstance(b.get("id"), str) else _int(b, "id")),
             "/api/verify": lambda b: hub(b).verify_press(_int(b, "number")),
             "/api/verify/refresh": lambda b: hub(b).verify_refresh(),
             "/api/history": lambda b: board.history(_optional(b, "project"), _str(b, "text"), _optional(b, "before")),
@@ -224,6 +226,10 @@ class Handler(BaseHTTPRequestHandler):
                                                          self.headers.get(PAGE_HEADER, ""), _send_id(b)),
             "/api/message/withdraw": lambda b: hub(b).withdraw_message(_int(b, "id")),
             "/api/message/acknowledge": lambda b: hub(b).acknowledge_unverified(),
+            "/api/control/approvals": lambda b: board.set_approvals(b.get("on")),
+            "/api/permission/answer": lambda b: board.answer_permission(_str(b, "project"), _str(b, "id"), _str(b, "fingerprint"),
+                                                                        _str(b, "decision"), _str(b, "message"),
+                                                                        self.headers.get(PAGE_HEADER, "")),
         }))
 
     @staticmethod
@@ -303,12 +309,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def _hook(self):
-        """One event of a Claude Code hook. The answer is a code that hooks/orc-send.py knows, see Hub.hook, or nothing
-        at all, whatever was wrong with the request: a hook must not fail. The token is that of the server, and what
-        stands behind its dot is the project. The token alone is not enough: every session can read it in the pointer
-        of its project. The event has to be signed with the key of the user's folder, see proof.event_sign, over
-        everything that says whose event it is and what it says. Only an event that was taken is answered with a proof:
-        nobody learns from a refusal which part was right."""
+        """One event of a Claude Code hook. The answer is a code that hooks/orc-send.py knows, or the decision of the user
+        about a permission request, which may take as long as he does, see Hub.hook; or nothing at all, whatever was
+        wrong with the request: a hook must not fail. The token is that of the server, and what stands behind its dot is
+        the project. The token alone is not enough: every session can read it in the pointer of its project. The event has
+        to be signed with the key of the user's folder, see proof.event_sign, over everything that says whose event it is
+        and what it says. Only an event that was taken is answered with a proof: nobody learns from a refusal which part
+        was right."""
         reply = b""
         try:
             self.unread = self._content_length()
@@ -324,12 +331,12 @@ class Handler(BaseHTTPRequestHandler):
             if not (proof.is_nonce(nonce) and proof.same(self.headers.get(SIGN_HEADER), wanted)):
                 self._refuse(None)  # also the hook of a plugin from before events were signed: it is not heard
             self.sent = raw
-            data = None if dropped else _event(raw)
+            data = None if dropped else _event(raw, "strict" if event == "PermissionRequest" else "replace")
             if data and isinstance(data.get("session_id"), str):
                 session = data["session_id"]
             reply = self.server.dashboard.hook(self.old_project, event, session,
                                                int(pid) if pid.isascii() and pid.isdigit() and len(pid) < 16 else None,
-                                               data or {}, data is None)
+                                               data or {}, data is None, lambda: hung_up(self.connection))
         except OrcError:
             self._discard()
         except (OSError, ClientGone):
@@ -354,12 +361,10 @@ class Handler(BaseHTTPRequestHandler):
             raise OrcError("forbidden", "Đường dẫn này đã cũ hoặc không đúng.")
 
     def _check_armed(self):
-        """The request comes from a tab that the server itself opened for the user, or that got its key from such a tab.
-        One reply for everything that is missing, so that nobody learns which part was right."""
+        """The request comes from a tab that the server itself opened for the user, or that got its key from such a tab."""
         from_page = self.headers.get("Origin") is not None  # `_check_source` has refused every origin but our own
         if not (from_page and self.server.dashboard.is_armed(self.headers.get(PAGE_HEADER, ""))):
-            raise OrcError("control_required", "Thẻ trình duyệt này chưa được bật điều khiển. Hãy bấm \"Bật điều khiển\" trên "
-                                               "trang rồi thử lại.")
+            raise control_required()
 
     def _open_control(self, _body):
         """For pages. `Origin` keeps other web sites out and nothing more: a command can forge it, and gets a tab in the
@@ -530,10 +535,11 @@ class Server(ThreadingHTTPServer):
             self.dashboard._fault("", "request", error)
 
 
-def _event(raw):
-    """What a hook got from Claude Code, or None when it is no JSON object: then the event counts as lost."""
+def _event(raw, errors):
+    """What a hook got from Claude Code, or None when it is no JSON object: then the event counts as lost. `errors`: what
+    becomes of bytes that are no UTF-8. What the user is asked to allow must not be shown as something else ("strict")."""
     try:
-        data = json.loads(raw.decode("utf-8", "replace"))
+        data = json.loads(raw.decode("utf-8", errors))
     except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
