@@ -2,6 +2,7 @@
 The rules for a single request are in test_permissions, what the hook prints is in test_hook_sender."""
 import contextlib
 import http.client
+import io
 import json
 import os
 import subprocess
@@ -108,6 +109,93 @@ class ListTest(unittest.TestCase):
         self.assertTrue(self.asks.end_call("a", first["fingerprint"]))
         self.assertEqual((self.asks.items, first["reply"]), ([other, second, stranger], b""))
         self.assertFalse(self.asks.end_call("c", first["fingerprint"]))
+
+
+class SentFileTest(HookCase):
+    """The one thing the page allows by itself: Claude opens a file that the user attached to a message. The switch is off
+    here, and what is not allowed gets no word from the page."""
+
+    def setUp(self):
+        super().setUp()
+        self.processes[20] = "s20"
+        self.open(session="b", pid=20)
+        self.folder_of_files = self.hub.store.sent_dir
+
+    def attach(self, sheet=False):
+        """A message to the session "a" with a file; returns (its id, the paths that a `wait` printed)."""
+        png = b"\x89PNG\r\n\x1a\n" + b"p" * 100
+        def add(name, data):
+            return self.hub.upload_sent(name, len(data), io.BytesIO(data).read)["file"]
+        entry = {"file": add("a.mp4", b"\0\0\0\x20ftypisom" + b"v" * 100), "name": "a.mp4", "sheet": add("b.png", png)} if sheet \
+            else {"file": add("a.png", png), "name": "a.png"}
+        number = self.hub.send_message("Xem ảnh", 1, "", [entry])["id"]
+        self.paths = [os.path.join(self.folder_of_files, name) for name in sorted(os.listdir(self.folder_of_files))]
+        return number
+
+    def hand_out(self):
+        return [path for answer in self.hub.wait("a", "w", True, seconds=0, takes=("message",))["answers"]
+                for item in answer["files"] for path in (item["path"], item["sheet"]) if path]
+
+    def read(self, path, session="a", tool="Read", **more):
+        return self.hook("PermissionRequest", session, tool_name=tool, tool_input=dict({"file_path": path}, **more))
+
+    def test_exactly_the_file_that_the_user_sent(self):
+        self.attach(sheet=True)
+        video, sheet = self.hand_out()
+        before = self.kept()[2]
+        for path in (video, sheet):
+            self.assertEqual(self.read(path), ALLOW)
+        self.assertEqual(self.read(sheet, offset=1, limit=5), ALLOW)
+        if os.name == "nt":
+            self.assertEqual(self.read(sheet.replace("\\", "/").upper()), ALLOW)
+        self.assertEqual((self.state()["permissions"], self.kept()[2], self.history_of_permissions()), ([], before, []))  # as if never asked
+
+    def history_of_permissions(self):
+        return [item for item in self.board.history()["items"] if item["kind"] == "permission"]
+
+    def test_nothing_else(self):
+        self.attach()
+        path, = self.hand_out()
+        folder, name = os.path.split(path)
+        neighbour = os.path.join(folder, "f" * 32 + ".png")
+        for other in (neighbour, os.path.join(self.user, "x.png")):
+            with open(other, "wb") as handle:
+                handle.write(b"x")
+        inside = os.path.join(os.path.dirname(self.hub.store.path), "files", name)
+        for wrong in (neighbour, os.path.join(self.user, "x.png"), folder, name, inside, os.path.join(folder, "..", os.path.basename(folder), name),
+                      path + " ", path + "\0", path + "::$DATA", "", None, [path]):
+            self.assertEqual(self.read(wrong), b"", wrong)
+        self.assertEqual(self.read(path, then="rm"), b"")
+        for tool in ("Write", "Edit", "Bash", "read", "mcp__x__Read", None):
+            self.assertEqual(self.read(path, tool=tool), b"", tool)
+        self.assertEqual(self.read(path, session="b"), b"")
+        self.assertEqual(self.read(path, session="stranger"), b"")
+        self.assertEqual(self.read(path), ALLOW)
+        # Somebody leads the folder elsewhere: the words are the same, and the file is not.
+        elsewhere = os.path.join(self.folder, "elsewhere")
+        os.rename(folder, elsewhere)
+        self.assertEqual(self.read(path), b"")  # gone
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(elsewhere, folder)
+            self.addCleanup(os.rmdir, folder)
+        else:
+            os.symlink(elsewhere, folder)
+            self.addCleanup(os.remove, folder)
+        self.assertTrue(os.path.isfile(path))
+        self.assertEqual(self.read(path), b"")
+
+    def test_only_while_it_is_the_word_of_the_user(self):
+        number = self.attach()
+        path, = self.paths
+        self.assertEqual(self.read(path), b"")  # no `wait` gave it out yet
+        self.assertEqual(self.hand_out(), [path])
+        self.assertEqual(self.read(path), ALLOW)
+        with self.board.changed:
+            self.hub.bar([number])
+        self.assertEqual(self.read(path), b"")
+        self.hub.settle_barred()
+        self.assertEqual(self.read(path), b"")
 
 
 class HeldCase(HookCase):

@@ -21,7 +21,7 @@ from orclib.inboxlib.dashboard import HEARTBEAT_SECONDS, PAGE_OPENING_SECONDS, P
 from orclib.inboxlib.sessions import QUIET_SECONDS
 from orclib.secretscan import MASK
 
-ARMED_ROUTES = ("/api/message", "/api/message/withdraw", "/api/message/acknowledge", "/api/control/lock",
+ARMED_ROUTES = ("/api/message/upload", "/api/message/file/remove", "/api/message", "/api/message/withdraw", "/api/message/acknowledge", "/api/control/lock",
                 "/api/control/acknowledge", "/api/control/approvals", "/api/permission/answer")
 
 
@@ -283,7 +283,8 @@ class RouteTest(HttpCase):
 
     def test_every_route_for_an_armed_page_wants_the_key_and_the_origin(self):
         key = self.page_key()
-        for path in ARMED_ROUTES:
+        # What stands behind the "?" changes nothing: a file is uploaded with its name there.
+        for path in ARMED_ROUTES + ("/api/message/upload?project=%s&name=a.png" % self.shop, "/api/message/file/remove?x=1", "/api/message?x=1"):
             body = {"text": "x", "id": 2}
             self.assertRefused(self.request("POST", path, body))
             self.assertRefused(self.request("POST", path, body, Origin=self.origin))
@@ -297,6 +298,18 @@ class RouteTest(HttpCase):
         self.assertEqual(self.messages(), [])
         self.assertEqual(self.as_page("/api/message", {"text": "Chạy test"}, key), (200, {"id": 2}))
         self.assertEqual(self.messages(), ["Chạy test"])
+
+    def test_a_file_for_a_message(self):
+        key, png = self.page_key(), b"\x89PNG\r\n\x1a\n" + b"p" * 100
+        status, stored = self.as_page("/api/message/upload?project=%s&name=a.png" % self.shop, png, key)
+        self.assertEqual((status, stored), (200, {"file": stored["file"], "kind": "image", "size": len(png)}))
+        self.assertEqual(self.as_page("/api/message/upload?project=%s&name=a.txt" % self.shop, b"text", key)[1]["error"], "file_type_not_supported")
+        self.assertEqual(self.as_page("/api/message/file/remove", {"file": stored["file"]}, key)[0], 200)
+        files = [{"file": stored["file"], "name": "a.png", "sheet": None, "seconds": None}]
+        self.assertEqual(self.as_page("/api/message", {"text": "x", "files": files}, key)[1]["error"], "file_not_found")
+        files[0]["file"] = self.as_page("/api/message/upload?project=%s&name=a.png" % self.shop, png, key)[1]["file"]
+        self.assertEqual(self.as_page("/api/message", {"text": "x", "files": files}, key)[0], 200)
+        self.assertEqual([item["name"] for item in self.hub.store.messages()[0]["attachments"]], ["a.png"])
 
     def test_the_address_in_the_chat_buys_no_key(self):
         """Only the page that the server itself opened may act for the user."""

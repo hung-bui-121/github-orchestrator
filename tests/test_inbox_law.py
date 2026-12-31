@@ -330,7 +330,9 @@ class World:
         hub.answer(store.form()["id"], [], "", dict(report, what="lỗi nữa", assignee=""), [])
         # A second session, with a process: its window is where the messages below go.
         board.register(self.details(), "b", 4242)
-        first, second, third, fourth = (hub.send_message("tin %d" % number, 2, "%032x" % number)["id"] for number in (1, 2, 3, 4))
+        picture, clip, frames = (hub.upload_sent(name, len(data), reader(data))["file"] for name, data in (("a.png", PNG), ("b.mp4", MP4), ("c.png", PNG)))
+        attached = {1: [{"file": picture, "name": "a.png"}, {"file": clip, "name": "b.mp4", "sheet": frames, "seconds": 1.5}]}
+        first, second, third, fourth = (hub.send_message("tin %d" % number, 2, "%032x" % number, attached.get(number))["id"] for number in (1, 2, 3, 4))
         got = hub.wait("b", "w1", True, seconds=0, takes=["message"])["answers"]
         assert sorted(item["id"] for item in got if item["kind"] == "message") == [first, second, third, fourth], got
         # A report goes to one session only: this one takes both, and is through with one.
@@ -551,6 +553,7 @@ class SampleTest(LawCase):
         """A run over a sample without an open record with fields found nothing, and there was something to find."""
         records, messages = self.sample["questions"], self.kept["messages"]
         self.assertTrue(store_module._well_formed(self.sample) and store_module._are_messages(self.kept))
+        self.assertEqual([[item["sheet"] is None for item in record["attachments"]] for record in messages if "attachments" in record], [[True, False]])
         self.assertEqual({(record["kind"], record["status"]) for record in records},
                          {("question", "open"), ("question", "answered"), ("question", "resolved"), ("question", "outdated"),
                           ("report", "open"), ("report", "answered"), ("verify", "answered"), ("permission", "answered")})

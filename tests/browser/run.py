@@ -543,14 +543,18 @@ class PageCase(CommandCase):
         page.run(FORM + ".querySelector('.unsent button').click()")
         self.assertEqual(page.run(FORM + ".querySelector('textarea').value"), "")
 
+    def bring(self):
+        """The JavaScript function that pastes or drops an image where the focus is."""
+        return """((kind) => { const data = new DataTransfer(); data.items.add(new File([Uint8Array.from(atob(%s), (c) => c.charCodeAt(0))],
+            "image.png", { type: "image/png" })); const options = { bubbles: true, cancelable: true };
+            document.activeElement.dispatchEvent(kind === "paste" ? new ClipboardEvent(kind, { ...options, clipboardData: data })
+              : new DragEvent(kind, { ...options, dataTransfer: data })); })""" % json.dumps(base64.b64encode(self.png).decode())
+
     def test_paste_and_drop_go_where_the_user_is(self):
         page = self.open_page()
         self.ask({"text": "Trước tiên?"}, {"text": "Chụp lại nhé?", "files": {"max": 3}})
         page.wait("$('badge').textContent === '2'")
-        bring = """((kind) => { const data = new DataTransfer(); data.items.add(new File([Uint8Array.from(atob(%s), (c) => c.charCodeAt(0))],
-            "image.png", { type: "image/png" })); const options = { bubbles: true, cancelable: true };
-            document.activeElement.dispatchEvent(kind === "paste" ? new ClipboardEvent(kind, { ...options, clipboardData: data })
-              : new DragEvent(kind, { ...options, dataTransfer: data })); })""" % json.dumps(base64.b64encode(self.png).decode())
+        bring = self.bring()
         page.run(bring + "('paste')")
         page.run(bring + "('drop')")
         self.assertIn("không nhận ảnh", page.run(VIEW + ".querySelector('.actions .error').textContent"))
@@ -564,6 +568,11 @@ class PageCase(CommandCase):
         page.wait("document.querySelectorAll('#forms .upload .thumb img').length === 2")
         self.assertEqual(page.run("document.querySelectorAll('.ask .upload').length"), 1)
         self.assertRegex(page.run("document.querySelector('.upload-name').textContent"), r"^Ảnh dán lúc \d\d-\d\d-\d\d\.png$")
+        self.show(page, 0)
+        page.run("$('talk-text').focus()")
+        page.run(bring + "('paste')")  # into the box for a message, though two questions are open; this tab may send none
+        self.assertEqual(page.run("[document.querySelectorAll('.upload').length, document.querySelector('#talk-files .error').textContent]"),
+                         [3, "Hãy bấm “Bật điều khiển” rồi thêm lại file."])
 
     # --- files ---
 
@@ -1739,6 +1748,44 @@ class PageCase(CommandCase):
         for text in ("Bạn nhắn điều phối", first, "Claude đã trả lời lúc", "Claude: Xong việc 12\n" + SCRIPT):
             self.assertIn(text, details)
         self.assertFalse(page.run("Boolean(document.querySelector('#done-list :is(img, b)'))"))
+
+    def test_a_message_with_files(self):
+        page, shown = self.control_page()
+        self.ask({"text": "Chụp lại nhé?", "files": {"max": 3}})
+        page.wait("$('badge').textContent === '1'")
+        look = "[document.querySelectorAll('#talk-files .upload').length, $('talk-wait').textContent, $('talk-send').disabled]"
+        page.run("$('talk-text').focus()")
+        page.run(self.bring() + "('paste')")
+        page.wait("document.querySelector('#talk-files .upload .thumb img') && !talkFiles(place.project).isBusy()")
+        self.assertEqual(page.run(look), [1, "Hãy viết một câu cho Claude biết cần làm gì với file này.", True])
+        self.assertEqual(page.run("document.querySelectorAll('.ask .upload').length"), 0)
+        text = os.path.join(self.folder, "ghi chú.txt")
+        with open(text, "w", encoding="utf-8") as handle:
+            handle.write("chữ")
+        page.choose_files("#talk-picker", [text, self.media()[1]])
+        page.wait("document.querySelector('#talk-files .refused')")
+        self.assertIn("File ghi chú.txt không phải ảnh hoặc video đọc được (png, jpg, gif, webp, svg, mp4, mov, webm).", page.run("$('talk-files').innerText"))
+        page.wait("!talkFiles(place.project).isBusy()")
+        self.say(page, "Sửa nút này", send=False)
+        self.assertEqual(page.run(look), [3, "", False])  # what was refused is not in the way
+
+        self.reload(page)  # the files are kept with the draft; the key is not
+        page.wait("document.querySelectorAll('#talk-files .upload .thumb img').length === 2")  # the video by its frames
+        self.assertEqual(page.run("[$('talk-text').value, talkFiles(place.project).count(), $('talk-send').disabled]"), ["Sửa nút này", 2, True])
+        page.run("$('talk-arm-go').click()")
+        wait_until(lambda: len(shown()) == 2)
+        self.helper_tab(shown()[1])
+        page.wait("$('talk-armed').checkVisibility() && !$('talk-send').disabled")
+        page.run("$('talk-send').click()")
+        page.wait("document.querySelector('.talk-item .gallery .thumb img')")
+        self.assertEqual(page.run("[$('talk-text').value, " + look[1:]), ["", 0, "", True])
+        page.run("window.shownImage = document.querySelector('.talk-item .gallery img'); render()")
+        self.assertTrue(page.run("window.shownImage === document.querySelector('.talk-item .gallery img')"))  # fetched once
+        message, = self.orc("wait")["answers"]
+        self.assertEqual((message["text"], [item["kind"] for item in message["files"]]), ("Sửa nút này", ["image", "video"]))
+        self.assertTrue(message["files"][1]["sheet"])
+        with open(message["files"][0]["path"], "rb") as handle:
+            self.assertEqual(handle.read(), self.png)
 
     def test_a_reload_takes_control_away_and_a_new_tab_brings_it_back(self):
         page, shown = self.control_page()

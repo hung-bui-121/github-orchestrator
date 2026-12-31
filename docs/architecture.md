@@ -1249,6 +1249,7 @@ project can write to. `PROTOCOL` stays 2. Once the user has switched it on, an a
 | `inboxlib/activity` (new) | One ring of records per session, in memory only, within fixed bounds. Knows nothing of projects, hooks or HTTP |
 | `inboxlib/hookevents` (new) | One hook event as the tab shows it: masked first, then cut. Pure |
 | `inboxlib/store` | Two files, one list in memory: `questions.json` of the project and the messages in the user folder; the table `LAW` of what both may hold |
+| `inboxlib/uploads` | Also: the files of messages, one folder for each project in the user folder |
 | `inboxlib/hub`, `dashboard`, `server`, `validation`, `history`, `userfiles`, `browser` | Life of a message, the state for the page, routes, keeping a fault to one project, the names of the message files, opening the browser |
 | `inboxlib/permissions` (new) | Whether the page can show a request as it is and so offer to decide it; what the hook prints for a decision. Pure |
 | `inboxlib/approvals` (new) | The requests of one project that wait, in memory only. No HTTP, no lock, no file |
@@ -1302,10 +1303,11 @@ to the first. A window that is gone: whichever session waits next gets it, with 
 | `unconfirmed` | received and never closed: the oldest once there are more than 20, or a `suspect` one whose session is over | "Claude đã nhận lúc …, không báo lại là đã xong" |
 | `withdrawn` | taken back before a `wait` printed it | "Đã thu hồi" |
 
-- A `wait` says `takes: ["message"]`; one of an older plugin does not and is never handed a message. The item has `id`, `kind`, `text`, `created_at`, `from_earlier_session` and nothing else.
+- A `wait` says `takes: ["message"]`; one of an older plugin does not and is never handed a message. The item has `id`, `kind`, `text`, `created_at`, `from_earlier_session`,
+  with files also `files: [{"path", "name", "kind", "size", "sheet", "seconds", "missing"?}]`, and nothing else.
 - `reply` and `--done` need a message that a `wait` has returned (`message_not_received`). `--outdated` is refused (`not_for_messages`).
-- Withdrawing and handing out exclude each other: one of the two happens, never both. `send_id` makes a second send of the same text after a lost answer the same message.
-- Limits: 4000 characters for a message and for an answer; 20 messages that nobody received (`too_many_messages`); the page shows the last 5 that are over, the history keeps 200 messages.
+- Withdrawing and handing out exclude each other: one of the two happens, never both. `send_id` makes a second send of the same text and files after a lost answer the same message.
+- Limits: 4000 characters for a message and for an answer; 10 files (`too_many_files`), never without a text; 20 messages that nobody received (`too_many_messages`); the page shows the last 5 that are over, the history keeps 200 messages.
 - Messages do not count in `waiting` or in the badge: Claude is waited for, not the user.
 
 ### Two files, one list
@@ -1322,6 +1324,19 @@ to the first. A window that is gone: whichever session waits next gets it, with 
 - A damaged `questions.json` is set aside by `inbox start` as `questions.json.broken-<time>` and the project starts anew, with the warning `store_recovered`. Damaged while the project is open and
   rests: `store_damaged` until `inbox stop` and `inbox start`. A damaged message file is set aside the same way, without a warning; the messages that waited in it are lost. Nothing deletes these files
   or the message files of old projects.
+
+### The files of a message
+
+- They live in `files-<project id>/` of the user folder, as `<32 hex digits>.<extension>`, and nowhere else. Which message has which file says only its record in the message file: `attachments:
+  [{"file", "name", "kind", "size", "sheet", "seconds"}]`, with bare names. Nothing about them is in `questions.json`, and no file of a message is looked for in the project: Claude opens it some time
+  after it was handed out, and nobody who can write to the project may exchange it meanwhile.
+- `POST /api/message/upload` writes a file and keeps no record of it. `POST /api/message` names the files; the server looks at each again. One that is gone, or that another message has:
+  `file_not_found`, and no message is kept. So a page can go on after a new server took over.
+- Taken away by the user: deleted at once. Message withdrawn: deleted once that is on disk. Never sent: after 24 hours, or when there are more than 100, the oldest first. Message closed: after 7 days;
+  the name stays. Message file set aside as damaged: every file stays 7 days. Project gone: files older than 30 days, looked for when the server starts.
+- **The one thing the page allows by itself.** `Hub.is_sent_file` answers a `PermissionRequest` with `allow`, whether the switch is on or not, when all of it holds: the tool is `Read`; the input has
+  `file_path` and at most `offset`, `limit`, `pages`; the path is the one a `wait` printed (letters and slashes as the system compares them, no `..`); no link leads elsewhere; the session that asks got the
+  message, or is a subagent in it; the message is neither withdrawn nor `suspect`. There is no card, no activity and no history line. Anything else goes the usual way.
 
 ### A fault stays where it is
 
@@ -1391,7 +1406,9 @@ Off unless the user switched it on (`approvals` in the settings of the user fold
 | `POST /api/control/lock`, `/api/control/acknowledge` | armed page | forgets all keys; "Tôi đã đọc" for the alarm |
 | `POST /api/control/approvals` `{"on"}` | armed page | the switch -> `{"saved"}` |
 | `POST /api/permission/answer` `{"project", "id", "fingerprint", "decision", "message"}` | armed page | `decision`: `allow`, `always`, `deny`, `release` |
-| `POST /api/message` `{"project", "text", "window", "send_id"}` | armed page | -> `{"id"}` |
+| `POST /api/message` `{"project", "text", "window", "send_id", "files": [{"file", "name", "sheet", "seconds"}]}` | armed page | -> `{"id"}` |
+| `POST /api/message/upload?project=…&name=…[&sheet=1]` | armed page | the body is the file -> `{"file", "kind", "size"}`; `sheet`: the frames of a video |
+| `POST /api/message/file/remove` `{"project", "file"}` | armed page | deletes a file that no message has |
 | `POST /api/message/withdraw`, `/api/message/acknowledge` | armed page | takes a message back; "Tôi đã đọc" for `unverified` |
 
 An armed page sends its key as `X-Orc-Page`. Routes of commands refuse a request with an `Origin`. `/api/notify`, `/api/clear` and `/api/session-end` stay for the hooks of older plugins.
@@ -1400,7 +1417,8 @@ An armed page sends its key as `X-Orc-Page`. Routes of commands refuse a request
 `permissions: [{"id", "kind", "project", "tool", "folder", "mode", "agent", "parts", "described", "fingerprint", "rules", "saved_for": "folder" | "repository",
 "asked_at", "expires_at", "offer", "reason", "actor", "window"?, "worker_name"?, "worker_id"?}]`. A card counts once in `waiting`, like a reminder. Each project gains
 `windows: [{"window", "actor", "listening", "takes_messages", "holds_team"}]`,
-`messages: [{"id", "text", "created_at", "window", "status", "handed_at", "seen_at", "unheard", "reply", "from_earlier_session", "send_id", "revoked", "suspect"}]` and
+`messages: [{"id", "text", "created_at", "window", "status", "handed_at", "seen_at", "unheard", "reply", "from_earlier_session", "send_id", "revoked", "suspect",
+"files": [{"file", "sheet", "name", "kind", "size", "seconds"}]}]` (by id, never by path; `file` is `null` once it was cleaned up) and
 `unverified: {"count", "since", "items": [{"text", "cut", "found_at"}]}` or `null`.
 
 ### Errors and warnings
@@ -1417,7 +1435,7 @@ An armed page sends its key as `X-Orc-Page`. Routes of commands refuse a request
 | `project_locked` with `elsewhere` | commands | `elsewhere: true` |
 | `control_required`, `ticket_reused` | page, 403 | |
 | `control_unavailable`, `control_open_failed`, `control_busy` | `/api/control/open` | |
-| `message_invalid`, `too_many_messages`, `no_session`, `window_not_found` | `/api/message` | |
+| `message_invalid`, `too_many_messages`, `too_many_files`, `file_not_found`, `not_a_video`, `no_session`, `window_not_found` | `/api/message` | |
 | `message_already_taken` | `/api/message/withdraw` | `id` |
 | `permission_not_pending`, `permission_changed`, `approvals_off`, `rule_not_offered` | `/api/permission/answer` | |
 
@@ -1426,6 +1444,7 @@ An armed page sends its key as `X-Orc-Page`. Routes of commands refuse a request
 | What | Lives in | Survives |
 |---|---|---|
 | Messages, notice about foreign ones | `messages-<project id>.json` in the user folder | everything but the loss of that folder; a project that moves, or another `ORC_HOME`, has another file, and messages that still wait are left behind without a word |
+| Files of messages | `files-<project id>/` in the user folder | as the messages; cleaned up as said above |
 | Page keys, tickets, alarm, activity, permission requests | memory of the server | nothing |
 | The switch for approvals | the settings file of the user folder | everything but the loss of that folder |
 | `hook_key` | `server.json` of the user folder | the server process |
@@ -1442,5 +1461,5 @@ What is not covered: `design.md` 19.7.
 
 ### Left out on purpose
 
-Taking back a rule from the page; answering `AskUserQuestion` and `ExitPlanMode` there; writing to a worker; interrupting a running turn; files in a message; starting or waking a session; keeping activity on disk; proving that answers
+Taking back a rule from the page; answering `AskUserQuestion` and `ExitPlanMode` there; writing to a worker; interrupting a running turn; files in a message that are neither image nor video; starting or waking a session; keeping activity on disk; proving that answers
 and reports in `questions.json` are the user's.

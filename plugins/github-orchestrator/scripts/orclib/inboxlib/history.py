@@ -23,6 +23,7 @@ def _texts(question):
     yield question["text"]
     if question.get("reply"):  # what Claude answered to a message of the user
         yield question["reply"]["text"]
+    yield from (item["name"] for item in question.get("attachments", ()) if question["kind"] == MESSAGE)
     answer = question["answer"]
     if answer is None:
         return

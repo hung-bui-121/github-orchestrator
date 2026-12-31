@@ -193,7 +193,8 @@ trên GitHub thật.
 - Trang ghi rõ tin đang ở đâu: chưa nhận, đã nhận, đã trả lời. Claude chưa nhận thì bạn còn "Thu hồi" được.
 - Cần một phiên Claude Code của dự án đang mở và đang chờ trên trang, ví dụ sau "khởi động orchestrator". Trang báo "phiên chưa chạy lệnh chờ" thì gõ một
   câu bất kỳ trong Claude Code. Claude đang bận thì đọc tin ở bước kế tiếp; trang không ngắt được việc đang chạy.
-- Chưa đính kèm được file, chưa chạy được lệnh bắt đầu bằng `/`. Tin nhắn không thay được việc duyệt quyền.
+- Đính kèm được ảnh và video: dán bằng Ctrl+V, kéo thả, hoặc bấm "Thêm ảnh, video"; phải viết kèm một câu. File nằm trong thư mục người dùng trên máy bạn, xóa
+  7 ngày sau khi tin xong. Chưa đính kèm được loại file khác, chưa chạy được lệnh bắt đầu bằng `/`. Tin nhắn không thay được việc duyệt quyền.
 
 **Bật điều khiển.** Chỉ thẻ trình duyệt đã bật điều khiển mới nhắn được. Thẻ do plugin tự mở thì có sẵn. Tải lại trang là mất: bấm "Bật điều khiển" để có
 lại, một thẻ phụ hiện lên rồi tự đóng. Thẻ mở bằng địa chỉ Claude đưa trong chat chỉ trả lời câu hỏi và báo lỗi được; bấm "Mở thẻ điều khiển" để có một thẻ
@@ -213,10 +214,11 @@ quyền, trang hiện nguyên văn yêu cầu với các nút "Cho phép lần n
 - **"Luôn cho phép…"** cho xem đúng luật sẽ lưu rồi mới hỏi lại. Nút không có với lệnh nguy hiểm, lệnh ghép, lệnh chạy được mọi thứ (`python`, `bash`, `npx`…) và luật
   quá rộng. Claude Code ghi luật vào `.claude/settings.local.json`: trên Windows ở thư mục của phiên xin quyền, nên luật của một worker chỉ worker đó hưởng; trên
   macOS và Linux, theo tài liệu Claude Code, ở thư mục gốc của dự án nên mọi phiên cùng hưởng. Gỡ luật: gõ `/permissions` trong Claude Code.
+- **Ngoại lệ duy nhất, kể cả khi công tắc tắt:** Claude mở đúng ảnh, video bạn vừa gửi kèm tin, ở đúng phiên nhận tin, thì trang tự cho phép. Mọi thứ khác vẫn hỏi.
 - Dòng trong "Đã xong" ghi bạn đã bấm gì, để nhớ lại. Nó không phải bằng chứng: chương trình ghi được vào thư mục dự án thì sửa được dòng đó.
 
-**Những điều trang không chặn được.** Trang chỉ nghe trên máy bạn. Tin của bạn chỉ lưu trong thư mục người dùng, nên file trong dự án không giả làm tin của
-bạn được. Nhưng:
+**Những điều trang không chặn được.** Trang chỉ nghe trên máy bạn. Tin của bạn và ảnh, video kèm theo chỉ lưu trong thư mục người dùng, nên file trong dự án
+không giả làm tin của bạn được. Nhưng:
 
 - **Chương trình khác chạy bằng tài khoản máy của bạn** đọc được những gì bạn đọc được, kể cả khóa của trang. Biến môi trường `BROWSER` trỏ tới một chương
   trình thì chương trình đó nhận được địa chỉ mở trang. Trang có cảnh báo khi mã mở trang bị dùng hai lần, nhưng chương trình đó có thể tắt trang trước khi

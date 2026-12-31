@@ -13,7 +13,7 @@ from .store import HANDED, MESSAGE, already_taken, delivery_of, is_open_form, ow
 from .teamview import ASK_SECONDS, TeamView
 from .uploads import received
 from .userfiles import display_folder
-from .validation import validate_message, validate_questions, validate_reply, validate_verify_list, validate_verify_outcome
+from .validation import validate_message, validate_message_files, validate_questions, validate_reply, validate_verify_list, validate_verify_outcome
 from .verifylist import VerifyList
 
 LONG_POLL_SECONDS = 25
@@ -48,7 +48,8 @@ ANSWER_FIELDS = ("id", "text", "context", "issue", "kind", "worker", "options", 
 MESSAGE_FIELDS = ("id", "kind", "text", "created_at")
 REPORT_FIELDS = ("id", "text", "context", "fields", "files", "submit")
 ATTENTION_FIELDS = ("id", "folder", "since", "worker_name", "worker_id")
-INTERNAL_FIELDS = ("session", "taken_by", "read_by", "delivered_at", "to")
+INTERNAL_FIELDS = ("session", "taken_by", "read_by", "delivered_at", "to", "attachments")
+READ_KEYS = {"file_path", "offset", "limit", "pages"}  # of the tool Read: which file, and which part of it
 
 
 def _pick(source, fields):
@@ -71,6 +72,11 @@ def _marks(question, owner_now, session, sessions, started_at):
     return ownership(question, owner_now, session, sessions, started_at)
 
 
+def _same_spelling(path, ours):
+    """The same path to the letter, but for what the system itself does not tell apart. One that goes up again is none."""
+    return ".." not in path.replace("\\", "/").split("/") and os.path.normcase(os.path.normpath(path)) == os.path.normcase(os.path.normpath(ours))
+
+
 def _made(record):
     """For showing only: the order in which things were made, as far as their times tell. Nothing is decided by it."""
     return record["created_at"], record["id"]
@@ -79,7 +85,8 @@ def _made(record):
 def describe(questions, session, sessions, started_at, owner_of=owner):
     """What `list` shows: everything stored but the open form, with ownership instead of session ids."""
     return [dict({key: value for key, value in q.items() if key not in INTERNAL_FIELDS},
-                 **_marks(q, owner_of(q), session, sessions, started_at))
+                 **dict({"files": len(q["attachments"])} if q["kind"] == MESSAGE and "attachments" in q else {},
+                        **_marks(q, owner_of(q), session, sessions, started_at)))
             for q in sorted(questions, key=_made) if not is_open_form(q)]
 
 
@@ -299,6 +306,10 @@ class Hub:
                     self._tell(history=True)
         result = self._poll(session, waiter, first, seconds, gone, MESSAGE in takes)
         self._save_taken([answer["id"] for answer in result["answers"] if answer["kind"] in HANDED], session)
+        for answer in result["answers"]:  # without the lock: every file is looked at
+            files = self.store.sent_files(self.store.get(answer["id"])) if answer["kind"] == MESSAGE else ()
+            if files:
+                answer["files"] = files
         return result
 
     def _poll(self, session, waiter, first, seconds, gone, takes_messages):
@@ -392,22 +403,65 @@ class Hub:
 
     # --- messages of the user. Whether the caller may speak for him is decided before, see server.Handler ---
 
-    def send_message(self, text, window=None, send_id=""):
+    def send_message(self, text, window=None, send_id="", files=None):
         """On disk before the page is told that it was sent. `window`: the number of the window the user chose; None: the
         one that holds the team of workers, else the first. `send_id`: see Store.send_message; what was sent before is
-        found before anything else is asked, because its window may be closed by now."""
-        text = validate_message(text)
+        found before anything else is asked, because its window may be closed by now. `files`: see validate_message_files."""
+        text, files = validate_message(text), validate_message_files(files)
         self._contact()
         with self.files():
-            message_id = self.store.sent_before(text, send_id)
+            message_id = self.store.sent_before(text, send_id, files)
             if message_id is None:
                 with self.changed:
                     if self._reap():
                         self.publish()
                     to = self._session_of(window)
-                message_id = self.store.send_message(text, to, send_id)
+                message_id = self.store.send_message(text, to, send_id, files)
                 self._tell(history=True)
         return {"id": message_id}
+
+    def upload_sent(self, name, length, read, sheet=False):
+        """A file for a message that the user has not sent yet: no more than a file in his folder, until a message names it.
+        `sheet`: the image with the frames of a video."""
+        self._contact()
+        if not self.store.sent_dir:
+            raise OrcError("store_failed", "Không lưu được file: kho này không có chỗ cho file của tin nhắn.")
+        with received(self.store.sent_dir, name, length, read, sheet=sheet) as stored:
+            pass
+        with self.files():
+            self.store.make_room_for_sent()
+        return {"file": stored.id, "kind": stored.kind, "size": stored.size}
+
+    def remove_sent(self, file_id):
+        self._contact()
+        with self.files():
+            self.store.remove_sent(file_id)
+
+    def is_sent_file(self, session, tool, tool_input):
+        """Claude wants to read exactly a file that the user attached to a message, in the session that got the message. It
+        is the one thing the page allows by itself: the user handed that very file to that very session a moment ago. The
+        path has to be the one a `wait` gave out, spelled as it was but for letters and slashes where the system knows no
+        difference, and nothing on the way may lead elsewhere. Anything else that is asked along with it: no."""
+        path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+        if tool != "Read" or not isinstance(path, str) or not set(tool_input) <= READ_KEYS or not self.store.sent_dir:
+            return False
+        with self.changed:
+            names = [name for message in self.store.messages()
+                     if message.get("attachments") and self._has(session, message) for item in message["attachments"]
+                     for name in (item["file"], item["sheet"]) if name]
+        name = next((name for name in names if _same_spelling(path, os.path.join(self.store.sent_dir, name))), None)
+        if name is None:
+            return False
+        folder, place = os.path.split(self.store.sent_dir)
+        try:
+            return os.path.isfile(path) and os.path.realpath(path) == os.path.join(os.path.realpath(folder), place, name)
+        except (OSError, ValueError):
+            return False
+
+    def _has(self, session, message):
+        """This session got this message from a `wait`, and it is still the user's word. Called with `changed` held."""
+        holder = message.get("read_by") or self.taken.get(message["id"], message.get("taken_by"))
+        return bool(session) and holder == session and not (message.get("suspect") or message.get("withdrawn") or self._kept_back(message))
 
     def withdraw_message(self, message_id):
         """One of two: a `wait` prints it, or the page says that it was taken back. Never both."""
@@ -573,6 +627,8 @@ class Hub:
         reply = b""
         if known is not None:
             session, facts = known
+            if event == "PermissionRequest" and self.is_sent_file(session, data.get("tool_name"), data.get("tool_input")):
+                return permissions.hook_output(permissions.ALLOW)  # as if it had never been asked: no card, no line anywhere
             record = hookevents.shape(event, data, dropped, secrets)  # without the lock: a large event takes a moment
             with self.changed:
                 if self.stopping:
@@ -1009,6 +1065,7 @@ class Hub:
                 "handed_at": message.get("read_at"), "seen_at": message.get("seen_at"),
                 "unheard": self._unheard(message, now) if status == "sent" else None, "reply": message.get("reply"),
                 "from_earlier_session": left_behind(message, self.sessions), "send_id": message.get("send_id"),
+                "files": self.store.sent_shown(message),
                 "revoked": bool(message.get("revoked")), "suspect": bool(message.get("suspect"))}
 
     def _unheard(self, message, now):

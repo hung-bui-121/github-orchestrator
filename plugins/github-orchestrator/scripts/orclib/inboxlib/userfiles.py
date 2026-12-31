@@ -1,6 +1,6 @@
 """The two files that belong to the user and not to a project: settings.json and projects.json. Losing them costs nothing
 that matters, so a damaged file counts as empty and a failed write is no error. The messages of the user are beside them,
-one file for each project: only its name is known here, see store.Saved."""
+one file for each project: only its name is known here, see store.Saved. For what he attached to them see uploads."""
 import hashlib
 import os
 import re
@@ -15,7 +15,7 @@ MAX_PROJECTS = 50
 MAX_NAME = 200
 OPEN, ENDED = "open", "ended"
 
-_ID = re.compile(r"[0-9a-f]{12}")
+PROJECT_ID = re.compile(r"[0-9a-f]{12}")
 _REPOSITORY = re.compile(r"[\w.-]+/[\w.-]+")
 
 
@@ -60,7 +60,7 @@ def project_id(directory):
 
 def message_file(folder, project):
     """Where the messages of the user to this project are kept: in the folder of the user, never in that of the project."""
-    if not isinstance(project, str) or not _ID.fullmatch(project):
+    if not isinstance(project, str) or not PROJECT_ID.fullmatch(project):
         raise ValueError("not the id of a project")
     return os.path.join(folder, "messages-%s.json" % project)
 
@@ -85,7 +85,7 @@ class KnownProjects:
     @staticmethod
     def _usable(entry):
         return isinstance(entry, dict) and all(isinstance(entry.get(key), str) for key in ("id", "directory", "name", "folder")) \
-            and bool(_ID.fullmatch(entry["id"])) and isinstance(entry.get("used_at"), (int, float)) \
+            and bool(PROJECT_ID.fullmatch(entry["id"])) and isinstance(entry.get("used_at"), (int, float)) \
             and isinstance(entry.get("repository"), (str, type(None))) and entry.get("state") in (OPEN, ENDED, None)
 
     def identify(self, directory):

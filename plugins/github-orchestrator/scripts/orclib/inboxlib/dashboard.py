@@ -14,7 +14,7 @@ import time
 import traceback
 
 from ..core import OrcError
-from . import browser, history, permissions
+from . import browser, history, permissions, uploads
 from .activity import Activity
 from .approvals import MAX_ASKS, MAX_HELD
 from .control import TICKET_PREFIX, Control, control_required
@@ -191,7 +191,7 @@ class Dashboard:
             self._wait_for(lambda: project not in self.leaving, project)
         claim = Claim(directory, self.address.get("token", ""))
         try:
-            store = Store(directory, self.now, message_file(self.folder, project))
+            store = Store(directory, self.now, *self._of_the_user(project))
             with contextlib.suppress(OrcError, OSError):  # could not be done: tried again in an hour
                 store.clean_files(arriving=False)  # now nobody can send a file
             sessions = Sessions(store.sessions, self.clock, probe=self.probe)
@@ -203,6 +203,18 @@ class Dashboard:
                 on_page = any(hub.claim is claim for hub in [*self.hubs.values(), *self.leaving.values()])
             if not on_page:
                 claim.release()
+
+    def _of_the_user(self, project):
+        """What a store keeps in the folder of the user: the file with the messages, and the folder with their files."""
+        return message_file(self.folder, project), uploads.sent_folder(self.folder, project)
+
+    def sweep_lost_files(self):
+        """Once, when the server starts: the files of messages to projects that are gone. One on a drive that is not there
+        right now looks the same, hence the long time."""
+        with self.changed:
+            listed = self.known.newest_first()
+        here = {entry["id"] for entry in listed if os.path.isdir(entry["directory"])}
+        uploads.sweep_lost(self.folder, here, self.now() - uploads.KEEP_LOST_SECONDS)
 
     def _show(self, project, hub):
         self.hubs[project] = hub
@@ -361,7 +373,7 @@ class Dashboard:
                 return None  # deleted
             if project not in (None, name):
                 return []
-            store = stores.get(name) or Saved(entry["directory"], message_file(self.folder, name))
+            store = stores.get(name) or Saved(entry["directory"], *self._of_the_user(name))
             shared = {"project": name, "project_name": entry["name"], "repository": entry["repository"], "folder": entry["folder"]}
             return [(place, dict(item, **shared)) for place, item in history.newest(name, store, text, before)]
         found = self._read_all(read, known)
@@ -410,7 +422,7 @@ class Dashboard:
             directories = [entry["directory"] for entry in self.known.newest_first() if entry["id"] == project]
         if not directories:
             raise self._unknown_project(project)
-        return Saved(directories[0]).file_path(file_id)
+        return Saved(directories[0], *self._of_the_user(project)).file_path(file_id)
 
     @staticmethod
     def _unknown_project(project):
@@ -523,11 +535,11 @@ class Dashboard:
             self.alarm_since, self.alarm_reached, self.alarm_decisions = None, 0, 0
             self._publish()
 
-    def send_message(self, project, text, window, key, send_id=""):
+    def send_message(self, project, text, window, key, send_id="", files=None):
         """A message of the user from an armed page. Remembers which key sent it, for the day that key is taken away: as
         long as the message is kept, also when Claude is through with it by then."""
         hub = self.hub(project)
-        sent = hub.send_message(text, window, send_id)
+        sent = hub.send_message(text, window, send_id, files)
         with self.changed:
             kept = {(name, message["id"]) for name, other in self.hubs.items() for message in other.store.messages()}
             self.sent_with = {entry: key_id for entry, key_id in self.sent_with.items() if entry in kept}

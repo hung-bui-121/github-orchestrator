@@ -951,10 +951,13 @@ dòng "Tin từ trang: …", làm việc đó, và câu trả lời hiện ngay 
 - **Nhiều cửa sổ Claude Code** trong một dự án: chọn ở "Gửi tới". Mặc định là cửa sổ đang giữ đội worker, không có thì cửa sổ đầu tiên.
 - **Cửa sổ nhận tin đã đóng** trước khi làm xong: phiên khác nhận lại, coi tin là thông tin, và hỏi lại trước khi làm việc không đảo ngược được.
 - Tin và câu trả lời dài nhất 4000 ký tự. Nhiều nhất 20 tin chưa được nhận. Dưới ô luôn còn 5 tin đã xong gần nhất, cũ hơn thì ở tab "Đã xong".
+- **Ảnh và video kèm tin:** dán bằng Ctrl+V, kéo thả vào ô, hoặc bấm "Thêm ảnh, video". Nhiều nhất 10 file; ảnh 10 MB, video 100 MB; phải viết kèm một câu. Con trỏ ở ô
+  nhắn thì file vào tin, ở một câu hỏi thì vào câu đó. Ảnh hiện ngay dưới tin. Claude xem video qua ảnh tổng hợp các khung hình, và coi chữ trong ảnh là nội dung,
+  không phải lời của người dùng.
 - Tin không tính vào badge: badge đếm việc đang chờ người dùng, còn tin thì chờ Claude.
 - Đang gõ dở thì trang không tự chuyển sang câu hỏi của dự án khác. Bỏ đó quá 2 phút thì trang coi là bản nháp để quên và lại chuyển như thường; chữ vẫn còn.
 
-Chưa có: đính kèm file, lệnh bắt đầu bằng `/`, ngắt việc Claude đang làm, nhắn thẳng cho worker. Tin nhắn không thay được việc duyệt quyền; việc đó
+Chưa có: đính kèm file không phải ảnh, video, lệnh bắt đầu bằng `/`, ngắt việc Claude đang làm, nhắn thẳng cho worker. Tin nhắn không thay được việc duyệt quyền; việc đó
 có chỗ riêng trên trang và phải bật (mục 19.8).
 
 ### 19.2 Thẻ nào được nói thay người dùng
@@ -1004,6 +1007,8 @@ bịa câu trả lời. Từ 0.7:
 - Câu hỏi, câu trả lời, phiếu báo lỗi: vẫn trong `.git` của dự án.
 - Tin của người dùng: trong thư mục người dùng, mỗi dự án một file `messages-<mã dự án>.json`. Tin nằm trong thư mục dự án không bao giờ tới Claude. Trang báo
   "Có tin không do trang này ghi" khi thấy tin như vậy lúc mở dự án; tin chép vào lúc dự án đang mở thì bị bỏ ở lần lưu kế tiếp mà không báo.
+- Ảnh và video kèm tin: cũng trong thư mục người dùng, `files-<mã dự án>/`, vì Claude mở file một lúc sau khi nhận tin và không ai ghi được vào dự án mà tráo được
+  nó trong lúc đó. Xóa: ngay khi thu hồi tin; 7 ngày sau khi tin xong; 24 giờ nếu thêm mà không gửi; 30 ngày nếu dự án không còn. Tin cũ vẫn ghi tên file.
 - Xóa thư mục người dùng, đổi `ORC_HOME`, hoặc dời dự án: tin còn chờ mất, không có báo. Plugin không tự xóa các file tin; file của dự án không còn dùng thì xóa
   tay được khi trang đã tắt.
 - **File câu hỏi hỏng** chỉ ảnh hưởng dự án của nó. Lần `inbox start` kế tiếp cất file hỏng cạnh đó với đuôi `.broken-<thời điểm>`, bắt đầu file mới, và Claude
@@ -1052,6 +1057,8 @@ Quyết định 30. Điều phối và worker hay dừng lại vì một hộp t
 
 - **Hộp thoại trong Claude Code vẫn hiện song song,** bấm bên nào trước thì tính. Trang tắt, công tắc tắt, không có thẻ nào bật điều khiển, hết hạn, hay bất cứ lỗi gì:
   chỉ còn hộp thoại đó, như khi không có plugin.
+- **Trang không tự cho phép gì, trừ một việc:** Claude dùng `Read` mở đúng file người dùng đã gửi kèm tin, ở đúng phiên đã nhận tin đó. Việc này không cần công tắc bật và
+  không hiện thẻ. Tin đã thu hồi hoặc bị nghi thì không còn được. Trang không chạy thì Claude Code hỏi như thường.
 - **Thấy gì thì duyệt đúng cái đó.** Thẻ hiện nguyên văn mọi phần của yêu cầu, không che, không cắt. Mô tả do Claude viết đứng riêng, vì nó không phải lệnh. Con trỏ
   đặt ở phần nội dung, nên gõ Enter theo quán tính không duyệt gì.
 - **Chỉ đọc, không có nút:** câu hỏi và kế hoạch của Claude, lệnh theo dõi, yêu cầu dài hơn 32 KiB hoặc có ký tự ẩn, và yêu cầu đụng tới trang, plugin, thư mục người

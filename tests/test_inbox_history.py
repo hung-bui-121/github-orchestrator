@@ -1,4 +1,5 @@
 """History over all projects: order, pages, search, files, and that reading changes nothing."""
+import io
 import json
 import os
 import unittest
@@ -139,6 +140,17 @@ class HistoryTest(BoardCase):
 
 
 class HistoryFileTest(HttpCase):
+    def test_the_picture_of_a_message_while_its_project_is_closed(self):
+        self.hub.register("a", 10)
+        image = self.hub.upload_sent("a.png", len(PNG), io.BytesIO(PNG).read)["file"]
+        self.hub.send_message("Sửa nút này", None, "", [{"file": image, "name": "nút.png"}])
+        self.hub.release()
+        with self.board.changed:
+            self.board.hubs.clear()
+        item, = self.history(query="nút.png")["items"]
+        self.assertEqual((item["text"], [(file["file"], file["name"]) for file in item["files"]]), ("Sửa nút này", [(image, "nút.png")]))
+        self.assertEqual(self.fetch(image), (200, PNG))
+
     def upload(self, body, **query):
         query = "&".join("%s=%s" % pair for pair in dict({"project": self.shop}, **query).items())
         status, data = self.request("POST", "/api/upload?" + query, body)

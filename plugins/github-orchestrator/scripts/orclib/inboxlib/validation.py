@@ -25,6 +25,7 @@ MAX_MESSAGE = 4000  # what the user types into "Nhắn điều phối", and what
 LATEST_TIME = 10 ** 11  # seconds; browsers cannot show dates that are much later
 # The number of an issue, of a worker or of a process that a request names stays below this. What is saved has to be read
 # again, see store.LAW; a request is told in its own words, long before that.
+MAX_MESSAGE_FILES = 10  # as in the form for bug reports
 MAX_NUMBER = 2 ** 31
 LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")  # a GitHub account
 _WORD = re.compile(r"[a-z][a-z_-]{0,59}")  # a state, a status label, the code of an error
@@ -305,6 +306,30 @@ def validate_message(text):
     """The text of a message from the page as it is kept, or OrcError("message_invalid"). It is data from here on: nothing
     reads a command, an address or a mark out of it."""
     return _bounded(text, "message_invalid", "Tin nhắn phải có nội dung và không dài quá %d ký tự." % MAX_MESSAGE)
+
+
+def validate_message_files(raw):
+    """The files the page names with a message: [{"file": id, "name", "sheet": id or None, "seconds": number or None}]. Whether
+    they are there, and what they are, only the store can tell."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(map(_is_message_file, raw)):
+        raise OrcError("message_invalid", "Danh sách file của tin nhắn không đúng định dạng. Hãy tải lại trang rồi thử lại.")
+    if len(raw) > MAX_MESSAGE_FILES:
+        raise OrcError("too_many_files", "Ở đây chỉ nhận tối đa %d file. Hãy bỏ bớt file khác rồi thêm lại." % MAX_MESSAGE_FILES)
+    files = [{"file": item["file"], "name": item["name"], "sheet": item.get("sheet"), "seconds": item.get("seconds")} for item in raw]
+    named = [name for item in files for name in (item["file"], item["sheet"]) if name]
+    if len(set(named)) < len(named):
+        raise OrcError("message_invalid", "Có một file được thêm hai lần. Hãy bỏ bớt một.")
+    return files
+
+
+def _is_message_file(item):
+    if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("file", "name")):
+        return False
+    seconds = item.get("seconds")
+    return isinstance(item.get("sheet"), (str, type(None))) and (seconds is None or (
+        isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and 0 <= seconds < MAX_NUMBER))
 
 
 def validate_reply(text):

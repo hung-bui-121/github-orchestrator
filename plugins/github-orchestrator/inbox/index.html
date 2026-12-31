@@ -329,6 +329,7 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 .drop > .icon { width: 2rem; height: 2rem; color: var(--muted); }
 .drop-text { flex: 1 1 14rem; }
 .drop.over { border-style: solid; border-color: var(--go); background: var(--go-soft); }
+.talk.over { outline: 0.125rem solid var(--go); outline-offset: -0.25rem; background: var(--go-soft); }
 .upload { display: grid; grid-template-columns: 7rem 1fr auto; gap: 0.25rem 1rem; align-items: center; padding: 0.625rem 0; border-bottom: 0.0625rem solid var(--rule); }
 .upload-thumb { display: grid; grid-template: 100% / 100%; place-items: center; height: 4rem; overflow: hidden; background: var(--well); border-radius: var(--radius); }
 .refused .upload-thumb { color: var(--bad); }
@@ -377,6 +378,9 @@ main { width: 100%; max-width: 90rem; margin: 0 auto; }
 /* a word to the orchestrator: the box, then what was sent and how far it got */
 .talk { padding: 1rem 1rem 0.875rem; border-bottom: 0.0625rem solid var(--rule); }
 .talk-row { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 0.625rem; }
+.talk .files, .talk-item .gallery { max-width: 44rem; }
+.talk .files:empty { display: none; }
+.talk-item .gallery { margin-top: 0.5rem; }
 .talk-count { font-variant-numeric: tabular-nums; }
 .talk-count.is-over { color: var(--bad); font-weight: 600; }
 .talk-windows { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; align-items: center; margin-top: 0.625rem; }
@@ -708,7 +712,11 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
             <textarea id="talk-text" rows="2" aria-describedby="talk-count talk-note"></textarea>
             <fieldset id="talk-windows" class="talk-windows" hidden></fieldset>
             <div class="talk-row"><button id="talk-send" class="button primary" type="submit" disabled>Gửi cho Claude</button>
+              <button id="talk-add" class="button" type="button">Thêm ảnh, video</button><input id="talk-picker" type="file" multiple hidden aria-label="Ảnh, video cho tin nhắn">
               <span id="talk-count" class="talk-count hint"></span><span id="talk-keys" class="hint"></span></div>
+            <p id="talk-paste" class="talk-note hint"></p>
+            <div id="talk-files"></div>
+            <p id="talk-wait" class="talk-note hint" role="status"></p>
             <p id="talk-error" class="error" role="alert"></p>
             <p id="talk-note" class="talk-note hint">Claude đọc tin ở bước kế tiếp, trang không ngắt được việc đang chạy. Lệnh bắt đầu bằng <code>/</code> không chạy được từ đây.</p>
           </form>
@@ -825,6 +833,7 @@ const AT_END = 48;                        // so many pixels before the end of th
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_ANSWER = 10000;
 const MAX_MESSAGE = 4000;      // a message to the orchestrator; the server says the same
+const MAX_MESSAGE_FILES = 10;  // so does it here
 const CHANNEL_NAME = "orc-control";
 const HANDOVER_MS = 500;       // how long a tab that brings a key waits for a tab that wants it
 const WANT_MS = 60000;         // how long a tab that asked for a key waits for it
@@ -1287,7 +1296,7 @@ async function readStream() {
 
 function receive(message) {
   const isOutdated = snapshot && message.build !== snapshot.build;
-  if (isOutdated && ![...cards.values()].some((card) => card.unsent) && !waitingFiles.length && !handlingFiles) {
+  if (isOutdated && ![...cards.values()].some((card) => card.unsent) && !waitingFiles.some(mayGoOn) && !handlingFiles) {
     location.reload(); // the plugin was updated; token, drafts and the open question are kept for the new page
     return;
   }
@@ -1329,9 +1338,12 @@ function setConnection(state) {
 const waitingFiles = []; // one at a time: browsers allow few connections, and the answers need one of them
 let handlingFiles = false;
 
+/** Not a file for a message that still has to be uploaded while this tab has no key: it waits until the tab has one again. */
+const mayGoOn = (entry) => entry.removed || !entry.isMessage || Boolean(pageKey) || Boolean(entry.id && (entry.kind === "image" || entry.sheet || entry.unreadable));
+
 /** The next file whose project is on the page. The others stay until it is back. */
 function nextFile() {
-  const position = waitingFiles.findIndex((entry) => entry.removed || isOnPage({ id: entry.project }));
+  const position = waitingFiles.findIndex((entry) => entry.removed || (isOnPage({ id: entry.project }) && mayGoOn(entry)));
   return position < 0 ? null : waitingFiles.splice(position, 1)[0];
 }
 
@@ -1345,6 +1357,13 @@ async function handleFiles() {
       entry.show("ready");
     } catch (reason) {
       if (entry.removed) continue;
+      if (entry.isMessage && reason.code === "control_required") { // the key was taken away: nothing is wrong with the file
+        pageKey = "";
+        waitingFiles.unshift(entry);
+        entry.show("waiting");
+        render();
+        continue;
+      }
       const mayWorkLater = !reason.code || ["inbox_stopped", "forbidden", "project_not_open"].includes(reason.code);
       if (reason.code === "project_not_open" && !isOnPage({ id: entry.project })) entry.attempts = 0;
       if (mayWorkLater && ++entry.attempts < MAX_ATTEMPTS) {
@@ -1352,7 +1371,8 @@ async function handleFiles() {
         entry.show("waiting");
         await pause(RETRY_MS);
       } else {
-        entry.refuse(reason.code ? reason.message
+        entry.refuse(entry.isMessage && reason.code === "file_type_not_supported"
+          ? `File ${entry.name} không phải ảnh hoặc video đọc được (png, jpg, gif, webp, svg, mp4, mov, webm).` : reason.code ? reason.message
           : `Không tải được file ${entry.name}. Hãy kiểm tra file còn mở được không, rồi thêm lại.`);
       }
     }
@@ -1360,13 +1380,13 @@ async function handleFiles() {
   handlingFiles = false;
 }
 
-const removedFiles = new Map(); // id -> project: what the server does not know about yet
+const removedFiles = new Map(); // id -> { project, isMessage }: what the server does not know about yet
 
 async function deleteFiles() {
-  for (const [id, project] of removedFiles) {
+  for (const [id, { project, isMessage }] of removedFiles) {
     if (connection !== "connected") return; // tried again with the next connection
     try {
-      await post("upload/remove", { project, file: id });
+      await post(isMessage ? "message/file/remove" : "upload/remove", { project, file: id });
     } catch (reason) {
       if (!reason.code || reason.code === "inbox_stopped") return;
     }
@@ -1378,7 +1398,7 @@ async function deleteFiles() {
 async function prepareFile(entry) {
   if (!entry.id) {
     entry.show("uploading");
-    const stored = await sendFile({ project: entry.project, question: entry.question, name: entry.name }, entry.blob, entry);
+    const stored = await sendFile({ project: entry.project, ...(!entry.isMessage && { question: entry.question }), name: entry.name }, entry.blob, entry);
     entry.keep({ id: stored.file, kind: stored.kind, size: stored.size });
   }
   if (entry.kind === "image") {
@@ -1394,7 +1414,7 @@ async function prepareFile(entry) {
   const sheet = await drawSheet(entry.blob || await getFile(entry.project, entry.id));
   if (entry.removed) return;
   if (!sheet) return entry.keep({ unreadable: true });
-  const stored = await sendFile({ project: entry.project, sheet_of: entry.id, seconds: sheet.seconds }, sheet.image, entry);
+  const stored = await sendFile({ project: entry.project, ...(entry.isMessage ? { sheet: 1 } : { sheet_of: entry.id, seconds: sheet.seconds }) }, sheet.image, entry);
   entry.preview = entry.urlFor(sheet.image);
   entry.keep({ sheet: stored.file, seconds: sheet.seconds });
 }
@@ -1404,8 +1424,9 @@ function sendFile(query, blob, entry) {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     entry.request = request;
-    request.open("POST", "/api/upload?" + new URLSearchParams(query));
+    request.open("POST", (entry.isMessage ? "/api/message/upload?" : "/api/upload?") + new URLSearchParams(query));
     request.setRequestHeader("X-Orc-Token", token);
+    if (entry.isMessage) request.setRequestHeader("X-Orc-Page", pageKey);
     request.responseType = "json";
     request.upload.addEventListener("progress", (event) => entry.progress(event.loaded / event.total));
     request.addEventListener("load", () => {
@@ -1656,10 +1677,10 @@ function createGroups(question, fields, files) {
   return groups;
 }
 
-/** One file in the list of a question, from being chosen until it is sent, removed or refused. */
+/** One file in the list of a question or of a message, from being chosen until it is sent, removed or refused. */
 function createEntry(box, start) {
-  const entry = Object.assign({ project: box.question.project, question: box.question.id, urlFor: box.urls.make, attempts: 0,
-    phase: "waiting" }, start);
+  const entry = Object.assign({ project: box.question.project, question: box.question.id, isMessage: Boolean(box.question.isMessage), urlFor: box.urls.make,
+    attempts: 0, phase: "waiting" }, start);
   const thumb = el("div", { className: "upload-thumb" });
   const status = el("p");
   const bar = el("progress", { max: 1, value: 0, hidden: true });
@@ -1702,7 +1723,7 @@ function createEntry(box, start) {
     note.textContent = phase !== "ready" || entry.kind !== "video" ? "" : [
       entry.unreadable ? "Trình duyệt không đọc được video này nên Claude chưa xem được nội dung. Video vẫn được đính kèm; " +
         "hãy tả kỹ hơn bằng chữ hoặc thêm ảnh chụp màn hình." : "Claude xem 9 hình cắt từ video này.",
-      entry.size > FREE_VIDEO_BYTES ? "Video nặng trên 10 MB: chỉ đưa lên GitHub được khi dùng gói GitHub trả phí." : "",
+      entry.size > FREE_VIDEO_BYTES && !entry.isMessage ? "Video nặng trên 10 MB: chỉ đưa lên GitHub được khi dùng gói GitHub trả phí." : "",
     ].filter(Boolean).join(" ");
     if (phase === "ready" && entry.preview) {
       thumb.replaceChildren(imageButton(entry.preview, entry.kind === "video" ? "9 hình cắt từ " + entry.name : entry.name));
@@ -1715,34 +1736,40 @@ function createEntry(box, start) {
   return entry;
 }
 
-/** The part of a question that takes images and videos. */
-function createFilesBox(question, urls, changed) {
-  const wanted = question.files;
-  const entries = [];
-  let resting = []; // files of a draft: looked at when the user opens what they belong to
-  const box = { question, urls, changed, add, remove, restore, message, abandon, open };
-  const list = el("ul", { className: "uploads", ariaLabel: "File đã thêm" });
+/** Where the user drops or chooses files for a question. */
+function createDropZone(wanted, add) {
   const picker = el("input", { type: "file", multiple: wanted.max > 1, accept: ACCEPTED, hidden: true });
   const choose = el("button", { type: "button", className: "button", textContent: "Chọn ảnh hoặc video" });
-  const problem = el("p", { className: "error", role: "alert" });
   choose.addEventListener("click", () => picker.click());
   picker.addEventListener("change", () => {
     add([...picker.files]);
     picker.value = ""; // so that the same file can be chosen again
   });
-  box.choose = choose;
-  box.zone = el("div", { className: "drop" }, icon("media"), el("div", { className: "drop-text" },
+  return { choose, zone: el("div", { className: "drop" }, icon("media"), el("div", { className: "drop-text" },
     el("p", { textContent: `Kéo thả file vào đây, hoặc dán ảnh chụp màn hình bằng ${PASTE_KEYS}.` }),
     el("p", { className: "hint", textContent: `Tối đa ${wanted.max} file. Ảnh tối đa 10 MB, video tối đa 100 MB; ` +
-      "video trên 10 MB chỉ đưa lên GitHub được khi dùng gói GitHub trả phí." })), choose, picker);
-  box.root = el("div", { className: "files" }, box.zone, problem, list, el("p", { className: "hint stored-here",
-    textContent: "File chỉ được lưu trên máy tính này cho tới khi bạn xác nhận đưa lên GitHub." }));
+      "video trên 10 MB chỉ đưa lên GitHub được khi dùng gói GitHub trả phí." })), choose, picker) };
+}
+
+/** The part of a question that takes images and videos. A message (`isMessage`) has the same, around the box it is written in. */
+function createFilesBox(question, urls, changed) {
+  const wanted = question.files;
+  const entries = [];
+  let resting = []; // files of a draft: looked at when the user opens what they belong to
+  const box = { question, urls, changed, add, remove, restore, message, abandon, open, leave };
+  const list = el("ul", { className: "uploads", ariaLabel: "File đã thêm" });
+  const problem = el("p", { className: "error", role: "alert" });
+  const { choose, zone } = question.isMessage ? { choose: $("talk-add"), zone: $("talk") } : createDropZone(wanted, add);
+  Object.assign(box, { choose, zone, storedHere: el("p", { className: "hint stored-here", textContent: question.isMessage
+    ? "File chỉ được lưu trên máy tính này và đưa cho Claude đọc." : "File chỉ được lưu trên máy tính này cho tới khi bạn xác nhận đưa lên GitHub." }) });
+  box.root = el("div", { className: "files" }, question.isMessage ? null : zone, problem, list, box.storedHere);
 
   const accepted = () => entries.filter((entry) => entry.phase !== "refused");
   box.count = () => accepted().length;
   box.isBusy = () => accepted().some((entry) => entry.phase !== "ready");
   box.ids = () => accepted().map((entry) => entry.id);
   box.names = () => accepted().map((entry) => entry.name);
+  box.named = () => accepted().map(({ id, name, sheet, seconds }) => ({ file: id, name, sheet: sheet || null, seconds: seconds ?? null }));
   box.draft = () => accepted().map(({ id, name, kind, size, sheet, seconds, unreadable }) =>
     ({ id, name, kind, size, sheet, seconds, unreadable }));
 
@@ -1763,6 +1790,8 @@ function createFilesBox(question, urls, changed) {
 
   function add(files) {
     message("");
+    const isRefused = question.isMessage && whyNoFiles();
+    if (isRefused) return message(isRefused);
     for (const file of files) {
       const entry = insert({ name: file.name, blob: file }, accepted().length >= wanted.max
         ? `Ở đây chỉ nhận tối đa ${wanted.max} file. Hãy bỏ bớt file khác rồi thêm lại.`
@@ -1791,7 +1820,7 @@ function createFilesBox(question, urls, changed) {
 
   function remove(entry) {
     forget(entry);
-    if (entry.id) removedFiles.set(entry.id, entry.project);
+    if (entry.id) removedFiles.set(entry.id, entry);
     deleteFiles();
     const position = entries.indexOf(entry);
     entries.splice(position, 1);
@@ -1805,6 +1834,18 @@ function createFilesBox(question, urls, changed) {
 
   function abandon() {
     entries.forEach(forget);
+  }
+
+  /** A message has these files now: they are not in the way of the next one, and neither is what was refused. */
+  function leave(ids) {
+    for (const entry of entries.filter(({ id, phase }) => ids.includes(id) || phase === "refused")) {
+      forget(entry);
+      entries.splice(entries.indexOf(entry), 1);
+      entry.root.remove();
+    }
+    if (!entries.length) urls.release();
+    message("");
+    changed();
   }
 
   return box;
@@ -3061,16 +3102,19 @@ const talk = {
   pulling: new Set(),     // project/id of the messages that are being taken back
   reading: new Set(),     // the projects whose "Tôi đã đọc" is on its way
   foreignError: "",       // why that was refused
-  attempts: new Map(),    // project -> { id, text }: what is being sent, until the server is known to have it
+  attempts: new Map(),    // project -> { id, text, files }: what is being sent, until the server is known to have it
+  files: new Map(),       // project -> the files for its next message, see createFilesBox
+  galleries: new Map(),   // project/id -> { content, gallery, release }: the files of the messages on the page
   editedAt: 0,            // when the box was last written in
   read: new Map(),        // project -> the time of the newest answer of Claude that the user has seen
   told: new Map(),        // project -> the same for what was read out
 };
 
 const messageDraft = (project) => drafts.key(project + "-message");
+const filesDraft = (project) => drafts.key(project + "-message-files");
 const attemptKey = (project) => "send:" + project;
 /** A message that was begun in a project whose box is not the one on the page right now. */
-const hasDraftElsewhere = (project) => !(place.project === project.id && place.part === DESK) && Boolean(storage.get(messageDraft(project.id)));
+const hasDraftElsewhere = (project) => !(place.project === project.id && place.part === DESK) && Boolean(storage.get(messageDraft(project.id)) || storage.get(filesDraft(project.id)));
 const windowsOf = (project) => isOnPage(project) && !project.ended && project.windows || [];
 const messagesOf = (project) => isOnPage(project) && project.messages || [];
 const newestReply = (project) => Math.max(0, ...messagesOf(project).map((message) => message.reply ? message.reply.at : 0));
@@ -3111,6 +3155,8 @@ otherTabs?.addEventListener("message", ({ data }) => {
     pageKey = data.key;
     talk.armNote = talk.error = "";
     stream?.abort(); // a key lives as long as a stream presents it
+    for (const box of talk.files.values()) box.message("");
+    handleFiles();
     announce("Đã bật điều khiển cho thẻ này.");
     render();
   }
@@ -3219,14 +3265,44 @@ function chosenWindow(project) {
   return talk.chosen.get(project.id) ?? (windows.find((entry) => entry.holds_team) || windows[0])?.window ?? null;
 }
 
-/** What the server is told to call this try. The same words tried again are the same try, so that a message whose
+/** Why no file can be added to a message now, or "". */
+const whyNoFiles = () => !windowsOf(projectOf(talk.project)).length ? $("talk-locked").textContent : pageKey ? "" : "Hãy bấm “Bật điều khiển” rồi thêm lại file.";
+
+const readDraft = (key) => {
+  try {
+    return JSON.parse(storage.get(key));
+  } catch {
+    return null; // nothing usable was kept
+  }
+};
+
+/** The files for the next message to a project. Made once, and from then on only shown or not. */
+function talkFiles(project) {
+  if (!talk.files.has(project)) {
+    const box = createFilesBox({ project, id: "message", isMessage: true, files: { max: MAX_MESSAGE_FILES } }, createUrls(), () => {
+      if (talk.files.get(project) !== box) return; // what was kept is being read
+      const kept = box.draft();
+      if (kept.length) storage.set(filesDraft(project), JSON.stringify(kept));
+      else storage.remove(filesDraft(project));
+      talk.editedAt = Date.now();
+      talk.error = "";
+      if (talk.project === project && snapshot) showTalk(projectOf(project));
+    });
+    const kept = readDraft(filesDraft(project));
+    if (Array.isArray(kept)) box.restore(kept);
+    talk.files.set(project, box);
+  }
+  return talk.files.get(project);
+}
+
+/** What the server is told to call this try. The same words and files tried again are the same try, so that a message whose
     reply got lost is not kept twice; kept beside the draft, because the page may be loaded again in between. */
-function attemptOf(project, text) {
+function attemptOf(project, text, files) {
   let attempt = talk.attempts.get(project);
   try {
     attempt ||= JSON.parse(storage.get(attemptKey(project)));
   } catch { /* nothing usable was kept */ }
-  if (!attempt || attempt.text !== text || !/^[0-9a-f]{32}$/.test(attempt.id)) attempt = { id: randomNonce(), text };
+  if (!attempt || attempt.text !== text || JSON.stringify(attempt.files || []) !== JSON.stringify(files) || !/^[0-9a-f]{32}$/.test(attempt.id)) attempt = { id: randomNonce(), text, files };
   talk.attempts.set(project, attempt);
   storage.set(attemptKey(project), JSON.stringify(attempt));
   return attempt;
@@ -3238,6 +3314,7 @@ function finishAttempt(project, attempt) {
   talk.attempts.delete(project);
   storage.remove(attemptKey(project));
   if ((storage.get(messageDraft(project)) || "").trim() === attempt.text) storage.remove(messageDraft(project));
+  if (attempt.files?.length) talkFiles(project).leave(attempt.files);
   if (talk.project === project) {
     talk.error = "";
     if ($("talk-text").value.trim() === attempt.text) $("talk-text").value = ""; // not what was written since
@@ -3262,13 +3339,14 @@ async function sendMessage() {
   const box = $("talk-text");
   const text = box.value.trim();
   if (talk.isSending || $("talk-send").disabled) return;
-  const attempt = attemptOf(project.id, text);
+  const files = talkFiles(project.id);
+  const attempt = attemptOf(project.id, text, files.ids());
   talk.isSending = true;
   talk.error = "";
   render();
   try {
     await post("message", { project: project.id, text, window: windowsOf(project).length > 1 ? chosenWindow(project) : null,
-      send_id: attempt.id });
+      send_id: attempt.id, files: files.named() });
     finishAttempt(project.id, attempt);
     if ($("talk-form").contains(document.activeElement)) box.focus({ preventScroll: true }); // the button is off again: go on writing
     announce("Đã gửi cho Claude.");
@@ -3308,6 +3386,20 @@ function messageState({ status, unheard, handed_at, seen_at, reply, revoked }) {
   }[status];
 }
 
+/** The files of a message. Kept while the line around them is written again: a picture is fetched once. */
+function galleryOf(key, project, files = []) {
+  const content = JSON.stringify(files);
+  let known = talk.galleries.get(key);
+  if (known?.content !== content) {
+    known?.release();
+    const urls = createUrls();
+    known = { content, gallery: files.length ? createGallery(project, files, urls) : null, release: urls.release };
+    talk.galleries.set(key, known);
+    known.gallery?.open();
+  }
+  return known.gallery && known.gallery.root;
+}
+
 function createMessage(project, message, look) {
   const sent = new Date(message.created_at * 1000);
   const state = el("p", { className: "talk-state hint" },
@@ -3326,7 +3418,7 @@ function createMessage(project, message, look) {
   }
   const isUnderWay = ["sent", "handed", "seen"].includes(message.status);
   return [
-    el("p", { className: "talk-text keep-lines", textContent: message.text }), state,
+    el("p", { className: "talk-text keep-lines", textContent: message.text }), galleryOf(project.id + "/" + message.id, project.id, message.files), state,
     message.suspect ? el("p", { className: "error", textContent: SUSPECT_TEXT }) : null,
     message.from_earlier_session && isUnderWay ? el("p", { className: "hint", textContent: EARLIER_TEXT }) : null,
     message.reply ? el("p", { className: "talk-reply keep-lines" }, el("strong", { textContent: "Claude: " }), message.reply.text) : null,
@@ -3390,7 +3482,10 @@ function showTalk(project) {
     talk.error = "";
     talk.foreignError = "";
     box.value = storage.get(messageDraft(project.id)) || "";
+    $("talk-files").replaceChildren(talkFiles(project.id).root);
+    talkFiles(project.id).open();
   }
+  const files = talkFiles(project.id);
   const offline = isOffline();
   const windows = windowsOf(project);
   const isLocked = !windows.length;
@@ -3404,9 +3499,13 @@ function showTalk(project) {
   $("talk-locked").hidden = !isLocked || offline;
   $("talk-count").textContent = `${length}/${MAX_MESSAGE} ký tự`;
   $("talk-count").classList.toggle("is-over", isLong);
-  $("talk-send").disabled = isLocked || offline || !isArmed || isLong || !length;
+  $("talk-send").disabled = isLocked || offline || !isArmed || isLong || !length || files.isBusy();
   $("talk-send").textContent = talk.isSending ? "Đang gửi…" : "Gửi cho Claude";
   $("talk-error").textContent = isLong ? `Tin nhắn không được dài quá ${MAX_MESSAGE} ký tự. Hãy rút gọn rồi gửi.` : talk.error;
+  $("talk-add").disabled = isLocked || talk.isSending;
+  $("talk-wait").textContent = !files.count() || isLocked ? "" : files.isBusy() ? (isArmed ? "Đang tải file lên, xong sẽ gửi được." : "")
+    : length ? "" : "Hãy viết một câu cho Claude biết cần làm gì với file này.";
+  files.storedHere.hidden = !files.count();
   $("talk-arm").hidden = isArmed || offline;
   const cannotOpen = snapshot.control?.can_open === false; // an older server says nothing, and refuses the press
   $("talk-arm-title").textContent = isViewOnly ? VIEW_ONLY_TEXT : "Thẻ này chưa được bật điều khiển";
@@ -3449,6 +3548,11 @@ function showTalk(project) {
   });
   if (nodes.length !== list.children.length || nodes.some((node, index) => node !== list.children[index])) list.replaceChildren(...nodes);
   list.hidden = !nodes.length;
+  for (const [key, known] of talk.galleries) {
+    if (messagesOf(project).some((message) => project.id + "/" + message.id === key)) continue;
+    known.release();
+    talk.galleries.delete(key);
+  }
   if (focused && !focused.contains(document.activeElement)) { // the line was written again, with or without its button
     (nodes.includes(focused) && focused.querySelector("button") || (box.disabled ? $("desk-title") : box)).focus({ preventScroll: true });
   }
@@ -3483,6 +3587,11 @@ $("talk-text").addEventListener("keydown", (event) => {
   sendMessage();
 });
 $("talk-arm-go").addEventListener("click", askForKey);
+$("talk-add").addEventListener("click", () => $("talk-picker").click());
+$("talk-picker").addEventListener("change", () => {
+  talkFiles(talk.project).add([...$("talk-picker").files]);
+  $("talk-picker").value = ""; // so that the same file can be chosen again
+});
 $("talk-foreign-read").addEventListener("click", () => {
   if (!$("talk-foreign-read").hasAttribute("aria-disabled")) acknowledgeForeign(talk.project);
 });
@@ -3577,7 +3686,7 @@ function applyState(state) {
   let moved = "";
   // At rest its box is shown. Every project writes into the same box, so the page never moves under somebody who types:
   // his next key, and Ctrl+Enter, would go to another orchestrator. Looked at only here, when a state comes in.
-  const isTyping = Boolean($("talk-text").value) && Date.now() - talk.editedAt < TYPING_IDLE_MS;
+  const isTyping = Boolean($("talk-text").value || storage.get(filesDraft(talk.project))) && Date.now() - talk.editedAt < TYPING_IDLE_MS;
   const isWriting = place && (rowsOf(place.project).some((card) => card.unsent) || isTyping);
   // Nobody is answering: the first question that comes in opens by itself, also in another project.
   if (first && !wasInvited && wasAtRest && !isWriting) {
@@ -4044,16 +4153,19 @@ $("done-more").addEventListener("click", () => loadHistory("more"));
 
 /* ---------- drop and paste ---------- */
 
-/** The form that takes the files: the one under the pointer or with the focus, or the only one that is open. */
+/** The form that takes the files: the one under the pointer or with the focus, or the only one that is open; without any, the
+    box for a message to the orchestrator. */
 function fileTaker(node) {
   if ($("panel-open").hidden || !place) return null;
+  const message = place.part === DESK ? { files: talkFiles(place.project) } : null;
+  if (message && $("talk").contains(node)) return message;
   const inView = [...cards.values()].filter((card) => isInView(card) && card.phase === "open");
   const takers = inView.filter((card) => card.files);
-  return inView.find((card) => card.root.contains(node)) || (takers.length === 1 ? takers[0] : inView[0]) || null;
+  return inView.find((card) => card.root.contains(node)) || (takers.length === 1 ? takers[0] : inView[0]) || message;
 }
 
 function showDropTarget(taker) {
-  for (const zone of document.querySelectorAll(".drop.over")) zone.classList.remove("over");
+  for (const zone of document.querySelectorAll(".drop.over, .talk.over")) zone.classList.remove("over");
   taker?.files?.zone.classList.add("over");
 }
 
@@ -4171,6 +4283,8 @@ $("banner-action").addEventListener("click", () => {
 showTheme(THEMES.includes(document.documentElement.dataset.theme) ? document.documentElement.dataset.theme : "auto");
 showNotificationState(false);
 $("talk-keys").textContent = SEND_KEYS + " để gửi";
+$("talk-picker").accept = ACCEPTED;
+$("talk-paste").textContent = `Dán ảnh chụp màn hình bằng ${PASTE_KEYS === "⌘V" ? "⌘V" : "Ctrl+V (Mac: ⌘V)"}, hoặc kéo thả vào đây. Tối đa ${MAX_MESSAGE_FILES} file; ảnh 10 MB, video 100 MB.`;
 render();
 stayConnected();
 </script>

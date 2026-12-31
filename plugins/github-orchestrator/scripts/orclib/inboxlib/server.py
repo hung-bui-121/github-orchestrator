@@ -35,8 +35,9 @@ TOKEN_HEADER = "X-Orc-Token"
 PAGE_HEADER = "X-Orc-Page"
 # What only a tab with a page key may ask for. The token is not enough: it is in server.json, where every session of the
 # project reads it, and these requests speak for the user. See control.Control.
-FOR_ARMED_PAGES = ("/api/control/lock", "/api/control/acknowledge", "/api/message", "/api/message/withdraw",
+FOR_ARMED_PAGES = ("/api/control/lock", "/api/control/acknowledge", "/api/message", "/api/message/upload", "/api/message/file/remove", "/api/message/withdraw",
                    "/api/message/acknowledge", "/api/control/approvals", "/api/permission/answer")
+UPLOADS = ("/api/upload", "/api/message/upload")  # the body is the file itself
 SEND_ID = re.compile(r"[0-9a-f]{32}")  # what a page calls one attempt to send a message; no secret
 PAGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "inbox", "index.html")
 
@@ -223,7 +224,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/control/lock": lambda b: board.lock(),
             "/api/control/acknowledge": lambda b: board.acknowledge(),
             "/api/message": lambda b: board.send_message(_str(b, "project"), b.get("text"), _window(b),
-                                                         self.headers.get(PAGE_HEADER, ""), _send_id(b)),
+                                                         self.headers.get(PAGE_HEADER, ""), _send_id(b), b.get("files")),
+            "/api/message/file/remove": lambda b: hub(b).remove_sent(_str(b, "file")),
             "/api/message/withdraw": lambda b: hub(b).withdraw_message(_int(b, "id")),
             "/api/message/acknowledge": lambda b: hub(b).acknowledge_unverified(),
             "/api/control/approvals": lambda b: board.set_approvals(b.get("on")),
@@ -249,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self._hello()
                     if self.command == "POST":
                         self.unread = self._content_length()
-                    uploading = self.command == "POST" and path == "/api/upload"
+                    uploading = self.command == "POST" and path in UPLOADS
                     raw = self._read_body() if self.command == "POST" and not uploading else None
                     if not uploading:
                         self.sent = raw or b""
@@ -259,13 +261,14 @@ class Handler(BaseHTTPRequestHandler):
                     if self.command == "POST" and self.path == "/api/sign-in":
                         return self._json(200, self._sign_in(self._parse(raw)))
                     self._check_token()
-                    if self.path in FOR_ARMED_PAGES:
+                    if uploading:
+                        self.discard_limit = MAX_UPLOAD_DISCARD  # also for the refusal of a tab without a key
+                    if path in FOR_ARMED_PAGES:  # without what stands behind "?": it must not lead around this
                         self._check_armed()
                     if self.command == "GET" and path == "/api/stream":
                         return self._stream(self._parse_query(query))
                     if uploading:
-                        self.discard_limit = MAX_UPLOAD_DISCARD
-                        return self._json(200, self._upload(self._parse_query(query)))
+                        return self._json(200, self._upload(path, self._parse_query(query)))
                     if self.command == "GET" and path == "/api/file":
                         return self._file(self._parse_query(query))
                     if self.path not in routes:
@@ -387,9 +390,11 @@ class Handler(BaseHTTPRequestHandler):
             raise OrcError("forbidden", "Đường dẫn này đã cũ hoặc đã được dùng.")
         return signed_in
 
-    def _upload(self, query):
+    def _upload(self, path, query):
         """The body is the file itself. Reading stops at the announced length, which `media` has checked by then."""
         hub, length = self.server.dashboard.hub(query.get("project", "")), self.unread
+        if path == "/api/message/upload":
+            return hub.upload_sent(query.get("name", ""), length, self._read, sheet=query.get("sheet") == "1")
         if "sheet_of" in query:
             return hub.upload_sheet(query["sheet_of"], _number(query, "seconds"), length, self._read)
         return hub.upload(int(_number(query, "question")), query.get("name", ""), length, self._read)
@@ -588,6 +593,7 @@ def main(folder):
     try:
         write_json(info, dict(dashboard.address, hook_key=server.hook_key))  # the anchor of commands and hooks
         dashboard.reopen(address is not None)
+        dashboard.background(dashboard.sweep_lost_files)
         # As long as what was handed over is there, a `wait` goes on looking for this server. It stays for a while after
         # the server has come: a `wait` that was in the middle of a look by then asks for it only once that look is over.
         if address:

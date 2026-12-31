@@ -3,7 +3,8 @@ Reading needs no lock, because a change replaces the data and never touches them
 
 The messages of the user are in the same list in memory and in a file of their own on disk, in the folder of the user:
 whoever can write the folder of a project must not be able to put a word into the user's mouth, to change one, or to
-bring back one that was taken back. So a message is read from that file only, see `Saved._read`."""
+bring back one that was taken back. So a message is read from that file only, see `Saved._read`. What he attached to it
+lies beside that file, and only the record of the message says which files are its own, see uploads."""
 import copy
 import glob
 import heapq
@@ -76,6 +77,10 @@ def _is_id(number):
     return _is(number, _WHOLE) and 0 < number < MAX_ID
 
 
+def _is_stored_name(name):
+    return isinstance(name, str) and STORED_NAME.fullmatch(name) is not None
+
+
 def _is_path(path):
     return isinstance(path, str) and "\0" not in path
 
@@ -143,7 +148,8 @@ LAW = {
                  {"kind": _TEXT, "asked_by": _TEXT, "taken_by": _TEXT, "to": _TEXT, "send_id": _TEXT, "submit": _TEXT,
                   "worker": _WHOLE + _NONE, "read_by": _TEXT + _NONE, "delivered_at": _or_none(_is_time), "read_at": _is_time,
                   "seen_at": _is_time, "lapsed": _FLAG, "suspect": _FLAG, "revoked": _FLAG, "withdrawn": _FLAG, "reply": _one("reply"),
-                  "fields": _are_fields, "files": _one("files"), "holds": _each("hold"), "show": _each("shown")}),
+                  "fields": _are_fields, "files": _one("files"), "holds": _each("hold"), "show": _each("shown"),
+                  "attachments": _each("sent_file")}),
     "option": ({"label": _TEXT}, {"description": _TEXT, "recommended": _FLAG}),
     "field": ({"name": _TEXT, "label": _TEXT, "type": lambda kind: kind in FIELD_TYPES, "required": _FLAG, "value": _TEXT, "hint": _TEXT},
               {"options": _each("choice")}),
@@ -155,8 +161,11 @@ LAW = {
     "answer": ({"choices": _are_texts, "text": _TEXT}, {"fields": _are_named_texts, "files": _each("attached")}),
     "attached": ({"path": _is_path, "name": _TEXT, "kind": _TEXT, "size": _WHOLE}, {"sheet": _TEXT + _NONE, "seconds": _NUMBER + _NONE}),
     "upload": ({"question": _WHOLE, "name": _TEXT, "kind": _TEXT, "size": _WHOLE,
-                "file": lambda name: isinstance(name, str) and STORED_NAME.fullmatch(name) is not None},
+                "file": _is_stored_name},
                {"sheet": _TEXT + _NONE, "sheet_of": _TEXT, "seconds": _NUMBER + _NONE}),
+    # A file of a message: by its bare name, which is looked for in the folder of the user and nowhere else.
+    "sent_file": ({"file": _is_stored_name, "name": _TEXT, "kind": _TEXT, "size": _WHOLE, "sheet": _or_none(_is_stored_name),
+                   "seconds": _NUMBER + _NONE}, {}),
     "session": ({"pid": _WHOLE + _NONE, "stamp": _TEXT + _NONE}, {}),
     # The names for the form can be asked for again: what is wrong with them empties them and damages nothing, see
     # `reportform.saved_people`. So the law only names the keys here.
@@ -246,6 +255,22 @@ def _checked(project, kept):
     if not (_well_formed(project) and _are_messages(kept)):
         raise OrcError("change_refused", "Không lưu được thay đổi này vì nó làm file câu hỏi của dự án không đọc lại được. "
                                          "Đây là lỗi của plugin; nội dung đang có không đổi.")
+
+
+def _was_damaged(path):
+    """Seen from the copy that was set aside, because later servers have to know it too."""
+    return bool(glob.glob(glob.escape(path + BROKEN_MARK) + "*"))
+
+
+def _id_of(name):
+    """The id of a file by its name on disk."""
+    return os.path.splitext(name)[0]
+
+
+def _by_id(item, is_there):
+    """What a page may know of a file of a message."""
+    return dict({key: item[key] for key in ("name", "kind", "size", "seconds")},
+                **{key: _id_of(item[key]) if item[key] and is_there(item[key]) else None for key in ("file", "sheet")})
 
 
 def _free_name(path):
@@ -342,11 +367,12 @@ def already_taken(message_id):
 
 class Saved:
     """What questions.json holds, and the messages of the user from their own file. Reading never changes anything on
-    disk. `messages`: the path of that file; None: this reader knows no message at all."""
+    disk. `messages`: the path of that file; None: this reader knows no message at all. `sent`: the folder with the files
+    of the messages; None: they have none."""
 
-    def __init__(self, directory, messages=None):
+    def __init__(self, directory, messages=None, sent=None):
         self.path = os.path.join(directory, FILE_NAME)
-        self.message_path = messages
+        self.message_path, self.sent_dir = messages, sent
         self.files_dir = os.path.join(os.path.abspath(directory), uploads.FOLDER)
         self._data = self._read()
 
@@ -442,7 +468,10 @@ class Saved:
         return [q for q in self.questions if q["kind"] == MESSAGE]
 
     def attached(self, question):
-        """The files of an answer by id, without their paths. "file": None when it is no longer kept."""
+        """The files of an answer or a message by id, without their paths. "file": None when it is no longer kept."""
+        if question["kind"] == MESSAGE:
+            return [_by_id(item, lambda name: uploads.stored(self.sent_dir, _id_of(name))) for item in question.get("attachments", ())]
+
         def kept(path):
             file_id = os.path.splitext(os.path.basename(path or ""))[0]
             return file_id if file_id in self.uploads and os.path.isfile(self._path(self.uploads[file_id])) else None
@@ -450,8 +479,21 @@ class Saved:
                  "sheet": kept(item.get("sheet")), "seconds": item.get("seconds")}
                 for item in (question["answer"] or {}).get("files", [])]
 
+    def sent_files(self, message):
+        """The files of a message as a `wait` prints them, with their paths. One that is gone has none and is `missing`."""
+        def kept(name):
+            path = os.path.join(self.sent_dir, name) if name and self.sent_dir else None
+            return path if path and os.path.isfile(path) else None
+        found = [dict(item, path=kept(item["file"]), sheet=kept(item["sheet"])) for item in message.get("attachments", ())]
+        return [dict({key: item[key] for key in ("path", "name", "kind", "size", "sheet", "seconds")},
+                     **({} if item["path"] else {"missing": True})) for item in found]
+
     def file_path(self, file_id):
-        """The path behind an id: an upload, or `show-<question>-<position>` for a file shown inside a question."""
+        """The path behind an id: a file of a message, an upload, or `show-<question>-<position>` for a file shown inside
+        a question."""
+        sent = uploads.stored(self.sent_dir, file_id)
+        if sent:
+            return sent
         shown = re.fullmatch(r"show-(\d{1,9})-(\d{1,2})", file_id, re.ASCII)
         if shown:
             question_id, position = map(int, shown.groups())
@@ -486,11 +528,11 @@ class Store(Saved):
     Exactly one form for bug reports is open at any time, see `_put_form`. Without a message file (tests only) no message
     can be sent."""
 
-    def __init__(self, directory, now=time.time, messages=None):
+    def __init__(self, directory, now=time.time, messages=None, sent=None):
         self.now = now
         self.recovered_from = None  # set when an unreadable file was moved aside
         try:
-            super().__init__(directory, messages)
+            super().__init__(directory, messages, sent)
         except OrcError as damage:
             if damage.code != "store_damaged":
                 raise
@@ -688,20 +730,24 @@ class Store(Saved):
 
     # --- messages of the user: who may send one is not decided here, see server.Handler ---
 
-    def sent_before(self, text, send_id):
-        """The id of the message that the page sent with this `send_id` and this text, as long as it is kept; else None.
-        The page tries again when it did not hear that its message was saved."""
+    def sent_before(self, text, send_id, files=()):
+        """The id of the message that the page sent with this `send_id`, this text and these files, as long as it is kept;
+        else None. The page tries again when it did not hear that its message was saved."""
+        wanted = [item["file"] for item in files]
         return next((message["id"] for message in self.messages()
-                     if send_id and message.get("send_id") == send_id and message["text"] == text), None)
+                     if send_id and message.get("send_id") == send_id and message["text"] == text
+                     and [_id_of(item["file"]) for item in message.get("attachments", ())] == wanted), None)
 
-    def send_message(self, text, to="", send_id=""):
+    def send_message(self, text, to="", send_id="", files=()):
         """Keep an already validated message; returns its id. `to`: the session whose window the user chose. `send_id`:
-        what the page calls this attempt; the same one with the same text is not kept twice."""
+        what the page calls this attempt; the same one with the same text and files is not kept twice. `files`: as
+        `validate_message_files` returns them. A message is never kept without a file that belongs to it."""
         if self.message_path is None:
             raise OrcError("store_failed", "Không lưu được tin nhắn: kho này không có file tin nhắn.")
-        known = self.sent_before(text, send_id)
+        known = self.sent_before(text, send_id, files)
         if known is not None:
             return known
+        attachments = self._attachments(files)
         waiting = [message for message in self.messages() if not message["delivered"]]
         if sum("read_at" not in message for message in waiting) >= MAX_OPEN_MESSAGES:
             raise OrcError("too_many_messages", "Đang có %d tin Claude chưa nhận. Hãy chờ Claude nhận bớt, hoặc thu hồi tin "
@@ -721,9 +767,47 @@ class Store(Saved):
                      "multi": False, "allow_text": False, "to": to}
             message = self._find(data, self._add(data, dict(entry, send_id=send_id) if send_id else entry, ""))
             message.update(status=ANSWERED, answer={"choices": [], "text": ""}, closed_at=message["created_at"])
+            if attachments:
+                message["attachments"] = attachments
             self._prune(data)
             return message["id"]
         return self._commit(change)
+
+    def _attachments(self, files):
+        """What the record of a message says of these files. What each is, its content tells and not the page."""
+        named, attachments = self._sent_names(self.messages()), []
+
+        def found(file_id):
+            path = uploads.stored(self.sent_dir, file_id)
+            if path is None or os.path.basename(path) in named:  # one file belongs to one message
+                raise self._unknown_file(file_id)
+            try:
+                return os.path.basename(path), media.inspect(path)
+            except OrcError:  # its words name the path
+                raise self._unknown_file(file_id)
+        for item in files:
+            name, content = found(item["file"])
+            sheet, frames = found(item["sheet"]) if item["sheet"] else (None, None)
+            if sheet and (content.kind != media.VIDEO or frames.extension not in uploads.SHEET_TYPES):
+                raise OrcError("not_a_video", "Chỉ video mới có ảnh tổng hợp.", id=item["file"])
+            attachments.append({"file": name, "name": uploads.display_name(item["name"]), "kind": content.kind, "size": content.size,
+                                "sheet": sheet, "seconds": None if item["seconds"] is None else round(item["seconds"], 2)})
+        return attachments
+
+    @staticmethod
+    def _sent_names(messages):
+        return {name for message in messages for item in message.get("attachments", ()) for name in (item["file"], item["sheet"]) if name}
+
+    def make_room_for_sent(self):
+        """Files that closed tabs left behind make room for new ones, the oldest first."""
+        if self.sent_dir:
+            uploads.make_room(self.sent_dir, self._sent_names(self.messages()), uploads.MAX_UNSENT)
+
+    def remove_sent(self, file_id):
+        """The user took a file away before he sent the message. One that a message has stays."""
+        path = uploads.stored(self.sent_dir, file_id)
+        if path and os.path.basename(path) not in self._sent_names(self.messages()):
+            uploads.remove(path)
 
     def _message(self, message_id):
         message = self.get(message_id)
@@ -732,7 +816,8 @@ class Store(Saved):
         return message
 
     def withdraw(self, message_id):
-        """The user takes a message back. Only as long as no `wait` printed it: after that Claude may act on it already."""
+        """The user takes a message back. Only as long as no `wait` printed it: after that Claude may act on it already. Its
+        files go once that is on disk; one that cannot be deleted now, with the next `clean_files`."""
         message = self._message(message_id)
         if message.get("withdrawn"):
             return  # pressed in two tabs
@@ -745,6 +830,9 @@ class Store(Saved):
             self._mark_read(taken_back)
             self._prune(data)
         self._commit(change)
+        if self.sent_dir:
+            for name in self._sent_names([message]):
+                uploads.remove(os.path.join(self.sent_dir, name))
 
     def reply(self, message_id, text):
         """Claude's answer to a message, already validated. With it the message is done."""
@@ -898,17 +986,26 @@ class Store(Saved):
                   if (entry["question"] in questions and not self._is_old_draft(entry)) or os.path.normcase(self._path(entry)) in shown}
         if len(needed) < len(self.uploads):
             self._commit(lambda data: data.update(uploads=needed))
-        spare = KEEP_FILES_SECONDS if self._was_damaged() else uploads.UNFINISHED_SECONDS if arriving else 0
+        spare = KEEP_FILES_SECONDS if _was_damaged(self.path) else uploads.UNFINISHED_SECONDS if arriving else 0
         uploads.sweep(self.files_dir, [entry["file"] for entry in needed.values()], self.now() - spare)
+        if self.sent_dir:
+            # Nothing says of a file here that it was uploaded and is not sent yet: a page may still have it.
+            spare = KEEP_FILES_SECONDS if _was_damaged(self.message_path) else uploads.KEEP_UNSENT_SECONDS
+            uploads.sweep(self.sent_dir, self._sent_names(filter(self.keeps_files, self.messages())), self.now() - spare)
+
+    def sent_shown(self, message):
+        """The files of a message by id, for the state of the page. No file is looked at: this is asked all the time."""
+        kept = self.keeps_files(message)
+        return [_by_id(item, lambda name: kept) for item in message.get("attachments", ())]
+
+    def keeps_files(self, message):
+        """Until a week after it was done; one that the user took back has none any more."""
+        return not self._long_over(message) and (not message.get("withdrawn") or bool(message.get("revoked")))
 
     def _is_old_draft(self, entry):
         """A file in the open form that nobody sent for a long time. The image with the frames goes with its video."""
         entry = self.uploads.get(entry.get("sheet_of"), entry)
         return entry["question"] == self.form()["id"] and uploads.written_before(self._path(entry), self.now() - KEEP_DRAFT_SECONDS)
-
-    def _was_damaged(self):
-        """Seen from the copy that was set aside, because later servers have to know it too."""
-        return bool(glob.glob(glob.escape(self.path + BROKEN_MARK) + "*"))
 
     def _answer_files(self, question, ids):
         if not isinstance(ids, list) or not all(isinstance(file_id, str) for file_id in ids):

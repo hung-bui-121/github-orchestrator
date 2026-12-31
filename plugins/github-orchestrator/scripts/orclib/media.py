@@ -9,6 +9,7 @@ IMAGE, VIDEO = "image", "video"
 MAX_BYTES = {IMAGE: 10 * 1024 * 1024, VIDEO: 100 * 1024 * 1024}  # a free GitHub plan takes 10 MB of video
 HEAD_BYTES = 1024
 SUPPORTED = "png, jpg, gif, webp, svg, mp4, mov, webm"
+EXTENSIONS = tuple("." + name for name in SUPPORTED.split(", "))  # as `sniff` says them
 
 # extension: the one that fits the content, with the dot.
 Media = collections.namedtuple("Media", "path kind extension size")
