@@ -97,7 +97,9 @@ class PageTest(BoardCase):
                          ("needs_user", "permission", self.state()["attention"][0]["since"]))
         self.clock.now += 3600
         self.board.tick()
-        self.assertEqual(len(self.reminders()), 1)  # nobody else would tell that it still waits
+        with mock.patch.object(claudeprogram, "sessions", return_value=[]):
+            self.hub.look_at_team()
+        self.assertEqual(len(self.reminders()), 1)  # as long as it waits, and that Claude Code does not list it says nothing about that
         with self.changing() as team:
             team["workers"]["worker-2"]["busy"] = False
         self.assertEqual((self.workers()[0]["state"], self.reminders()), ("working", []))
@@ -107,7 +109,7 @@ class PageTest(BoardCase):
         later = self.now() + teamview.ASK_SECONDS
         self.hub.store.now = lambda: later
         listed = [{"id": "0a1b2c3d", "status": "busy", "waitingFor": "permission"}]
-        with mock.patch.object(claudeprogram, "sessions", side_effect=lambda _folder: listed) as asked:
+        with mock.patch.object(claudeprogram, "sessions", side_effect=lambda _folder=None, **_: listed) as asked:
             self.hub.look_at_team()
             self.assertEqual((len(self.reminders()), asked.call_count), (1, 1))
             listed = [{"id": "0a1b2c3d", "status": "busy"}]
@@ -119,7 +121,7 @@ class PageTest(BoardCase):
             self.hub.notify("user", "shop")
             self.clock.now += teamview.ASK_SECONDS
             self.hub.look_at_team()
-            self.assertEqual((self.reminders(), asked.call_count), ([(None, None)], 2))  # no worker, nothing to ask
+            self.assertEqual((self.reminders(), asked.call_count), ([(None, None)], 3))  # a window: asked about in its own way
 
     def test_reminder_ends_with_the_session(self):
         self.hub.notify("0a1b2c3d-1111", "worker-2")

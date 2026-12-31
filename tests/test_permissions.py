@@ -107,6 +107,63 @@ class RuleTest(unittest.TestCase):
             self.assertEqual(never_permanent(rule(content)), "dangerous", content)
 
 
+class WorktreeTest(unittest.TestCase):
+    """A file in a worktree that Claude Code made for its session: <main folder>/.claude/worktrees/<name>/."""
+    MAIN = "C:/dev/shop" if os.name == "nt" else "/dev/shop"
+
+    def reason(self, path, real=None, tool="Write", main=MAIN, own=(), field="file_path", suggestions=None, **more):
+        """`path`, `real`: where the text says it is and where it is, without the main folder when they lie in there."""
+        path, real = [text if text.startswith(("/", "C:", "D:", "\\")) else main + "/" + text for text in (path, real or path)]
+        rest = permissions.outside_the_worktree(path, real, main + "/.claude/worktrees")
+        asked = permissions.assess(tool, dict({field: path}, **more), suggestions, own, rest)
+        self.assertEqual(asked["parts"][0]["text"], path)  # it is shown as it came
+        self.assertIsNone(asked["entry"] if rest else None)
+        return asked["reason"]
+
+    def test_an_edit_in_a_worktree_of_claude_code(self):
+        for tool, field in (("Write", "file_path"), ("Edit", "file_path"), ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")):
+            for path in (".claude/worktrees/x/src/a.py", ".claude/worktrees/x/a.py"):
+                self.assertIsNone(self.reason(path, tool=tool, field=field, suggestions=[entry("npm test *")]), (tool, path))
+        self.assertIsNone(self.reason(".CLAUDE/Worktrees/x/src/a.py", ".claude/worktrees/x/src/a.py"))
+        if os.name == "nt":
+            self.assertIsNone(self.reason("C:\\dev\\shop\\.claude\\worktrees\\x\\src\\a.py", ".claude/worktrees/X/src/a.py"))
+        inside = ".claude/worktrees/x/"
+        for path, real in ((inside + ".claude/settings.json", None), (inside + ".claude/hooks/h.py", None), (inside + ".claude/skills/s/SKILL.md", None),
+                           (inside + "../../settings.json", ".claude/settings.json"), (inside + "./a.py", inside + "a.py"), (inside + "a.py.", inside + "a.py"),
+                           (inside + "b /a.py", inside + "b/a.py"), (inside + "a.py:x", inside + "a.py"), (inside + "/a.py", inside + "a.py"),
+                           (inside + "CLAUDE~1/settings.json", inside + ".claude/settings.json"),
+                           (inside + "link/settings.json", ".claude/settings.json"), (inside + "link/a.py", ".claude/worktrees/y/a.py"),
+                           (inside + "a.py", "/else/where/a.py"), (inside + "a.py", ("D:" if os.name == "nt" else "") + "/else/.claude/worktrees/x/a.py"),
+                           (inside + ".claude/link/a.py", inside + "src/a.py"),
+                           (".claude/worktrees/a.py", None), (".claude/worktrees/x/", None), (".claude/settings.local.json", None), (".claude/worktree/x/a.py", None),
+                           (inside + ".claude/worktrees/y/a.py", None), ("//server" + self.MAIN + "/" + inside + "a.py", None)):
+            self.assertEqual(self.reason(path, real), "touches_control", path)
+        if os.name == "nt":
+            self.assertEqual(self.reason("/dev/shop/" + inside + "a.py"), "touches_control")  # of which drive?
+        self.assertEqual(self.reason(inside + "a.py", main=self.MAIN + "/.claude/x"), "touches_control")
+        self.assertEqual(self.reason(inside + "a.py", own=[self.MAIN]), "touches_control")  # the folder of this plugin
+
+        # Refused for what they are, not only for what is left of them.
+        place = self.MAIN + "/.claude/worktrees"
+        for path in ("dev/shop/.claude/worktrees/x/a.py", ".claude/worktrees/x/a.py", place + "/x/.claude/worktrees/y/a.py"):
+            self.assertIsNone(permissions.outside_the_worktree(path, place + "/x/a.py", place), path)
+
+    def test_only_the_path_and_only_of_a_file_tool(self):
+        path = self.MAIN + "/.claude/worktrees/x/a.py"
+        self.assertEqual(self.reason(path, content="see .claude/settings.json"), "touches_control")
+        self.assertEqual(self.reason(path, tool="Edit", old_string="a", new_string="~/.claude/"), "touches_control")
+        for command in ("cat " + path, "cd .claude/worktrees/x && ls"):
+            self.assertEqual(permissions.assess("Bash", {"command": command}, None, ())["reason"], "touches_control")
+        self.assertEqual(permissions.assess("Write", {"file_path": path}, None, ())["reason"], "touches_control")  # nobody looked where it leads
+
+    def test_only_a_path_into_a_worktree_is_looked_up(self):
+        """Another one may be the name of a computer: to look it up would mean to call there."""
+        for path, may in ((self.MAIN + "/.claude/worktrees/x/a.py", True), ("//server/share/.claude/worktrees/x/a.py", False),
+                          ("\\\\server\\share\\.claude\\worktrees\\x\\a.py", False), ("\\\\?\\C:\\x\\.claude\\worktrees\\x\\a.py", False),
+                          (self.MAIN + "/src/a.py", False), ("", False)):
+            self.assertEqual(permissions.is_in_a_worktree(path), may, path)
+
+
 class EntryTest(unittest.TestCase):
     def test_what_claude_code_really_suggests(self):
         """As it was seen for these commands."""

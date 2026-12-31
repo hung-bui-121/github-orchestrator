@@ -4,13 +4,14 @@ import itertools
 import os
 import threading
 
+from .. import claudeprogram
 from ..core import OrcError
 from . import hookevents, permissions
 from .approvals import ATTENTION_SECONDS, UNARMED_SECONDS, Approvals
 from .reportform import clean_names
 from .sessions import WAIT_LEASE_SECONDS, actor_key, left_behind, message_ownership, ownership
 from .store import HANDED, MESSAGE, already_taken, delivery_of, is_open_form, owner, was_read
-from .teamview import ASK_SECONDS, TeamView
+from .teamview import ANSWER_SECONDS, ASK_SECONDS, SHORT_ID, TeamView
 from .uploads import received
 from .userfiles import display_folder
 from .validation import validate_message, validate_message_files, validate_questions, validate_reply, validate_verify_list, validate_verify_outcome
@@ -28,6 +29,7 @@ UNVERIFIED_TEXT = 500         # so much of a message that the page did not write
 UNVERIFIED_TAIL = 100         # the end of it included
 DESCRIBED = 500               # so much of what Claude says about its own command
 NOTED = (500, 100)            # so much of a permission request goes into the history, so much of it from the end
+ASK_AGAIN_SECONDS = 60        # between two questions to Claude Code whether windows still wait for a permission
 LOOK_SECONDS = 1              # between two looks whether the hook of a held request is still there
 NO_ROOM = "no_room"           # `refusal` says so when even the list is full: the request is not shown at all
 # What the history and the activity tab say about a decision of the page.
@@ -47,7 +49,7 @@ ANSWER_FIELDS = ("id", "text", "context", "issue", "kind", "worker", "options", 
 # A message is the user's own word and nothing else: no field of a question, where a text could pose as an answer.
 MESSAGE_FIELDS = ("id", "kind", "text", "created_at")
 REPORT_FIELDS = ("id", "text", "context", "fields", "files", "submit")
-ATTENTION_FIELDS = ("id", "folder", "since", "worker_name", "worker_id")
+ATTENTION_FIELDS = ("id", "folder", "since", "worker_name", "worker_id", "background_id")
 INTERNAL_FIELDS = ("session", "taken_by", "read_by", "delivered_at", "to", "attachments")
 READ_KEYS = {"file_path", "offset", "limit", "pages"}  # of the tool Read: which file, and which part of it
 
@@ -572,8 +574,9 @@ class Hub:
                 self.publish()
             return {"questions": describe(self.store.questions, session, self.sessions, self.started_at, self._owner)}
 
-    def notify(self, session, folder):
-        """A worker is alone, so its reminder stays for as long as it waits. The window of a user is in front of him anyway."""
+    def notify(self, session, folder, claude_session=None):
+        """A session waits for a permission. The reminder stays until something tells that it went on. `claude_session`: the
+        id that Claude Code itself knows it by, when that is another one."""
         self.team.look()
         with self.changed:
             self._contact()
@@ -582,7 +585,7 @@ class Hub:
             self.attention.append(dict({"id": self.next_attention, "session": session, "folder": folder,
                                         "since": self.store.now(), "owned": self.sessions.alive(session),
                                         "activity": self.team.activity(of_worker.get("worker_name")),
-                                        "expires": None if of_worker else self.clock() + ATTENTION_SECONDS}, **of_worker))
+                                        "claude_session": claude_session or session, "read_only_at": self.clock()}, **of_worker))
             self.next_attention += 1
             self.publish()
 
@@ -624,7 +627,7 @@ class Hub:
             stopping = self.stopping
         if stopping or not session or (known is None and len(session) > MAX_SESSION):
             return b""
-        reply = b""
+        reply, claude_session = b"", session
         if known is not None:
             session, facts = known
             if event == "PermissionRequest" and self.is_sent_file(session, data.get("tool_name"), data.get("tool_input")):
@@ -642,11 +645,11 @@ class Hub:
                 if listed:
                     return b""
             if event == "PermissionRequest":
-                return b"" if dropped else self._ask_permission(session, facts, data, secrets, gone, refusal, own)
+                return b"" if dropped else self._ask_permission(session, claude_session, facts, data, secrets, gone, refusal, own)
             self._end_permissions(event, session, data)
         if event == "Notification":
             cwd = data["cwd"] if isinstance(data.get("cwd"), str) else ""
-            self.notify(session, hookevents.name(cwd.replace("\\", "/").rstrip("/").rpartition("/")[2], secrets))
+            self.notify(session, hookevents.name(cwd.replace("\\", "/").rstrip("/").rpartition("/")[2], secrets), claude_session)
         elif event in ("UserPromptSubmit", "Stop"):
             self.clear(session)
         elif event == "SessionEnd":
@@ -655,15 +658,16 @@ class Hub:
 
     # --- permission requests ---
 
-    def _ask_permission(self, session, facts, data, secrets, gone, refusal, own):
+    def _ask_permission(self, session, claude_session, facts, data, secrets, gone, refusal, own):
         """List a permission that a session of this project asks for and, when the page may decide it, hold the hook until
         it is decided. Returns the bytes for the hook; none: the dialog of Claude Code decides, which is there all the
-        while. `gone()`: the hook has left. `refusal(starting)`: why the page cannot decide right now, or None. `own`: see
+        while, but for a subagent only when the hook has ended. `gone()`: the hook has left. `refusal(starting)`: why the page cannot decide right now, or None. `own`: see
         permissions.assess."""
         tool, tool_input = data.get("tool_name"), data.get("tool_input")
         if not isinstance(tool, str) or not isinstance(tool_input, dict):
             return b""
-        asked = permissions.assess(tool, tool_input, data.get("permission_suggestions"), own)  # without the lock, as `shape`
+        asked = permissions.assess(tool, tool_input, data.get("permission_suggestions"), own,
+                                   self._worktree_path(tool, tool_input))  # without the lock, as `shape`
 
         def text(key):
             return data[key] if isinstance(data.get(key), str) else ""
@@ -678,7 +682,7 @@ class Hub:
             if reason == NO_ROOM:
                 return b""
             worker = self.team.reminder(session)
-            item = self.approvals.add(session, dict(worker, agent_id=data["agent_id"] if inside else None, actor=facts,
+            item = self.approvals.add(session, dict(worker, claude_session=claude_session, agent_id=data["agent_id"] if inside else None, actor=facts,
                                                     owned=self.sessions.alive(session), activity=self.team.activity(worker.get("worker_name")),
                                                     gone=gone, refusal=refusal), asked, asked["reason"] or reason)
             self.publish()
@@ -687,6 +691,32 @@ class Hub:
             finally:
                 if self.approvals.is_held(item):  # nobody waits for a decision any more
                     self.approvals.end(lambda other: other is item)
+
+    def _worktree_path(self, tool, tool_input):
+        """See permissions.outside_the_worktree; None: there is nothing special about this request. The main folder is worked
+        out from where the questions are, <main folder>/.git/orc/inbox, and never from what the hook says."""
+        paths = [tool_input[key] for key in permissions.PATH_FIELDS if key in tool_input]
+        if tool not in hookevents.FILE_TOOLS or len(paths) != 1 or not isinstance(paths[0], str) or not permissions.is_in_a_worktree(paths[0]):
+            return None
+        main = os.path.dirname(os.path.abspath(self.store.path))
+        for name in ("inbox", "orc", ".git"):
+            main, last = os.path.split(main)
+            if last != name:
+                return None
+        try:
+            return permissions.outside_the_worktree(paths[0], os.path.realpath(paths[0]), os.path.realpath(os.path.join(main, ".claude", "worktrees")))
+        except (OSError, ValueError):
+            return None
+
+    def _hook_left(self, item):
+        """The dialog was closed without a yes, so the turn is over, or its next event says that it is not. A session that
+        waits for something else as well still waits; and when a subagent was refused, the session runs on."""
+        if item["agent_id"] is None and not any(other["session"] == item["session"] for other in self.attention + self.approvals.items):
+            self.keep(actor_key(item["session"]), item["actor"], hookevents.left(item["tool"]))
+
+    def waiting_actors(self):
+        """Those of which the page shows that they wait for a permission. Called with `changed` held."""
+        return {actor_key(item["session"]) for item in self.attention + self.approvals.items}
 
     def _decided(self, item):
         """Wait for the decision, with `changed` held; it is given back while there is nothing to do."""
@@ -700,6 +730,7 @@ class Hub:
                 unarmed_since = now
             if item["gone"]():
                 self.approvals.end(lambda other: other is item)
+                self._hook_left(item)
             elif refused == permissions.APPROVALS_OFF or (refused and now - unarmed_since >= UNARMED_SECONDS):
                 self.approvals.give_back(item, refused)
             elif not self.approvals.expire():
@@ -732,9 +763,12 @@ class Hub:
         writes down, None for "release"."""
         with self.changed:
             self._contact()
+            item = next((item for item in self.approvals.held() if item["id"] == ask_id), None)
             try:
                 said = self.approvals.answer(ask_id, fingerprint, decision, message)
             except OrcError:
+                if item is not None and not self.approvals.is_held(item):
+                    self._hook_left(item)
                 self.publish()  # it may have found that nobody waits for this one any more
                 raise
             if said is not None:
@@ -915,6 +949,45 @@ class Hub:
                 self.over = self.over or not self.sessions.table
             if (changed or joined) and not self.stopping:
                 self.publish()
+        if self._ask_about_windows():  # last: it takes a second, and ten when Claude Code does not answer
+            with self.changed:
+                if not self.stopping:
+                    self.publish()
+
+    def _ask_about_windows(self):
+        """No and Esc in a dialog of Claude Code send nothing once the hook has left. So Claude Code is asked whether the
+        sessions still wait whose reminders and read-only requests are on the page; what it cannot say stays: one line too
+        many has its button, one too few leaves a session waiting that nobody knows of. All sessions of the user are listed,
+        because one that went into a worktree is not in the folder of the project any more; only their ids are compared.
+        Called without a lock. Returns whether the page has something new to show."""
+        with self.changed:
+            now = self.clock()
+            shown = [item for item in self.attention + self.approvals.items if item["read_only_at"] is not None and "worker_name" not in item]
+            if not any(item.setdefault("ask_at", item["read_only_at"] + ASK_SECONDS) <= now for item in shown):
+                return False
+            for item in shown:
+                item["ask_at"] = now + ASK_AGAIN_SECONDS
+        try:
+            listed = claudeprogram.sessions(timeout=ANSWER_SECONDS)
+        except OSError:
+            listed = None
+        if listed is None:
+            return False
+        over, changed = [], False
+        with self.changed:
+            for item in shown:  # and nothing that came since: the answer may be older
+                found = [entry for entry in listed if entry.get("sessionId") == item["claude_session"]]
+                attach = next((entry["id"] for entry in found if entry.get("kind") == "background" and isinstance(entry.get("id"), str)
+                               and SHORT_ID.fullmatch(entry["id"])), None)
+                if attach and item.get("background_id") != attach:
+                    item["background_id"], changed = attach, True
+                if now - item["read_only_at"] >= ATTENTION_SECONDS \
+                        and not any(entry.get("status") == "waiting" or entry.get("waitingFor") for entry in found):
+                    over.append(item)
+
+            def is_over(item):
+                return any(item is other for other in over)
+            return changed | self._drop_attention(is_over) | self.approvals.end(is_over)
 
     # --- housekeeping ---
 
@@ -923,7 +996,7 @@ class Hub:
         is touched here, see `look_after_files`."""
         with self.changed:
             now = self.clock()
-            changed = self._drop_attention(lambda item: item["expires"] is not None and item["expires"] <= now) | self._reap()
+            changed = self._reap()
             verify_changed, verify_left = self.verify.expire()
             changed |= verify_changed | self.approvals.expire()
             approvals_left = self.approvals.next_in()
@@ -935,7 +1008,6 @@ class Hub:
             if changed or self._talk() != self.talk_shown:
                 self.publish()
             return max(0.01, min([TICK_SECONDS, idle_left if idle_left > 0 else TICK_SECONDS]
-                                 + [item["expires"] - now for item in self.attention if item["expires"] is not None]
                                  + [left for left in (verify_left, approvals_left) if left is not None] + self._talk_changes_in()))
 
     def close(self, replacing=False):

@@ -282,7 +282,7 @@ Re-running `deliver` after an interruption must not land or create anything twic
 - Badge: `(N)` in the tab title, a drawn favicon with the number, a counter on the page; desktop notification after the user
   allows it. Text is inserted with `textContent` only. Vietnamese UI, keyboard usable, light and dark.
 - Hooks: `Notification` (`permission_prompt`) adds an attention item that counts in the badge; it clears when dismissed, on the
-  next user prompt, on `Stop`, or after 5 minutes. `SessionEnd` unregisters the session; the server stops when none is left, or
+  next user prompt, on `Stop`, or when Claude Code says that the session does not wait any more (see "Permission requests"), never after a time only. `SessionEnd` unregisters the session; the server stops when none is left, or
   after 12 hours without contact when no Claude process is known. Since 0.7 more events are sent, by a program of their own instead of `inbox` commands, and a permission request is an item of its own (see "Permission requests"). Hooks must exit fast and silently when no
   server runs, and never fail the session.
 
@@ -557,6 +557,7 @@ orchestrator reviews or lands), `gone` (no live process and no way to wake it by
 
 - `worktrees.folder_of(main, number)` and `worktrees.find(main)` keep their meaning for all callers: they map an issue to the folder of the worker that has it, by `team.json`. Folders of 0.3-0.5 at
   `.claude/worktrees/issue-N` are still found, finished and cleaned as before; new ones are never made there.
+- `**/.claude/settings.local.json` is excluded the same way: Claude Code writes the rules there that the user allows for always, and in a worker's folder the file would count as work not committed.
 - `/.orc/` in the worker's folder, excluded through `.git/info/exclude`, holds all a worker reads and writes for us, so that it needs no permission outside its folder: `task.md`, `rules/`, `media/`, `worker-prompt.md`, `mail/`, `reply.md`.
   It never counts as work, as ignored new file, or as part of a review.
 - `<shared_dir>/worker`, a two-line `sh` script that runs `orc.py worker "$@"` with the right Python, is the one command a worker may run without a question. One for all of them, told apart by their folder, and below `.git`, because a worker may change every file in its own folder (tried: it could
@@ -625,7 +626,7 @@ not named yet. No network: no event and no noise.
   state out with `teamstate.describe`, together with open questions and permission reminders. Read only: the server never writes it.
 - What the page relies on: `since` is Unix time in seconds, when the present state (not the session) began. `why` is lower case and without a full stop, with or without a leading "vì"; `dispatch queue` normalises it. A question made from a worker's reply carries `worker`: the page finds the question a worker waits for by `worker`, then by `issue`.
 - A permission reminder from the session of a worker carries `worker_name` and `worker_id` (the short id, only when it is one: `[0-9a-f]{8}`) from its first appearance, so that the page can say who waits and how to get there (`claude attach <short id>`).
-  It does not expire after five minutes as others do, because nobody sits in front of that window. It ends when the worker goes on (it fetches, waits or replies), when its session ends, or when `claude agents` says `busy` without `waitingFor` (asked at most every 15 s, only while such a reminder is shown).
+  It ends when the worker goes on (it fetches, waits or replies), when its session ends, or when `claude agents` says `busy` without `waitingFor` (asked at most every 15 s, only while such a reminder is shown).
 - A worker's session is no session of the project: it gets no reports, counts no windows, and does not keep a project on the page.
 - The page shows one line per worker below the questions of "Điều phối". Only `needs_user` gets a red dot, and it does not add to the badge: the question or the reminder it waits for is counted already.
 
@@ -1357,13 +1358,15 @@ left out of the state and named in `faulty`; the others go on. `server.log` gets
 - `hookevents.shape` masks (the rules of `secretscan`, passwords on a command line, the token and keys of the page), writes hidden characters as codes, then cuts. Of a file only the number of lines
   and, for `Write` and `Edit`, the first five.
 - Bounds: 16 KiB a record, 300 records or 1 MiB a session, 32 MiB in all; the oldest go first. A session that ended is kept 30 minutes. After 15 minutes without an event a session that was busy is
-  `quiet`: Claude Code tells nobody that the user pressed Esc.
+  `quiet`: Claude Code tells nobody that the user pressed Esc. Not while the page shows that it waits for a permission.
+- Two kinds are not what an event of a hook is called: `task_notice`, a prompt that begins with `<task-notification>`, which Claude Code writes itself when something in the background is over;
+  `permission_left`, the hook of a request went away undecided (No, Esc): the session is `idle` until its next event, unless it waits for something else or a subagent had asked.
 - The stream carries it beside the state: `GET /api/stream?activity=<epoch>.<seq>`, lines `{"type": "activity", "epoch", "seq", "reset", "since", "actors": [...], "events": [...]}` with at most 200
   events. `epoch` is new with every server; a page that comes back gets what it missed, or everything with `reset`.
 
 ### Permission requests
 
-Off unless the user switched it on (`approvals` in the settings of the user folder; `POST /api/control/approvals`). The dialog of Claude Code is shown all the while; whoever answers first counts.
+Off unless the user switched it on (`approvals` in the settings of the user folder; `POST /api/control/approvals`). The dialog of Claude Code is shown all the while; whoever answers first counts. Not so for a subagent: Claude Code opens its dialog only when the hook has ended, and `claude agents` says `busy` until then, so while it is held only the page can answer, and the card says so.
 
 - **The way.** `PermissionRequest` -> `orc-hook.sh` -> `orc-send.py`, which sends the signed event and waits on that connection -> `Hub.hook` holds the request in the thread of that very HTTP request,
   on `changed` -> an armed tab answers -> the answer goes back on the same connection and nowhere else. Every other end is an empty body: the hook prints nothing and the dialog decides.
@@ -1373,6 +1376,10 @@ Off unless the user switched it on (`approvals` in the settings of the user fold
   otherwise the hook is answered at once and the card is read only, with a `reason`. 32 cards at most for the whole server; the next request gets none.
 - **What can be decided.** `permissions.assess`: every key of the input is shown as it came, neither masked nor cut. Not offered: `not_answerable` (`AskUserQuestion`, `ExitPlanMode`, `Monitor`),
   `too_long` (over 32 KiB), `hidden_characters`, `touches_control` (names the page, this plugin, the user folder or `.claude`; a net by words, no wall).
+- **A file in a worktree of Claude Code** lies in `<main folder>/.claude/worktrees/<name>/`, so every edit there names `.claude`. For the path of `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, and nothing
+  else, `permissions.outside_the_worktree` takes just that part out, and what is left is checked as always: of the path as written, which has to be plain (complete, no `..`, no stream, no short cut),
+  and of where it leads by `realpath`, which has to be in the same worktree. The main folder comes from where the questions are, never from the hook. "Always allow" is not offered for such a one.
+  A shell command that names the folder stays read only, and so does a link made after the request was looked at.
 - **Exactly what was seen.** The page sends back the `fingerprint` it drew (SHA-256 over the tool and its input). Another one: `permission_changed`. The first valid press wins.
   A press of the pointer counts only when that very button lay under it for the 400 ms before it went down (`createAim`): what changes its height above a card pushes other buttons there.
 - **"Always allow"** hands back a suggestion of Claude Code as it came; the page never writes a rule and never opens a settings file. `permissionrules.page_entry` takes the first suggestion that is
@@ -1390,7 +1397,11 @@ Off unless the user switched it on (`approvals` in the settings of the user fold
 
 - Nothing tells the server that Yes was pressed in Claude Code before the call is over, so the card stays until then and says so. A press has no effect in that time, and the history says "Bấm trên trang",
   not that the command ran.
-- A read-only card of a window goes after 5 minutes, that of a worker when the worker goes on. While a session has a card, `Notification` adds no reminder.
+- A read-only card, and a reminder, stay until something tells that the session went on: nobody may sit in front of it. No and Esc tell nothing once the hook has left, so the server asks
+  `claude agents --json --all`, without a folder because a session in a worktree has left that of the project: 15 s after such a card came, then once a minute, only while there is one and never for a
+  held one. `waiting` or `waitingFor` keeps it, and so does no answer; any other state, or a session that is not listed, takes it away once it is 5 minutes old. Compared is the session id that the
+  hook sent, and of other sessions nothing is kept. A start of `claude` gets 10 s there (`ANSWER_SECONDS`), as one in some hundred never comes back. A session with `kind: background` gives the card `background_id`, and the page shows `claude attach <id>`. For a worker see "Question page".
+- While a session has a card, `Notification` adds no reminder.
 - A key taken away by the alarm: what it allowed is counted in `alarm_decisions`. A decision that went out cannot be called back.
 - Limits of time: 1500 s in the server, 1560 s in `orc-send.py`, 1800 s in `hooks.json`; each one ends before the next.
 - The history gets an entry of kind `permission` in the store of the project: who asked, the tool, the masked beginning of the first part, the decision with its rules or its reason. 100 are kept, apart from

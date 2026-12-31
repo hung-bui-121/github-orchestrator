@@ -462,7 +462,8 @@ class CommandCase(unittest.TestCase):
         self.home = os.path.join(self.folder, "Người dùng Đỗ")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "GIT_"))}
         self.env.update(ORC_INBOX_OPEN="0", CLAUDE_CODE_SESSION_ID="s1", ORC_HOME=self.home, GIT_CONFIG_NOSYSTEM="1",
-                        GIT_CONFIG_GLOBAL=os.devnull, ORC_GH=helpers.FAKE_GH, ORC_FAKE_GH_STATE=os.path.join(self.folder, "github.json"))
+                        GIT_CONFIG_GLOBAL=os.devnull, ORC_GH=helpers.FAKE_GH, ORC_FAKE_GH_STATE=os.path.join(self.folder, "github.json"),
+                        ORC_CLAUDE=os.path.join(self.folder, "no claude"))  # the server asks it about sessions that wait
         patcher = mock.patch.dict(os.environ, ORC_HOME=self.home)  # for what runs inside this process
         patcher.start()
         self.addCleanup(patcher.stop)

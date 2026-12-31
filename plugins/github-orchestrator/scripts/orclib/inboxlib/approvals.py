@@ -12,10 +12,10 @@ from .permissions import ALWAYS, APPROVALS_OFF, DECISIONS, DENY, EXPIRED, MAX_RE
 HOLD_SECONDS = 1500           # less than the hook waits, see hooks/orc-send.py
 UNARMED_SECONDS = 60          # so long without an armed page before a held request goes back; as control.KEY_GRACE_SECONDS
 MAX_HELD, MAX_ASKS = 16, 32   # for the whole server: held at once; listed at once, held or not
-ATTENTION_SECONDS = 5 * 60    # so long the page shows what only the window of the user can answer: he is in front of it
+ATTENTION_SECONDS = 5 * 60    # from then on the page believes Claude Code that a window does not wait any more, see Hub._ask_about_windows
 
 ASKED_FIELDS = ("tool", "folder", "mode", "agent", "parts", "described", "fingerprint", "rules")
-WORKER_FIELDS = ("worker_name", "worker_id")
+WORKER_FIELDS = ("worker_name", "worker_id", "background_id")  # what tells the user where he can answer
 
 
 def _not_pending():
@@ -38,7 +38,7 @@ class Approvals:
         `reason`: why it cannot be decided on the page; None: it is held from now on. Returns the item."""
         item = dict(facts, **asked)
         item.update(id=secrets.token_hex(8), session=session, asked_at=self.now(), reason=None, reply=None,
-                    until=self.clock() + HOLD_SECONDS)
+                    until=self.clock() + HOLD_SECONDS, read_only_at=None)
         self.items.append(item)
         if reason is not None:
             self.give_back(item, reason)
@@ -81,8 +81,9 @@ class Approvals:
         return {"decision": decision, "item": item, "message": message if decision == DENY else ""}
 
     def give_back(self, item, reason):
-        """Claude Code decides. The request stays on the page to be read: of a worker until that goes on, else for a while."""
-        item.update(reply=b"", reason=reason, until=None if item.get("worker_name") else self.clock() + ATTENTION_SECONDS)
+        """Claude Code decides. The request stays on the page to be read until something tells that the session went on, never
+        for a time only: a session in the background has no window that anybody sits in front of."""
+        item.update(reply=b"", reason=reason, until=None, read_only_at=self.clock())
 
     def give_all_back(self, reason):
         """True when any was held."""
@@ -106,15 +107,11 @@ class Approvals:
         return self.end(lambda item: item is same[0]) if same else False
 
     def expire(self):
-        """What has been held or shown for long enough. True when there was one."""
-        now, changed = self.clock(), False
-        for item in [item for item in self.items if item["until"] is not None and item["until"] <= now]:
-            changed = True
-            if self.is_held(item):
-                self.give_back(item, EXPIRED)
-            else:
-                self.items.remove(item)
-        return changed
+        """Give back what has been held for long enough. True when there was one."""
+        over = [item for item in self.held() if item["until"] <= self.clock()]
+        for item in over:
+            self.give_back(item, EXPIRED)
+        return bool(over)
 
     def shown(self):
         """[(the session, the item as a page gets it)]. A page never learns the id of a session or of a subagent."""
@@ -126,5 +123,5 @@ class Approvals:
 
     def next_in(self):
         """The seconds until `expire` has something to do, or None."""
-        moments = [item["until"] for item in self.items if item["until"] is not None]
+        moments = [item["until"] for item in self.held()]
         return min(moments) - self.clock() if moments else None

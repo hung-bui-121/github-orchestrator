@@ -14,10 +14,11 @@ from unittest import mock
 
 import helpers
 from inbox_case import PLUGIN, Clock, HttpCase, wait_until
-from orclib import teamstate
+from orclib import claudeprogram, teamstate
 from orclib.core import OrcError, write_json
 from orclib.inboxlib import approvals, hub, permissions, proof
 from orclib.inboxlib.approvals import ATTENTION_SECONDS, HOLD_SECONDS, MAX_ASKS, MAX_HELD, UNARMED_SECONDS, Approvals
+from orclib.inboxlib.activity import QUIET_SECONDS
 from orclib.inboxlib.sessions import actor_key
 from test_inbox_activity import WORKER, HookCase
 
@@ -99,10 +100,8 @@ class ListTest(unittest.TestCase):
         self.clock.now += 1
         self.assertTrue(self.asks.expire())
         self.assertEqual([(item["reply"], item["reason"]) for item in (window, worker)], [(b"", "expired")] * 2)
-        self.assertEqual(self.asks.next_in(), ATTENTION_SECONDS)
         self.clock.now += ATTENTION_SECONDS
-        self.assertTrue(self.asks.expire())
-        self.assertEqual((self.asks.items, self.asks.next_in(), self.asks.expire()), ([worker], None, False))  # until it goes on
+        self.assertEqual((self.asks.items, self.asks.next_in(), self.asks.expire()), ([window, worker], None, False))  # until it goes on
 
     def test_the_end_of_a_call_closes_the_oldest_of_the_same(self):
         first, other, second, stranger = self.add(), self.add("make x"), self.add(), self.add(session="b")
@@ -401,6 +400,120 @@ class HeldTest(HeldCase):
             team["workers"]["worker-2"].update(busy=False, state=teamstate.IDLE, since=self.now() + 1)
         self.hub.look_at_team()
         self.assertEqual(self.listed(), [])
+
+    def test_what_only_the_window_can_answer_stays_until_the_session_went_on(self):
+        """A request that nobody decided in time, one of a session that /clear gave another id, and a reminder."""
+        waits = {"sessionId": "a", "id": "0a1b2c3d", "kind": "background", "status": "waiting"}
+
+        def look(seconds, answer):
+            """After so many seconds; returns (how many are shown, the ids to open them with, whether Claude Code was asked)."""
+            self.clock.now += seconds
+            self.board.tick()
+            with mock.patch.object(claudeprogram, "sessions", return_value=answer) as asked:
+                self.hub.look_at_team()
+            self.assertIn(asked.call_args_list, ([], [mock.call(timeout=10)]))
+            shown = self.state()["permissions"] + self.state()["attention"]
+            return len(shown), [item.get("background_id") for item in shown], asked.called
+
+        def expired(session="a"):
+            got = self.ask(session=session, pid=10)
+            self.assertEqual(look(HOLD_SECONDS - 1, None), (1, [None], False))  # as long as it is held nobody has to be asked
+            self.clock.now += 1
+            self.board.tick()
+            self.assertPrinted(got, b"")
+        for name, start, waiting in (("expired", expired, waits), ("after /clear", lambda: expired("new id"), dict(waits, sessionId="new id")),
+                                     ("reminder", lambda: self.hook("Notification", message="x"), waits),
+                                     ("reminder after /clear", lambda: self.hook("Notification", "new id", 10, message="x"), dict(waits, sessionId="new id"))):
+            idle = dict(waiting, status="idle")
+            with self.subTest(name):
+                self.start_again()
+                start()
+                self.assertEqual(look(14, []), (1, [None], False))
+                self.assertEqual(look(1, [idle]), (1, ["0a1b2c3d"], True))  # it may have begun to wait only now
+                self.assertEqual(look(59, []), (1, ["0a1b2c3d"], False))    # once a minute
+                self.assertEqual(look(3600, [waiting]), (1, ["0a1b2c3d"], True))
+                self.assertEqual(look(60, [dict(waiting, status="busy", waitingFor="permission")]), (1, ["0a1b2c3d"], True))
+                self.assertEqual(look(60, None), (1, ["0a1b2c3d"], True))
+                self.assertNotIn("claude_session", json.dumps(self.state()))
+                self.assertEqual(look(60, [dict(waiting, sessionId="stranger"), idle])[0], 0)
+                self.assertEqual(look(60, []), (0, [], False))
+        # A window that is not in the list, one with an id that is none, and one that came while Claude Code was asked.
+        self.start_again()
+        self.hook("Notification", message="x")
+        self.assertEqual(look(15, [dict(waits, kind="interactive")])[1], [None])
+        self.assertEqual(look(60, [dict(waits, id="1a; rm -rf ~")])[1], [None])
+        self.clock.now += ATTENTION_SECONDS
+
+        def meanwhile(**_):
+            self.hook("Notification", message="another")
+            return []
+        with mock.patch.object(claudeprogram, "sessions", side_effect=meanwhile):
+            self.hub.look_at_team()
+        self.assertEqual(len(self.state()["attention"]), 1)
+        self.assertEqual(look(ATTENTION_SECONDS, [])[0], 0)
+
+    def test_the_dialog_was_closed_without_a_yes(self):
+        """No and Esc send no event: that the hook goes away is all there is."""
+        for name, more, state in (("alone", None, "idle"), ("one more waits", {}, "waiting_permission"), ("a subagent", None, "waiting_permission")):
+            with self.subTest(name):
+                self.start_again()
+                inside = {"agent_id": "agent-1", "agent_type": "x"} if name == "a subagent" else {}
+                first = self.ask("x", **inside)
+                other = self.ask("y", tool_input={"command": "ls"}) if more is not None else None
+                self.assertEqual(self.actors()["a"][0], "waiting_permission")
+                self.left.add("x")
+                self.assertPrinted(first, b"")
+                self.assertEqual((self.actors()["a"][0], [kind for _, kind, _ in self.events()].count("permission_left")), (state, int(state == "idle")))
+                if other is not None:
+                    self.left.add("y")
+                    self.assertPrinted(other, b"")
+                    self.assertEqual(self.actors()["a"][0], "idle")
+        self.hook("PreToolUse", **BASH)  # Claude goes on all the same
+        self.assertEqual(self.actors()["a"][0], "running")
+
+    def test_a_long_wait_that_the_page_shows_is_not_silence(self):
+        got = self.ask()
+        self.clock.now += QUIET_SECONDS
+        self.board.tick()
+        self.assertEqual((self.kept()[1][0]["quiet"], got), (False, []))
+        self.press("release")
+        self.hub.dismiss(self.listed()[0]["id"])
+        self.board.tick()
+        self.assertTrue(self.kept()[1][0]["quiet"])
+
+    def test_a_file_in_a_worktree_of_claude_code(self):
+        """With real folders: the main one is worked out from where the questions are, and links are followed."""
+        main = os.path.join(self.folder, "dự án", "shop")
+        tree, real, looked_up = os.path.join(main, ".claude", "worktrees", "x"), os.path.realpath, []
+        os.makedirs(os.path.join(tree, ".claude"))
+
+        def offered(*names, tool="Write"):
+            got = self.ask(tool_name=tool, tool_input={"file_path": os.path.join(*names), "content": "x"})
+            item = self.listed()[-1]
+            self.press("release") if item["offer"] else None
+            self.assertPrinted(got, b"")
+            return item["offer"], item["reason"]
+        self.assertEqual(offered(tree, "src", "a.py"), (True, None))
+        self.assertEqual(offered(tree, ".claude", "settings.json"), (False, "touches_control"))
+        self.assertEqual(offered(main, ".claude", "settings.json"), (False, "touches_control"))
+        self.assertEqual(offered(tree, "src", "a.py", tool="mcp__files__write"), (False, "touches_control"))
+        # The name of another computer is not looked up: that would mean to call there.
+        elsewhere = "//elsewhere/share/.claude/worktrees/x/a.py"
+        with mock.patch.object(os.path, "realpath", side_effect=lambda path, **more: real(path, **more) if path != elsewhere else looked_up.append(path)):
+            self.assertEqual((offered(elsewhere), looked_up), ((False, "touches_control"), []))
+        self.assertEqual(offered(self.folder, "else", ".claude", "worktrees", "x", "a.py"), (False, "touches_control"))
+        for name, target in (("link", os.path.join(main, ".claude")), ("worktrees 2", tree)):
+            place = os.path.join(tree, name)
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(target, place)
+                self.addCleanup(os.rmdir, place)
+            else:
+                os.symlink(target, place)
+                self.addCleanup(os.remove, place)
+        self.assertEqual(offered(tree, "link", "settings.json"), (False, "touches_control"))
+        self.assertEqual(offered(tree, "link", "hooks", "h.py"), (False, "touches_control"))
+        self.assertEqual(offered(tree, "worktrees 2", "a.py"), (True, None))
 
     def test_a_card_that_can_only_be_read_is_put_away(self):
         got = self.ask()

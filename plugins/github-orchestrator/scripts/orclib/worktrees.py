@@ -21,7 +21,8 @@ from .gitrepo import git, git_on_index
 from .tempindex import TemporaryIndex
 
 PLACE = (".claude", "worktrees")
-EXCLUDE_LINES = ("/%s/" % "/".join(PLACE), "/%s/" % teamstate.WORK_FOLDER)
+# The last one: where Claude Code writes a rule that the user allows for always, in whatever folder the session stands.
+EXCLUDE_LINES = ("/%s/" % "/".join(PLACE), "/%s/" % teamstate.WORK_FOLDER, "**/.claude/settings.local.json")
 FOLDER_NAME = "issue-%d"
 CHECKING_PREFIX = ".check-"
 TRASH_PREFIX = ".removed-"

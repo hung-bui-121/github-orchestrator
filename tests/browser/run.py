@@ -1091,6 +1091,30 @@ class PageCase(CommandCase):
             page.wait(TITLE + " === 'Mở cửa sổ của %s và bấm cho phép'" % name)
             self.assertFalse(page.run("Boolean(%s.querySelector('code'))" % VIEW))
 
+    def test_a_session_in_the_background_that_waits_for_a_permission(self):
+        """The server finds out a moment later that nobody sits in front of it: the line that is there already says so then."""
+        page = self.open_page()
+        self.hook("Notification")
+        page.wait(TITLE + " === 'Mở cửa sổ Claude Code của dự án shop và bấm cho phép'")
+        self.assertFalse(page.run("Boolean(%s.querySelector('code'))" % VIEW))
+        page.run("""window.found = (list, id) => { // as the server would say it
+            applyState({ ...snapshot, [list]: snapshot[list].map((item) => ({ ...item, background_id: id })) });
+            return [%s, %s.innerText, %s.querySelector('code')?.textContent ?? null]; }""" % (TITLE, VIEW, VIEW))
+        self.assertEqual(page.run("found('attention', '1a; rm -rf ~')")[::2], ["Mở cửa sổ Claude Code của dự án shop và bấm cho phép", None])
+        self.assertEqual(page.run("found('attention', '1a2b3c4d')")[::2], ["Một phiên chạy nền đang chờ bạn cho phép", "claude attach 1a2b3c4d"])
+        page.run(VIEW + ".querySelector('.command button').focus()")
+        page.run("found('attention', '1a2b3c4d')")
+        self.assertEqual(page.run("document.activeElement.textContent"), "Sao chép lệnh")  # what comes later does not make it anew
+        # The same on the card of a request that can only be read.
+        self.hook("UserPromptSubmit", prompt="x")
+        page.wait("!%s" % VIEW)
+        self.ask_permission(tool_input={"command": "ls"})
+        page.wait(TITLE + " === 'Claude xin dùng Bash'")
+        self.assertIsNone(page.run("found('permissions', null)")[2])
+        title, text, command = page.run("found('permissions', '1a2b3c4d')")
+        self.assertEqual((title, command), ("Claude xin dùng Bash", "claude attach 1a2b3c4d"))
+        self.assertIn("Một phiên chạy nền đang chờ bạn cho phép.", text)
+
     def test_every_project_has_its_own_team(self):
         game = self.second()
         page = self.open_page()
@@ -1613,7 +1637,7 @@ class PageCase(CommandCase):
                      "Hộp thoại trong Claude Code vẫn bấm được, bên nào bấm trước thì tính."):
             self.assertIn(said, text)
         self.assertRegex(text, r"Trang giữ yêu cầu này tới \d\d:\d\d\. ")
-        self.assertRegex(text, r"Còn \d+ dòng bên dưới")
+        page.wait("/^Còn \\d+ dòng bên dưới/.test(%s.querySelector('.exact-more').textContent)" % VIEW)  # told a moment later
         page.run("document.activeElement.scrollTop = 1e6")
         page.wait("!%s.querySelector('.exact-more').textContent" % VIEW)
         self.assertFalse(page.run("Boolean(document.querySelector('main :is(img, b)'))"))
@@ -1762,6 +1786,18 @@ class PageCase(CommandCase):
         page.wait(LIST + ".includes('Đã từ chối')")
         wait_until(lambda: printed)
         self.assertEqual(printed, [permissions.hook_output("deny", 'dùng "npm ci"\nnhé')])
+
+    def test_a_subagent_can_only_be_answered_on_the_page(self):
+        """Claude Code opens the dialog of a subagent when the hook has ended, and not before."""
+        page = self.permissions_page()
+        printed = self.ask_permission(tool_input={"command": "ls"}, agent_id="agent-1", agent_type="reviewer")
+        page.wait(TITLE + ".startsWith('Claude')")
+        text = page.run(VIEW + ".innerText")
+        self.assertIn("Subagent đang chờ ở đây: hộp thoại trong Claude Code chỉ hiện khi bạn bấm “Để tôi bấm trong Claude Code” hoặc khi trang thôi giữ yêu cầu.", text)
+        self.assertNotIn("vẫn bấm được", text)
+        self.press(page, "Để tôi bấm trong Claude Code")
+        wait_until(lambda: printed)
+        page.wait("!%s.innerText.includes('Subagent đang chờ ở đây')" % VIEW)
 
     def test_a_message_goes_to_claude_and_says_how_far_it_got(self):
         page, shown = self.control_page()

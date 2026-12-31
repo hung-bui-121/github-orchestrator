@@ -949,7 +949,7 @@ const PERMISSION_REASONS = {
   not_answerable: "Trang không trả lời thay được loại yêu cầu này.",
   too_long: "Nội dung dài hơn 32 KB nên trang không hiện hết được.",
   hidden_characters: "Nội dung có ký tự ẩn hoặc ký tự điều khiển nên trang không hiện đúng được.",
-  touches_control: "Yêu cầu này đụng tới trang câu hỏi, hoặc tới cấu hình, quyền, hook của Claude Code.",
+  touches_control: "Yêu cầu này có nhắc tới trang câu hỏi, hoặc tới thư mục cấu hình, quyền, hook của Claude Code.",
   approvals_off: "Duyệt quyền trên trang đang tắt lúc yêu cầu này tới, hoặc vừa được tắt.",
   not_armed: "Không có thẻ nào bật điều khiển lúc yêu cầu này tới, hoặc thẻ đó đã đóng.",
   too_many: "Trang đang giữ nhiều yêu cầu quá, nên yêu cầu này không giữ được.",
@@ -977,7 +977,7 @@ const QUIET_TEXT = "Có thể lượt đã bị dừng bằng Esc, hoặc một 
 /** The kind of a line of the timeline; a call of a tool is named by the tool and by how far it is. */
 const EVENT_KIND_TEXT = { session_start: "Phiên", session_end: "Phiên", prompt: "Bạn gõ", waiting: "Chờ cho phép",
   subagent_start: "Subagent bắt đầu", subagent_end: "Subagent xong", turn_end: "Cuối lượt", turn_failed: "Lượt hỏng", dropped: "Không nhận",
-  permission_asked: "Xin quyền", permission_answered: "Bạn trả lời trên trang" };
+  permission_asked: "Xin quyền", permission_answered: "Bạn trả lời trên trang", permission_left: "Thôi chờ", task_notice: "Việc chạy nền" };
 const CALL_ENDS = ["tool_end", "tool_failed", "auto_denied"];
 const TURN_ENDS = ["turn_end", "turn_failed", "session_end"];
 const CALL_STATE_TEXT = { tool_start: "đang chạy", tool_end: "xong", tool_failed: "lỗi", auto_denied: "bị chế độ tự động từ chối",
@@ -1933,8 +1933,16 @@ function createSheet(item) {
   return Object.assign(createBase(item, item.text, body, heading, body), { isReport: true, refreshHead() {} });
 }
 
-/** The command that opens a worker without a window. The user pastes it into a terminal, so nothing but a plain id gets into it. */
-const attachCommand = ({ worker_name, worker_id }) => worker_name && /^\w[\w-]*$/.test(worker_id || "") ? "claude attach " + worker_id : "";
+/** The command that opens a worker, or another session, without a window. The user pastes it into a terminal, so nothing but a plain id gets into it. */
+function attachCommand({ worker_name, worker_id, background_id }) {
+  const id = (worker_name ? worker_id : background_id) || "";
+  return /^\w[\w-]*$/.test(id) ? "claude attach " + id : "";
+}
+
+// While the page holds a request. For one of a subagent, Claude Code opens no dialog before the hook has ended.
+const ANSWERED_THERE = "Hộp thoại trong Claude Code vẫn bấm được, bên nào bấm trước thì tính. Nếu bạn đã bấm ở đó, thẻ này tự đóng khi lệnh chạy xong.";
+const ANSWERED_HERE = "Subagent đang chờ ở đây: hộp thoại trong Claude Code chỉ hiện khi bạn bấm “Để tôi bấm trong Claude Code” hoặc khi trang thôi giữ yêu cầu.";
+const BACKGROUND_TITLE = "Một phiên chạy nền đang chờ bạn cho phép";
 
 function createCommand(command) {
   const code = el("code", { textContent: command });
@@ -1955,16 +1963,25 @@ function createCommand(command) {
 
 function createReminder(item) {
   const worker = item.worker_name;
-  const command = attachCommand(item);
-  const card = createRow(item, command ? `${worker} đang chờ bạn cho phép một lệnh`
-    : `Mở cửa sổ ${worker ? `của ${worker}` : `Claude Code của dự án ${projectLabel(projectOf(item.project))}`} và bấm cho phép`);
+  const titleOf = (command) => command ? worker ? `${worker} đang chờ bạn cho phép một lệnh` : BACKGROUND_TITLE
+    : `Mở cửa sổ ${worker ? `của ${worker}` : `Claude Code của dự án ${projectLabel(projectOf(item.project))}`} và bấm cho phép`;
+  const card = createRow(item, titleOf(attachCommand(item)));
+  const where = el("div");
+  let known = null;
   card.isReminder = true;
-  card.refresh = card.refreshHead;
-  card.body.append(el("p", { className: "context", textContent: command
-    ? `${worker} chạy nền nên không có cửa sổ riêng, và trang này không bấm thay được. Hãy mở một cửa sổ dòng lệnh (terminal), dán lệnh dưới đây, đọc yêu cầu rồi chọn cho phép hoặc từ chối.`
-    : `${worker || "Claude"} muốn làm một việc cần bạn đồng ý. Trang này không bấm thay được: hãy đọc yêu cầu trong Claude Code rồi chọn cho phép hoặc từ chối ở đó.` }),
-  command ? createCommand(command) : item.folder && item.folder !== projectOf(item.project).folder.split("/").pop() ? el("p", { className: "context", textContent: "Thư mục đang mở: " + item.folder }) : "",
-  createSeen(card));
+  card.refresh = () => {
+    const command = attachCommand(card.item); // a moment later the server may know that nobody sits in front of this session
+    if (command !== known) {
+      known = command;
+      card.title = card.heading.querySelector(".ask-title").textContent = titleOf(command);
+      where.replaceChildren(el("p", { className: "context", textContent: command
+        ? `${worker || "Phiên này"} chạy nền nên không có cửa sổ riêng, và trang này không bấm thay được. Hãy mở một cửa sổ dòng lệnh (terminal), dán lệnh dưới đây, đọc yêu cầu rồi chọn cho phép hoặc từ chối.`
+        : `${worker || "Claude"} muốn làm một việc cần bạn đồng ý. Trang này không bấm thay được: hãy đọc yêu cầu trong Claude Code rồi chọn cho phép hoặc từ chối ở đó.` }),
+      command ? createCommand(command) : item.folder && item.folder !== projectOf(item.project).folder.split("/").pop() ? el("p", { className: "context", textContent: "Thư mục đang mở: " + item.folder }) : "");
+    }
+    card.refreshHead();
+  };
+  card.body.append(where, createSeen(card));
   return card;
 }
 
@@ -2119,8 +2136,9 @@ function createPermission(item) {
   const unarmed = el("div", { className: "grant" }, armText, arm, armNote);
 
   const why = el("p", { className: "context", role: "status" });
-  const command = attachCommand(item);
-  const readOnly = el("div", {}, command ? createCommand(command) : null, createSeen(card));
+  const where = el("div");
+  let command = "";
+  const readOnly = el("div", {}, where, createSeen(card));
 
   const until = el("p", { className: "context hint" });
   const sending = el("p", { className: "hint", role: "status" });
@@ -2133,7 +2151,7 @@ function createPermission(item) {
     controls, el("div", { className: "messages" }, sending, error));
 
   function refresh() {
-    const { offer, expires_at, reason: code } = card.item;
+    const { offer, expires_at, reason: code, agent } = card.item;
     const canDecide = offer && Boolean(pageKey);
     const isSending = card.phase === "sending";
     const focused = controls.contains(document.activeElement) ? document.activeElement : null;
@@ -2141,10 +2159,14 @@ function createPermission(item) {
     card.heading.querySelector(".ask-title").textContent = card.title;
     card.refreshHead();
     until.hidden = !offer;
-    until.textContent = offer ? `Trang giữ yêu cầu này tới ${new Date(expires_at * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}. Hộp thoại trong Claude Code vẫn bấm được, bên nào bấm trước thì tính. Nếu bạn đã bấm ở đó, thẻ này tự đóng khi lệnh chạy xong.` : "";
+    until.textContent = offer ? `Trang giữ yêu cầu này tới ${new Date(expires_at * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}. ${agent === null ? ANSWERED_THERE : ANSWERED_HERE}` : "";
     const explained = offer ? "" : `${PERMISSION_REASONS[code] || ""} Hãy đọc yêu cầu rồi bấm trong Claude Code.`.trim();
     if (why.textContent !== explained) why.textContent = explained;
     why.hidden = readOnly.hidden = offer;
+    if (command !== attachCommand(card.item)) {
+      command = attachCommand(card.item);
+      where.replaceChildren(...(card.item.worker_name ? [] : [el("p", { className: "context", textContent: BACKGROUND_TITLE + "." })]), createCommand(command));
+    }
     ask.hidden = !canDecide || view !== "ask";
     frame.hidden = !canDecide || view !== "always";
     refusing.hidden = !canDecide || view !== "deny";
@@ -3696,7 +3718,7 @@ function applyState(state) {
       if (known && isOpen(known)) {
         known.item.window = item.window; // a second session makes the first one "cửa sổ 1"
         if (item.fields) known.setFields(item.fields);
-        if (known.isPermission) known.item = item; // it may be held no longer
+        if (known.isReminder) known.item = item; // it may be held no longer, or known by now to run in the background
       }
       if ((known && isOpen(known)) || settled.has(key)) continue;
       if (known) { // its project was closed and is back, or its number was given to another question

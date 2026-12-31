@@ -114,15 +114,16 @@ class Activity:
         events = [event for entry in self.actors.values() for _, event in entry.events if event["seq"] > seen]
         return reset, [entry.shown() for entry in actors], sorted(events, key=lambda event: event["seq"])
 
-    def expire(self):
-        """Forget the sessions that ended long enough ago, and mark those of which nothing was heard for long. Returns
-        whether a line changed that the pages have to be told."""
+    def expire(self, waiting=()):
+        """Forget the sessions that ended long enough ago, and mark those of which nothing was heard for long, but for the
+        `waiting` ones, {(project, actor)}: the page shows what they wait for. Returns whether a line changed that the pages
+        have to be told."""
         now = self.clock()
         told = False
         for place, entry in list(self.actors.items()):
             if entry.state == ENDED and now - entry.ended_at >= ENDED_SECONDS:
                 self.size -= self.actors.pop(place).size
-            elif entry.state in (RUNNING, WAITING) and not entry.quiet and now - entry.heard_at >= QUIET_SECONDS:
+            elif entry.state in (RUNNING, WAITING) and not entry.quiet and place not in waiting and now - entry.heard_at >= QUIET_SECONDS:
                 entry.quiet = told = True
                 self._touch(entry)
         return told
@@ -148,6 +149,8 @@ class Activity:
             entry.state, entry.background = ENDED, 0
         elif kind in ("waiting", "permission_asked"):
             entry.state, entry.background = WAITING, 0
+        elif kind == "permission_left":  # when Claude goes on all the same, its next event says so
+            entry.state = IDLE if entry.state == WAITING else entry.state
         elif kind == "session_start":
             # In the middle of a turn after a compaction: only a session that was over begins anew.
             entry.state, entry.background = (IDLE, 0) if entry.state == ENDED else (entry.state, entry.background)

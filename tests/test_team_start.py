@@ -45,6 +45,31 @@ class StartTest(TeamTestCase):
                          (2, [item["session"] for item in result["workers"]], "sonnet"))
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_rules_that_the_user_allows_for_always_are_no_changes(self):
+        """Claude Code writes them into the folder of the session. On a machine without a list of ignored files of its own."""
+        self.start_team("--count", 1)
+        folder, lines = self.worker()["folder"], helpers.read_file(self.repo, ".git/info/exclude")
+        self.assertEqual(lines.splitlines().count("**/.claude/settings.local.json"), 1)
+        nothing = os.path.join(self.folder, "nothing")
+        os.mkdir(nothing)
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=nothing, GIT_CONFIG_GLOBAL=os.path.join(nothing, "none"), HOME=nothing):
+            for place in (self.repo, folder):
+                for path in (".claude/settings.local.json", "src/.claude/settings.local.json"):
+                    helpers.write_file(place, path, "{}")
+                self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all", cwd=place), "")
+        worktrees.get_ready(self.repo)
+        self.assertEqual(helpers.read_file(self.repo, ".git/info/exclude"), lines)
+
+    def test_a_program_that_never_comes_back(self):
+        """It was seen with `claude agents`, once in some hundred calls. Whoever has no time says how long he waits."""
+        helpers.write_file(self.folder, "hangs.py", "import sys, time\nprint('99.0.0') if '--version' in sys.argv else time.sleep(60)\n")
+        with mock.patch.dict(os.environ, {claudeprogram.PATH_ENV: os.path.join(self.folder, "hangs.py")}):
+            claudeprogram.command()
+            for folder in (None, self.repo):
+                started = time.monotonic()
+                self.assertIsNone(claudeprogram.sessions(folder, timeout=3))
+                self.assertLess(time.monotonic() - started, 40)
+
     def test_the_script_of_a_worker(self):
         self.configure(checks=["git --version", 'git log -1 --format="(%s)"', "git no-such-command"])
         self.start_team("--count", 2)

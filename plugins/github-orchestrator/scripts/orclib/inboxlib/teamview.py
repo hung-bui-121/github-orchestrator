@@ -9,6 +9,7 @@ from .sessions import process_stamp
 
 PROBE_SECONDS = 10  # between two looks at the processes while the file stays the same
 ASK_SECONDS = 15    # between two questions to Claude Code whether a worker still waits for a permission
+ANSWER_SECONDS = 10  # and so long it has for the answer; without one everything stays as it is
 BUSY = "busy"
 SHORT_ID = re.compile("[0-9a-f]{8}")  # the page puts it into a command to copy
 
@@ -99,7 +100,7 @@ def _order(name):
 def _is_busy(worker):
     short_id = (worker["session"] or {}).get("short_id")
     try:
-        listed = claudeprogram.sessions(worker["folder"]) or []
+        listed = claudeprogram.sessions(worker["folder"], timeout=ANSWER_SECONDS) or []
     except (OrcError, OSError):
         return False
     return any(item.get("status") == BUSY and not item.get("waitingFor") for item in listed

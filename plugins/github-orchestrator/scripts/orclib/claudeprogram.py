@@ -30,21 +30,21 @@ Result = collections.namedtuple("Result", "code out err")
 # --- finding it -------------------------------------------------------------------------------------------------------
 
 
-def command():
+def command(timeout=TIMEOUT_SECONDS):
     """Command prefix that starts Claude Code. Raises `claude_not_found`, `claude_too_old`."""
-    return _find(os.environ.get(PATH_ENV), os.environ.get(RUNNING_ENV))[0]
+    return _find(os.environ.get(PATH_ENV), os.environ.get(RUNNING_ENV), timeout)[0]
 
 
 def version():
-    return _find(os.environ.get(PATH_ENV), os.environ.get(RUNNING_ENV))[1]
+    return _find(os.environ.get(PATH_ENV), os.environ.get(RUNNING_ENV), TIMEOUT_SECONDS)[1]
 
 
 @functools.lru_cache(maxsize=None)
-def _find(override, running):
+def _find(override, running, timeout):
     """(command, version) of the first one that is new enough; each is asked once per process."""
     outdated = None
     for candidate in [_as_command(override)] if override else _candidates(running):
-        found = _version_of(candidate)
+        found = _version_of(candidate, timeout)
         if found and found >= MIN_VERSION:
             return candidate, ".".join(map(str, found))
         outdated = outdated or found
@@ -82,9 +82,9 @@ def _installed_by_npm():
     return found
 
 
-def _version_of(candidate):
+def _version_of(candidate, timeout):
     try:
-        result = _run(candidate, ["--version"], None)
+        result = _run(candidate, ["--version"], None, timeout)
     except OrcError:
         return None
     match = _VERSION.search(result.out)
@@ -94,13 +94,13 @@ def _version_of(candidate):
 # --- running it -------------------------------------------------------------------------------------------------------
 
 
-def _run(prefix, args, folder):
+def _run(prefix, args, folder, timeout=TIMEOUT_SECONDS):
     # Files and not pipes: the session that is started may inherit them, and a pipe would then never end.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
         try:
             code = subprocess.run(prefix + args, cwd=folder, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                  timeout=TIMEOUT_SECONDS, **flags).returncode
+                                  timeout=timeout, **flags).returncode
         except subprocess.TimeoutExpired:
             code = None
         except OSError as exc:
@@ -147,10 +147,11 @@ def stop(short_id, folder):
     return _run(command(), ["stop", short_id], folder).code == 0
 
 
-def sessions(folder):
-    """[{"id", "sessionId", "pid", "status", ...}] of the sessions in `folder`, or None when that cannot be found out."""
+def sessions(folder=None, timeout=TIMEOUT_SECONDS):
+    """[{"id", "sessionId", "pid", "status", ...}] of the sessions in `folder`, or of all there are, or None when that cannot
+    be found out. `timeout`: so many seconds for each start of the program; now and then one never comes back."""
     try:
-        result = _run(command(), ["agents", "--json", "--all", "--cwd", folder], folder)
+        result = _run(command(timeout), ["agents", "--json", "--all"] + (["--cwd", folder] if folder else []), folder, timeout)
         found = json.loads(result.out)
     except (OrcError, ValueError):
         return None

@@ -985,6 +985,7 @@ subagent, lượt xong hay hỏng, đang chờ cấp quyền, phiên mở và đ
 - **Che bí mật** theo mẫu trước khi giữ, hiện "[đã che]". Mẫu không bao giờ đủ: xem 19.6.
 - **Không thấy được:** suy nghĩ của Claude, chữ Claude viết giữa các lần gọi tool, cửa sổ chưa dùng plugin trong dự án, và việc xảy ra lúc trang không chạy.
 - **"Không thấy gì từ …":** phiên đang chạy mà 15 phút không có tin gì. Claude Code không báo khi người dùng bấm Esc, nên trang chỉ nói điều nó biết.
+  Phiên đang chờ cấp quyền thì không bị ghi như vậy, dù chờ bao lâu.
 - **"Phiên này không gửi hoạt động":** bản plugin cũ, hook bị tổ chức chặn, hoặc phiên dùng thư mục dữ liệu khác với trang.
 
 Hoạt động do hook của Claude Code gửi. Hook chạy nền nên Claude không phải chờ; dự án không mở trang thì hook dừng ngay, không bật Python. Riêng lúc Claude kết
@@ -1056,7 +1057,7 @@ Quyết định 30. Điều phối và worker hay dừng lại vì một hộp t
 **Tắt sẵn**, và chỉ thẻ đã bật điều khiển mới gạt được. Lựa chọn được nhớ cho máy này.
 
 - **Hộp thoại trong Claude Code vẫn hiện song song,** bấm bên nào trước thì tính. Trang tắt, công tắc tắt, không có thẻ nào bật điều khiển, hết hạn, hay bất cứ lỗi gì:
-  chỉ còn hộp thoại đó, như khi không có plugin.
+  chỉ còn hộp thoại đó, như khi không có plugin. Riêng yêu cầu của subagent: hộp thoại chỉ hiện khi trang thôi giữ, nên trong lúc giữ chỉ trả lời được ở trang; thẻ nói rõ điều này.
 - **Trang không tự cho phép gì, trừ một việc:** Claude dùng `Read` mở đúng file người dùng đã gửi kèm tin, ở đúng phiên đã nhận tin đó. Việc này không cần công tắc bật và
   không hiện thẻ. Tin đã thu hồi hoặc bị nghi thì không còn được. Trang không chạy thì Claude Code hỏi như thường.
 - **Thấy gì thì duyệt đúng cái đó.** Thẻ hiện nguyên văn mọi phần của yêu cầu, không che, không cắt. Mô tả do Claude viết đứng riêng, vì nó không phải lệnh. Con trỏ
@@ -1064,7 +1065,10 @@ Quyết định 30. Điều phối và worker hay dừng lại vì một hộp t
 - **Nút trôi vào dưới con trỏ thì không tính.** Claude trả lời tin, hay thẻ phía trên biến mất, đều đẩy nút đi. Lần bấm chuột chỉ tính khi đúng nút đó đã nằm dưới con trỏ
   suốt 0,4 giây trước lúc bấm; không thì trang nói lần bấm không tính. Bàn phím không bị chặn như vậy.
 - **Chỉ đọc, không có nút:** câu hỏi và kế hoạch của Claude, lệnh theo dõi, yêu cầu dài hơn 32 KiB hoặc có ký tự ẩn, và yêu cầu đụng tới trang, plugin, thư mục người
-  dùng của plugin hoặc `.claude`. Loại cuối nhận ra theo chữ, là lưới chứ không phải tường.
+  dùng của plugin hoặc `.claude`. Loại cuối nhận ra theo chữ, là lưới chứ không phải tường. Sửa file trong worktree do Claude Code tạo (`.claude/worktrees/<tên>/`) thì
+  vẫn duyệt được từng lần, trừ khi chính file đó thuộc một thư mục `.claude`; lệnh shell nhắc tới chỗ đó vẫn chỉ đọc.
+- **Thẻ chỉ đọc và lời nhắc ở lại tới khi phiên đi tiếp,** không tự mất theo giờ: phiên chạy nền không có cửa sổ, mất thẻ là không ai biết nó đang chờ. Trang hỏi
+  Claude Code mỗi phút xem phiên còn chờ không. Với phiên chạy nền, thẻ cho sẵn lệnh `claude attach` để mở ra trả lời.
 - **"Luôn cho phép…"** chỉ có khi Claude Code tự gợi ý một luật và luật đó hẹp: một lệnh, nêu ít nhất hai từ, không thuộc loại chạy được mọi thứ (`python`, `bash`,
   `npx`, `docker`…) hay loại nguy hiểm (`rm`, `git push`, `curl`…). Trang cho xem luật, nơi lưu và ai hưởng rồi mới hỏi lại. Trang không tự soạn luật, không ghi file:
   Claude Code ghi vào `.claude/settings.local.json`. Gỡ bằng `/permissions`.

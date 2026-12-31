@@ -21,6 +21,8 @@ KINDS = {"SessionStart": "session_start", "UserPromptSubmit": "prompt", "PreTool
          "SessionEnd": "session_end"}
 DROPPED = "dropped"
 PERMISSION_ANSWERED = "permission_answered"  # no event of a hook: the user decided on the page
+PERMISSION_LEFT = "permission_left"          # nor is this: the hook of a request went away before anybody decided on the page
+TASK_NOTICE, TASK_NOTICE_MARK = "task_notice", "<task-notification>"  # Claude Code writes this into the prompt, not the user
 
 # (how many characters are kept, how many of them from the end)
 LONG, RESULT, PATH, OTHER, TITLE, NAME = (4000, 1000), (2000, 500), (500, 100), (1000, 200), (200, 0), (100, 0)
@@ -104,6 +106,12 @@ def input_bytes(tool_input):
 def fingerprint(tool, tool_input):
     """What stands for exactly this call of a tool: a page sends it back, and only for what it has shown."""
     return hashlib.sha256(tool.encode("utf-8", "surrogatepass") + b"\n" + input_bytes(tool_input)).hexdigest()
+
+
+def left(tool):
+    """The record of a dialog that was closed without a yes: No, Esc, or the session was closed. After a yes the hook stays."""
+    return {"kind": PERMISSION_LEFT, "agent": None, "tool": tool or None, "call": None,
+            "title": "Hộp thoại xin quyền đã đóng mà không có lời đồng ý", "detail": [], "ms": None, "ok": None}
 
 
 def answered(tool, agent, said):
@@ -285,6 +293,10 @@ def _session_start(record, data, clean):
 
 
 def _prompt(record, data, clean):
+    if _text(data, "prompt").lstrip().startswith(TASK_NOTICE_MARK):
+        record.update(kind=TASK_NOTICE, title="Claude Code báo một việc chạy nền đã đổi trạng thái",
+                      detail=[clean.part("Claude Code gửi", _text(data, "prompt"), LONG)])
+        return
     record.update(title=clean.line(_text(data, "prompt")), detail=[clean.part("Người dùng gõ", _text(data, "prompt"), LONG)])
 
 

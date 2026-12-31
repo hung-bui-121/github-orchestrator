@@ -14,6 +14,7 @@ from orclib import teamstate
 from orclib.inboxlib import activity, hookevents, proof, server
 from orclib.inboxlib.activity import ENDED_SECONDS, EVENTS_PER_ACTOR, QUIET_SECONDS, RECORD_BYTES, Activity
 from orclib.inboxlib.dashboard import ACTIVITY_LINE_EVENTS, HEARTBEAT_SECONDS
+from orclib import claudeprogram
 from orclib.inboxlib.hub import ATTENTION_SECONDS
 from orclib.inboxlib.sessions import GONE, actor_key
 from orclib.secretscan import MASK
@@ -242,6 +243,13 @@ class RingTest(unittest.TestCase):
                          {"run": ("running", True), "ask": ("waiting_permission", True), "idle": ("idle", False), "over": ("ended", False),
                           "w": ("running", True), "silent": ("idle", False)})
         self.assertEqual(self.actor("silent")["heard"], None)
+        # What waits for something that the page shows is not quiet, however long it takes; and is once that is gone.
+        self.add("ask", kind="waiting")
+        self.clock.now += QUIET_SECONDS
+        self.assertFalse(self.kept.expire({("shop", "ask")}))
+        self.assertFalse(self.actor("ask")["quiet"])
+        self.assertTrue(self.kept.expire({("other", "ask")}))
+        self.assertTrue(self.actor("ask")["quiet"])
         # It ends, or its turn does: then the line says so, and nothing about how long ago.
         self.add("run", kind="turn_end")
         self.add("ask", kind="session_end")
@@ -391,12 +399,12 @@ class HookTest(HookCase):
         # Every hook of every window comes by here: no process is looked up for one that no session of the project runs.
         self.assertNotIn(99, self.probed)
         waits()
-        self.clock.now += ATTENTION_SECONDS - 1
+        self.clock.now += ATTENTION_SECONDS
         self.board.tick()
         self.assertEqual(len(self.state()["attention"]), 1)
-        self.clock.now += 1
-        self.board.tick()
-        self.assertEqual(self.state()["attention"], [])  # the user has seen it in the window itself by then
+        with mock.patch.object(claudeprogram, "sessions", return_value=[]):
+            self.hub.look_at_team()
+        self.assertEqual(self.state()["attention"], [])
         waits()
         self.assertEqual(self.hook("SessionEnd", "stranger", 99, reason="other"), b"")
         self.assertEqual((self.state()["attention"], self.state()["projects"][0]["sessions"]), ([], 1))
@@ -521,10 +529,14 @@ class HookTest(HookCase):
         self.assertEqual(self.state()["attention"], [])
         self.hook("Notification", message="x")
         self.hook("PostToolUse", **BASH)
-        self.assertEqual(len(self.state()["attention"]), 1)  # as before: it goes with the next prompt, or with time
-        self.clock.now += ATTENTION_SECONDS
-        self.board.tick()
-        self.assertEqual(self.state()["attention"], [])
+        self.assertEqual(len(self.state()["attention"]), 1)  # it goes with the next prompt, or when Claude Code says so
+
+    def test_what_claude_code_writes_into_the_prompt_is_not_what_the_user_typed(self):
+        self.hook("UserPromptSubmit", prompt="\n <task-notification>\n<status>completed</status>")
+        self.hook("UserPromptSubmit", prompt="Vì sao có <task-notification> ở đây?")
+        self.assertEqual([event[1:] for event in self.events()], [
+            ("task_notice", "Claude Code báo một việc chạy nền đã đổi trạng thái"), ("prompt", "Vì sao có <task-notification> ở đây?")])
+        self.assertEqual(([part["label"] for part in self.kept()[2][0]["detail"]], self.actors()), (["Claude Code gửi"], {"a": ("running", True)}))
 
     def test_the_reminder_of_a_worker_and_of_a_window_under_another_id(self):
         self.add_workers()

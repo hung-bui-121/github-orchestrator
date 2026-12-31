@@ -207,10 +207,11 @@ quyền. Chỉ để xem. Dữ liệu nằm trong bộ nhớ của trang, tắt 
 quyền, trang hiện nguyên văn yêu cầu với các nút "Cho phép lần này", "Luôn cho phép…", "Từ chối" (kèm lý do nếu muốn) và "Để tôi bấm trong Claude Code".
 
 - Hộp thoại trong Claude Code vẫn hiện, bấm ở đâu trước thì tính. Đã bấm cho phép ở đó thì thẻ trên trang còn tới khi lệnh chạy xong, bấm thêm không có tác dụng.
+  Riêng yêu cầu của subagent chỉ trả lời được ở trang: hộp thoại chỉ hiện khi bạn bấm "Để tôi bấm trong Claude Code" hoặc khi trang thôi giữ.
 - Trang giữ một yêu cầu tối đa 25 phút, và tối đa 16 yêu cầu cùng lúc. Hết hạn thì bấm trong Claude Code. Tải lại trang (F5) thì phải bật lại điều khiển trong
   một phút, quá đó yêu cầu cũng trở về Claude Code.
 - **Không duyệt được trên trang**, chỉ đọc: câu hỏi và kế hoạch của Claude, lệnh theo dõi (`Monitor`), yêu cầu quá dài hoặc có ký tự ẩn, và thứ đụng tới trang này,
-  plugin hoặc thư mục `.claude`. Việc nhận ra loại cuối chỉ dựa vào chữ trong lệnh nên bỏ lọt được: lớp bảo vệ thật là bạn đọc lệnh trước khi bấm.
+  plugin hoặc thư mục `.claude` (trừ sửa file trong worktree Claude Code tạo ở `.claude/worktrees/`). Việc nhận ra loại cuối chỉ dựa vào chữ trong lệnh nên bỏ lọt được: lớp bảo vệ thật là bạn đọc lệnh trước khi bấm.
 - **"Luôn cho phép…"** cho xem đúng luật sẽ lưu rồi mới hỏi lại. Nút không có với lệnh nguy hiểm, lệnh ghép, lệnh chạy được mọi thứ (`python`, `bash`, `npx`…) và luật
   quá rộng. Claude Code ghi luật vào `.claude/settings.local.json`: trên Windows ở thư mục của phiên xin quyền, nên luật của một worker chỉ worker đó hưởng; trên
   macOS và Linux, theo tài liệu Claude Code, ở thư mục gốc của dự án nên mọi phiên cùng hưởng. Gỡ luật: gõ `/permissions` trong Claude Code.

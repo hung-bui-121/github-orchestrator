@@ -153,14 +153,11 @@ class AttentionTest(HubCase):
         self.hub.dismiss(self.hub.attention[0]["id"])
         self.assertEqual(self.attention(), [])
 
-    def test_reminders_expire(self):
+    def test_time_alone_takes_no_reminder_away(self):
         self.hub.notify("a", "shop")
-        self.clock.now += 299
-        self.assertLessEqual(self.board.tick(), 1)
-        self.assertEqual(self.attention(), ["a"])
-        self.clock.now += 1
+        self.clock.now += 3600
         self.board.tick()
-        self.assertEqual(self.attention(), [])
+        self.assertEqual(self.attention(), ["a"])
 
 
 class AccessTest(HttpCase):

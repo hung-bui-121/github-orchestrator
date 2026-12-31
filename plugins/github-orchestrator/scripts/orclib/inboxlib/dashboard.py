@@ -765,7 +765,7 @@ class Dashboard:
         """What has to be looked at from time to time; returns the seconds until the next check."""
         with self.changed:
             left = [self._ticked(project, hub) for project, hub in self.hubs.items()]
-            if self.activity.expire():
+            if self.activity.expire({(project, actor) for project, hub in self.hubs.items() for actor in hub.waiting_actors()}):
                 self.changed.notify_all()  # a line of the activity tab says something else; the state does not
             self._let_closed_pages_go()
             if self.control.expire():
