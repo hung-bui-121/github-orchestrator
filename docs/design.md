@@ -1063,7 +1063,8 @@ Quyết định 30. Điều phối và worker hay dừng lại vì một hộp t
 - **Thấy gì thì duyệt đúng cái đó.** Thẻ hiện nguyên văn mọi phần của yêu cầu, không che, không cắt. Mô tả do Claude viết đứng riêng, vì nó không phải lệnh. Con trỏ
   đặt ở phần nội dung, nên gõ Enter theo quán tính không duyệt gì.
 - **Nút trôi vào dưới con trỏ thì không tính.** Claude trả lời tin, hay thẻ phía trên biến mất, đều đẩy nút đi. Lần bấm chuột chỉ tính khi đúng nút đó đã nằm dưới con trỏ
-  suốt 0,4 giây trước lúc bấm; không thì trang nói lần bấm không tính. Bàn phím không bị chặn như vậy.
+  suốt 0,4 giây trước lúc bấm; không thì trang nói lần bấm không tính. Lúc nút bị che (ảnh xem lớn, danh sách chọn đang mở) cũng không
+  được tính là đã nằm đó, nên bấm đúp để đóng ảnh không duyệt nhầm. Bàn phím không bị chặn như vậy.
 - **Chỉ đọc, không có nút:** câu hỏi và kế hoạch của Claude, lệnh theo dõi, yêu cầu dài hơn 32 KiB hoặc có ký tự ẩn, và yêu cầu đụng tới trang, plugin, thư mục người
   dùng của plugin hoặc `.claude`. Loại cuối nhận ra theo chữ, là lưới chứ không phải tường. Sửa file trong worktree do Claude Code tạo (`.claude/worktrees/<tên>/`) thì
   vẫn duyệt được từng lần, trừ khi chính file đó thuộc một thư mục `.claude`; lệnh shell nhắc tới chỗ đó vẫn chỉ đọc.

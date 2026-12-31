@@ -139,11 +139,12 @@ class Page:
         self.call("Input.dispatchKeyEvent", type="keyDown", text="" if ctrl else text, **event)
         self.call("Input.dispatchKeyEvent", type="keyUp", **event)
 
-    def click_at(self, x, y, held=0):
-        """A press of the mouse at this place, whatever is there by now; `held`: seconds until it is let go."""
+    def click_at(self, x, y, held=0, count=1):
+        """A press of the mouse at this place, whatever is there by now; `held`: seconds until it is let go; `count`: 2 for the second one of a double
+        click."""
         for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
             time.sleep(held if kind == "mouseReleased" else 0)
-            self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="none" if kind == "mouseMoved" else "left", clickCount=1)
+            self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="none" if kind == "mouseMoved" else "left", clickCount=count)
 
     def choose_files(self, selector, paths):
         found = self.call("Runtime.evaluate", expression="document.querySelector(%s)" % json.dumps(selector))["result"]

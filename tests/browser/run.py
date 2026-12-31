@@ -1718,6 +1718,47 @@ class PageCase(CommandCase):
         wait_until(lambda: printed)
         self.assertEqual(printed, [permissions.hook_output("always", entry=NPM_TEST)])
 
+    def test_a_double_click_on_what_covers_a_button_decides_nothing(self):
+        """The first one closes the large picture, or picks from a list that is open, and the second one falls on what was below."""
+        page = self.permissions_page()
+        page.size(1280, 1200)  # the picture and the button at the same time
+        page.run("$('talk-text').focus()")
+        page.run(self.bring() + "('paste')")
+        page.wait("document.querySelector('#talk-files .upload .thumb img') && !talkFiles(place.project).isBusy()")
+        self.say(page, "Sửa nút này")
+        page.wait("document.querySelector('.talk-item .gallery .thumb img')?.naturalWidth")
+        printed = self.ask_permission(tool_input={"command": "git push origin main"})
+        page.wait("card(0)?.querySelector('.exact')")
+        page.run("""window.thumb = () => { const box = document.querySelector('.talk-item .thumb').getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2]; };""")
+        time.sleep(0.6)
+        allow = page.run("middle(0, 'Cho phép lần này')")
+        self.assertEqual(page.run("hit(%f, %f)" % tuple(allow)), ["Cho phép lần này", "git push origin main"])
+        page.click_at(*page.run("thumb()"))
+        page.wait("$('viewer').open && $('viewer-image').complete")
+        # On the dark around the picture, which closes it.
+        self.assertTrue(page.run("(([x, y], box) => document.elementFromPoint(x, y) === $('viewer') && (x < box.left || x > box.right || y < box.top || y > box.bottom))"
+                                 "(%s, $('viewer').getBoundingClientRect())" % json.dumps(allow)))
+        time.sleep(0.6)
+        page.click_at(*allow)
+        time.sleep(0.08)
+        page.click_at(*allow, count=2)
+        self.assertEqual(page.run("[$('viewer').open, card(0).innerText.includes('lần bấm này không tính')]"), [False, True])
+        # A list that the browser draws over the page, as a question above this card may have one.
+        page.run("card(0).querySelector('.grant').before(Object.assign(document.createElement('select'), { id: 'list', innerHTML: '<option>1<option>2' }))")
+        time.sleep(0.6)
+        page.click_at(*page.run("(({ left, top }) => [left + 5, top + 5])($('list').getBoundingClientRect())"))
+        page.wait("document.querySelector('select:open')")
+        time.sleep(0.6)
+        allow = page.run("middle(0, 'Cho phép lần này')")
+        page.click_at(*allow)
+        page.wait("!document.querySelector('select:open')")
+        page.click_at(*allow, count=2)
+        time.sleep(0.6)
+        self.assertEqual(printed, [])
+        page.click_at(*allow, held=0.6)  # nothing covers it any more: a long press counts as well
+        wait_until(lambda: printed)
+        self.assertEqual(printed, [permissions.hook_output("allow")])
+
     def test_the_card_below_takes_no_press_for_the_one_that_went_away(self):
         page = self.permissions_page()
         first = self.ask_permission(tool_input={"command": "echo x\n" * 14 + "echo x"})

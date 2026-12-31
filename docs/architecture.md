@@ -1382,6 +1382,7 @@ Off unless the user switched it on (`approvals` in the settings of the user fold
   A shell command that names the folder stays read only, and so does a link made after the request was looked at.
 - **Exactly what was seen.** The page sends back the `fingerprint` it drew (SHA-256 over the tool and its input). Another one: `permission_changed`. The first valid press wins.
   A press of the pointer counts only when that very button lay under it for the 400 ms before it went down (`createAim`): what changes its height above a card pushes other buttons there.
+  Time in which something covers the button does not count (`isInSight`: the large picture, a video on the full screen, an open list of choices): the first press of a double click may close it.
 - **"Always allow"** hands back a suggestion of Claude Code as it came; the page never writes a rule and never opens a settings file. `permissionrules.page_entry` takes the first suggestion that is
   `addRules`, `allow`, `localSettings`, has 1 to 5 rules and no unknown key, and of which `never_permanent` refuses no rule: `tool_kind`, `whole_tool`, `not_one_command`, `broad_wildcard`,
   `runs_anything` (`RUNNERS`), `dangerous` (`DANGEROUS`). Without one there is no button.

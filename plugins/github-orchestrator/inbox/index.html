@@ -2046,18 +2046,35 @@ const ruleReach = ({ saved_for, worker_name, folder }) => saved_for !== "folder"
 let pointerDownAt = null; // when the pointer went down for the click that is under way
 document.addEventListener("pointerdown", (event) => { pointerDownAt = event.timeStamp; }, true);
 document.addEventListener("click", () => { pointerDownAt = null; });
+let pointerAt = null; // where it was last, [x, y]
+for (const type of ["pointermove", "pointerdown"]) document.addEventListener(type, (event) => { pointerAt = [event.clientX, event.clientY]; }, true);
+
+const OPEN_LIST = CSS.supports("selector(select:open)") ? "select:open" : null; // the browser draws it over the page and does not say where
+const PROBES = [[0.5, 0.5], [0.1, 0.5], [0.9, 0.5], [0.5, 0.1], [0.5, 0.9]]; // not the corners: they are round
+
+/** Whether the user can see this button, and not what lies over it: a large picture, a video on the full screen, a heading
+    that stays in view. Where the pointer is; when that is elsewhere, any part of the button will do. */
+function isInSight(button, { left, top, right, bottom }) {
+  const shows = (x, y) => button.contains(document.elementFromPoint(x, y));
+  const [x, y] = pointerAt || [NaN, NaN];
+  if (left <= x && x < right && top <= y && y < bottom) return shows(x, y);
+  return right > left && PROBES.some(([across, down]) => shows(left + across * (right - left), top + down * (bottom - top)));
+}
 
 /** Where these buttons were a moment ago. Whatever changes its height above them pushes another one under a pointer that is
-    already on its way. So a press counts only when its button lay under it all the while before; one of a key always does. */
+    already on its way, and what lay over them may be closed by the first press of a double click. So a press counts only when
+    its button lay under it, in sight, all the while before; one of a key always does. */
 function createAim(buttons) {
-  const seen = new Map(buttons.map((button) => [button, []])); // -> [{ at, left, top, right, bottom }], each until the next
+  const seen = new Map(buttons.map((button) => [button, []])); // -> [{ at, left, top, right, bottom, inSight }], each until the next
 
   function look() {
     const now = performance.now();
+    const isListOpen = Boolean(OPEN_LIST && document.querySelector(OPEN_LIST));
     for (const [button, places] of seen) {
       const { left, top, right, bottom } = button.getBoundingClientRect(); // nothing but zeros while it is hidden
+      const place = { left, top, right, bottom, inSight: !isListOpen && isInSight(button, { left, top, right, bottom }) };
       const last = places.at(-1);
-      if (last?.left !== left || last.top !== top || last.right !== right || last.bottom !== bottom) places.push({ at: now, left, top, right, bottom });
+      if (!last || Object.keys(place).some((key) => last[key] !== place[key])) places.push({ at: now, ...place });
       while (places.length > 1 && places[1].at < now - 2 * PRESS_GUARD_MS) places.shift();
     }
   }
@@ -2071,7 +2088,7 @@ function createAim(buttons) {
     const y = Math.min(Math.max(event.clientY, top), bottom);
     const since = Math.min(event.timeStamp, pointerDownAt ?? Infinity) - PRESS_GUARD_MS;
     const first = places.findLastIndex(({ at }) => at <= since);
-    return first >= 0 && places.slice(first).every((place) => place.left <= x && x <= place.right && place.top <= y && y <= place.bottom);
+    return first >= 0 && places.slice(first).every((place) => place.inSight && place.left <= x && x <= place.right && place.top <= y && y <= place.bottom);
   }
 
   return { look, isMeant };
@@ -2185,7 +2202,7 @@ function createPermission(item) {
   async function decide(event, decision, how) {
     if (card.phase !== "open" || performance.now() - card.changedAt < PRESS_GUARD_MS) return;
     if (!aim.isMeant(event)) {
-      error.textContent = "Nội dung trên trang vừa xê dịch nên lần bấm này không tính. Hãy xem lại rồi bấm lại.";
+      error.textContent = "Chỗ này trên trang vừa thay đổi nên lần bấm này không tính. Hãy xem lại rồi bấm lại.";
       return;
     }
     const pressed = document.activeElement;
