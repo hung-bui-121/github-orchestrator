@@ -1061,6 +1061,8 @@ Quyết định 30. Điều phối và worker hay dừng lại vì một hộp t
   không hiện thẻ. Tin đã thu hồi hoặc bị nghi thì không còn được. Trang không chạy thì Claude Code hỏi như thường.
 - **Thấy gì thì duyệt đúng cái đó.** Thẻ hiện nguyên văn mọi phần của yêu cầu, không che, không cắt. Mô tả do Claude viết đứng riêng, vì nó không phải lệnh. Con trỏ
   đặt ở phần nội dung, nên gõ Enter theo quán tính không duyệt gì.
+- **Nút trôi vào dưới con trỏ thì không tính.** Claude trả lời tin, hay thẻ phía trên biến mất, đều đẩy nút đi. Lần bấm chuột chỉ tính khi đúng nút đó đã nằm dưới con trỏ
+  suốt 0,4 giây trước lúc bấm; không thì trang nói lần bấm không tính. Bàn phím không bị chặn như vậy.
 - **Chỉ đọc, không có nút:** câu hỏi và kế hoạch của Claude, lệnh theo dõi, yêu cầu dài hơn 32 KiB hoặc có ký tự ẩn, và yêu cầu đụng tới trang, plugin, thư mục người
   dùng của plugin hoặc `.claude`. Loại cuối nhận ra theo chữ, là lưới chứ không phải tường.
 - **"Luôn cho phép…"** chỉ có khi Claude Code tự gợi ý một luật và luật đó hẹp: một lệnh, nêu ít nhất hai từ, không thuộc loại chạy được mọi thứ (`python`, `bash`,

@@ -867,7 +867,7 @@ const REPORT = "report";
 const VERIFY = "verify"; // and, where fixed bugs wait for whoever reported them, those of this user
 const PERMISSION = "permission"; // what Claude Code asks the user to allow; in the history: what he decided about it on the page
 const MAX_REASON = 500;  // to a refusal; the server says the same
-const PRESS_GUARD_MS = 400; // a second click that was meant for what stood here a moment ago decides nothing
+const PRESS_GUARD_MS = 400; // a click that was meant for what stood here a moment ago decides nothing
 const MESSAGE = "message"; // what the user wrote to the orchestrator: no card, it waits for Claude and not for the user
 const STOP_LOOKS = { [DESK]: "question", [REPORT]: "report", [VERIFY]: "check" }; // the pictogram of each part
 const THEMES = ["light", "dark", "auto"];
@@ -2026,6 +2026,54 @@ const ruleReach = ({ saved_for, worker_name, folder }) => saved_for !== "folder"
   : worker_name ? `Lưu ở .claude/settings.local.json trong thư mục của ${worker_name}. Chỉ ${worker_name} được hưởng.`
   : `Lưu ở .claude/settings.local.json của thư mục ${folder}. Các phiên Claude Code mở ở thư mục đó được hưởng, worker thì không.`;
 
+let pointerDownAt = null; // when the pointer went down for the click that is under way
+document.addEventListener("pointerdown", (event) => { pointerDownAt = event.timeStamp; }, true);
+document.addEventListener("click", () => { pointerDownAt = null; });
+
+/** Where these buttons were a moment ago. Whatever changes its height above them pushes another one under a pointer that is
+    already on its way. So a press counts only when its button lay under it all the while before; one of a key always does. */
+function createAim(buttons) {
+  const seen = new Map(buttons.map((button) => [button, []])); // -> [{ at, left, top, right, bottom }], each until the next
+
+  function look() {
+    const now = performance.now();
+    for (const [button, places] of seen) {
+      const { left, top, right, bottom } = button.getBoundingClientRect(); // nothing but zeros while it is hidden
+      const last = places.at(-1);
+      if (last?.left !== left || last.top !== top || last.right !== right || last.bottom !== bottom) places.push({ at: now, left, top, right, bottom });
+      while (places.length > 1 && places[1].at < now - 2 * PRESS_GUARD_MS) places.shift();
+    }
+  }
+
+  function isMeant(event) {
+    if (!event.detail) return true; // from the keyboard
+    look(); // the page may have changed after the last frame
+    const places = seen.get(event.currentTarget);
+    const { left, top, right, bottom } = places.at(-1);
+    const x = Math.min(Math.max(event.clientX, left), right); // a finger may hit a button from just beside it
+    const y = Math.min(Math.max(event.clientY, top), bottom);
+    const since = Math.min(event.timeStamp, pointerDownAt ?? Infinity) - PRESS_GUARD_MS;
+    const first = places.findLastIndex(({ at }) => at <= since);
+    return first >= 0 && places.slice(first).every((place) => place.left <= x && x <= place.right && place.top <= y && y <= place.bottom);
+  }
+
+  return { look, isMeant };
+}
+
+let isAiming = false;
+
+/** Looks at the buttons of every request that can be decided, frame by frame, as long as there is one. */
+function followButtons() {
+  if (isAiming) return;
+  isAiming = true;
+  requestAnimationFrame(function watch() {
+    const waiting = [...cards.values()].filter((card) => card.aim && isOpen(card) && card.item.offer);
+    for (const card of waiting) card.aim.look();
+    isAiming = waiting.length > 0;
+    if (isAiming) requestAnimationFrame(watch);
+  });
+}
+
 /** What Claude Code asks the user to allow. As long as the server holds it (`offer`) a tab with a key can decide; else it
     can only be read. There is no form and no button that Enter would press by itself. */
 function createPermission(item) {
@@ -2047,23 +2095,23 @@ function createPermission(item) {
     target.closest(".grant").scrollIntoView({ block: "nearest" });
   };
 
-  const allow = button("Cho phép lần này", () => decide("allow", "allowed"), "button primary");
+  const allow = button("Cho phép lần này", (event) => decide(event, "allow", "allowed"), "button primary");
   const always = button("Luôn cho phép…", () => turnTo("always", frameTitle));
   const refuse = button("Từ chối", () => turnTo("deny", reason));
   const ask = el("div", { className: "grant" }, el("div", { className: "grant-line" }, allow, item.rules.length ? always : null),
-    el("div", { className: "grant-line" }, refuse, button("Để tôi bấm trong Claude Code", () => decide("release"), "go-to")));
+    el("div", { className: "grant-line" }, refuse, button("Để tôi bấm trong Claude Code", (event) => decide(event, "release"), "go-to")));
 
   const frameTitle = el("h4", { tabIndex: -1, textContent: "Lưu luật để không bị hỏi lại" });
   const frame = el("section", { className: "grant-frame grant" }, frameTitle, el("p", { textContent: "Claude Code sẽ ghi các luật này, đúng như dưới đây:" }),
     el("ul", {}, ...item.rules.map(describeRule)), el("p", { textContent: ruleReach(item) }),
     el("p", { className: "hint", textContent: "Gỡ luật: gõ /permissions trong Claude Code, hoặc xóa dòng đó trong .claude/settings.local.json." }),
-    el("div", { className: "grant-line" }, button("Lưu luật và cho phép", () => decide("always", "always"), "button primary"),
+    el("div", { className: "grant-line" }, button("Lưu luật và cho phép", (event) => decide(event, "always", "always"), "button primary"),
       button("Quay lại", () => turnTo("ask", always))));
 
   const reason = el("textarea", { id: "reason-" + card.key, rows: 2, maxLength: MAX_REASON });
   const refusing = el("div", { className: "grant" }, el("div", { className: "field" },
     el("label", { htmlFor: reason.id, textContent: "Lý do gửi cho Claude (không bắt buộc)" }), reason),
-  el("div", { className: "grant-line" }, button("Gửi từ chối", () => decide("deny", "denied")), button("Quay lại", () => turnTo("ask", refuse))));
+  el("div", { className: "grant-line" }, button("Gửi từ chối", (event) => decide(event, "deny", "denied")), button("Quay lại", () => turnTo("ask", refuse))));
 
   const armText = el("p");
   const arm = button("", askForKey);
@@ -2078,6 +2126,7 @@ function createPermission(item) {
   const sending = el("p", { className: "hint", role: "status" });
   const error = el("p", { className: "error", role: "alert" });
   const controls = el("div", {}, why, until, ask, frame, refusing, unarmed, readOnly);
+  const aim = createAim([ask, frame, refusing].flatMap((part) => [...part.querySelectorAll("button")]));
   card.body.append(el("p", { className: "hint", textContent: `Thư mục: ${item.folder || "không rõ"} · Chế độ quyền: ${item.mode || "không rõ"}` }),
     ...(exact ? exact.nodes : []),
     ...(item.described ? [el("p", { className: "context hint", textContent: "Claude tự mô tả, không phải lệnh: " + item.described })] : []),
@@ -2108,10 +2157,15 @@ function createPermission(item) {
     for (const node of [ask, frame, refusing].flatMap((part) => [...part.querySelectorAll("button, textarea")])) node.disabled = isSending;
     sending.textContent = isSending && canDecide ? "Đang gửi…" : "";
     if (focused?.closest("[hidden]")) card.focusOn().focus({ preventScroll: true }); // the button he pressed is gone
+    if (offer) followButtons();
   }
 
-  async function decide(decision, how) {
+  async function decide(event, decision, how) {
     if (card.phase !== "open" || performance.now() - card.changedAt < PRESS_GUARD_MS) return;
+    if (!aim.isMeant(event)) {
+      error.textContent = "Nội dung trên trang vừa xê dịch nên lần bấm này không tính. Hãy xem lại rồi bấm lại.";
+      return;
+    }
     const pressed = document.activeElement;
     error.textContent = "";
     card.phase = "sending";
@@ -2134,7 +2188,7 @@ function createPermission(item) {
     card.focusOn().focus({ preventScroll: true });
   }
 
-  return Object.assign(card, { isReminder: true, isPermission: true, refresh, focusOn: () => exact ? exact.box : card.heading });
+  return Object.assign(card, { isReminder: true, isPermission: true, aim, refresh, focusOn: () => exact ? exact.box : card.heading });
 }
 
 /** "câu hỏi từ worker #12, Lưu tiến trình khi mất mạng" */

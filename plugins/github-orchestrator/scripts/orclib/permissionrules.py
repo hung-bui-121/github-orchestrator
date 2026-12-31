@@ -46,12 +46,14 @@ _MORE_THAN_ONE = re.compile(r"[;&|<>$()\\`{}\r\n]")
 _PLAIN_PROGRAM = re.compile(r"[A-Za-z0-9_./~+-]+")
 # Programs that run whatever they are given: a rule for one of them is a rule for everything.
 RUNNERS = frozenset("sh bash zsh fish dash ksh cmd powershell pwsh python py node deno bun ruby perl php lua osascript awk gawk find "
-                    "env xargs sudo doas su nohup eval exec source npx pnpx bunx uvx pipx docker podman kubectl ssh wsl start open xdg-open".split())
+                    "env xargs sudo doas su nohup eval exec source npx pnpx bunx uvx pipx docker podman kubectl ssh wsl start open xdg-open "
+                    "command builtin time timeout nice ionice setsid stdbuf watch parallel flock busybox toybox winpty then do".split())
 # What deletes, publishes, fetches or changes a configuration.
 DANGEROUS = ("rm", "rmdir", "del", "rd", "erase", "dd", "mkfs", "format", "chmod", "chown", "icacls", "curl", "wget", "scp", "gh", "claude",
              "git push", "git reset", "git clean", "git config", "git rebase", "git checkout --", "git restore", "git remote",
-             "npm publish", "npm config", "npm exec", "npm x", "yarn dlx", "pnpm dlx", "pnpm exec", "go run", "pip config",
-             "remove-item", "invoke-expression", "iex", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "start-process",
+             "npm publish", "npm publis", "npm publi", "npm publ", "npm pub", "yarn publish", "pnpm publish",  # npm takes a command cut short
+             "npm config", "npm exec", "npm x", "yarn dlx", "pnpm dlx", "pnpm exec", "go run", "uv run", "dotnet run", "git submodule foreach", "pip config",
+             "remove-item", "ri", "invoke-command", "icm", "invoke-item", "ii", "saps", "invoke-expression", "iex", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "start-process",
              "set-executionpolicy")
 _DANGEROUS = tuple(entry.split() for entry in DANGEROUS)
 

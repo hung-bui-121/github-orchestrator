@@ -1374,6 +1374,7 @@ Off unless the user switched it on (`approvals` in the settings of the user fold
 - **What can be decided.** `permissions.assess`: every key of the input is shown as it came, neither masked nor cut. Not offered: `not_answerable` (`AskUserQuestion`, `ExitPlanMode`, `Monitor`),
   `too_long` (over 32 KiB), `hidden_characters`, `touches_control` (names the page, this plugin, the user folder or `.claude`; a net by words, no wall).
 - **Exactly what was seen.** The page sends back the `fingerprint` it drew (SHA-256 over the tool and its input). Another one: `permission_changed`. The first valid press wins.
+  A press of the pointer counts only when that very button lay under it for the 400 ms before it went down (`createAim`): what changes its height above a card pushes other buttons there.
 - **"Always allow"** hands back a suggestion of Claude Code as it came; the page never writes a rule and never opens a settings file. `permissionrules.page_entry` takes the first suggestion that is
   `addRules`, `allow`, `localSettings`, has 1 to 5 rules and no unknown key, and of which `never_permanent` refuses no rule: `tool_kind`, `whole_tool`, `not_one_command`, `broad_wildcard`,
   `runs_anything` (`RUNNERS`), `dangerous` (`DANGEROUS`). Without one there is no button.

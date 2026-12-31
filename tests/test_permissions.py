@@ -81,6 +81,14 @@ class RuleTest(unittest.TestCase):
             "claude mcp add x", "go run ."))
         self.assertReason("dangerous", ("Remove-Item x *", "iwr https://x"), "PowerShell")
 
+    def test_no_other_name_and_no_wrapper_for_them(self):
+        wrappers = ("command", "builtin", "time", "timeout 60", "nice -n 5", "setsid", "watch", "parallel", "busybox", "winpty", "then")
+        self.assertReason("runs_anything", [wrapper + rest for wrapper in wrappers for rest in (" rm *", " npm test *", " *")])
+        self.assertReason("dangerous", ("npm publ *", "npm pub", "yarn publish *", "pnpm publish --tag x", "uv run x.py *", "dotnet run *",
+                                        "git submodule foreach *", "git submodule *"))
+        self.assertReason("dangerous", ("ri x *", "icm x *", "Invoke-Command x", "saps x *", "ii x *", "Invoke-Item x"), "PowerShell")
+        self.assertReason(None, ("uv sync --frozen", "dotnet test *", "git submodule status *", "yarn build *", "pnpm install *"))
+
     @helpers.deep
     def test_every_way_to_write_a_program(self):
         ways = (lambda name: name, lambda name: name + ".exe", lambda name: name + ".cmd", lambda name: "/usr/local/bin/" + name,

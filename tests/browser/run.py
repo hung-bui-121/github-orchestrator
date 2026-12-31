@@ -1647,6 +1647,83 @@ class PageCase(CommandCase):
         for said in ("Bạn trả lời yêu cầu xin quyền", "Bấm trên trang. Nếu trước đó đã bấm trong Claude Code thì lần bấm ở đó mới có tác dụng."):
             self.assertIn(said, details)
 
+    def permissions_page(self):
+        page, _ = self.control_page()
+        page.size(1280, 900)
+        page.run("$('approvals').click()")
+        page.wait(SAID + ".startsWith('Đã bật.')")
+        page.run("document.activeElement.blur()")
+        # The middle of a button of the card at this position; and which button of which card is at a place.
+        page.run("""window.card = (index) => document.querySelectorAll('.ask-body:not([hidden])')[index];
+            window.middle = (index, name) => { const box = [...card(index).querySelectorAll('button')].find((node) => node.textContent === name && node.checkVisibility())
+              .getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2]; };
+            window.hit = (x, y) => { const node = document.elementFromPoint(x, y).closest('button');
+              return node && [node.textContent, node.closest('.ask').querySelector('.exact-text').textContent]; };""")
+        return page
+
+    def test_a_button_that_slides_under_the_pointer_decides_nothing(self):
+        """Claude answers a message above the card while the user is about to press "Từ chối"."""
+        page = self.permissions_page()
+        self.say(page, "Làm việc 12")
+        page.wait(THREAD + ".length === 1")
+        page.run(WITH_CHANGES)
+        printed = self.ask_permission(tool_input={"command": "git push origin main"}, permission_suggestions=[NPM_TEST])
+        page.wait("card(0)?.querySelector('.exact')")
+        time.sleep(0.5)
+        refuse = page.run("middle(0, 'Từ chối')")
+        found = None
+        for lines in range(1, 6):  # as many as it takes on this machine
+            page.run("change = (project) => ({ messages: project.messages.map((message) => ({ ...message, status: 'replied', "
+                     "reply: { text: 'dòng\\n'.repeat(%d) + 'dòng', at: message.created_at } })) }); applyState(told)" % lines)
+            found = page.run("hit(%f, %f)" % tuple(refuse))
+            if found and found[0] == "Cho phép lần này":
+                break
+        self.assertEqual(found, ["Cho phép lần này", "git push origin main"])
+        page.click_at(*refuse)
+        self.assertIn("lần bấm này không tính", page.run("card(0).innerText"))
+        time.sleep(0.5)
+        self.assertEqual((printed, page.run("card(0).querySelector('.button.primary').disabled")), ([], False))
+        page.run("$('platform').scrollBy({ top: 30, behavior: 'smooth' })")  # the user moves them himself: the button is not dead
+        time.sleep(1)
+        # The same for the rule, which is one view further.
+        page.click_at(*page.run("middle(0, 'Luôn cho phép…')"))
+        time.sleep(0.6)
+        save = page.run("middle(0, 'Lưu luật và cho phép')")
+        page.run("card(0).style.paddingTop = '9px'")  # the pointer is on the button all the while: this is no other one
+        page.click_at(*save)
+        wait_until(lambda: printed)
+        self.assertEqual(printed, [permissions.hook_output("always", entry=NPM_TEST)])
+
+    def test_the_card_below_takes_no_press_for_the_one_that_went_away(self):
+        page = self.permissions_page()
+        first = self.ask_permission(tool_input={"command": "echo x\n" * 14 + "echo x"})
+        page.wait("snapshot.permissions.length === 1 && card(0)")
+        second = self.ask_permission(tool_input={"command": "git push origin main"})
+        page.wait("snapshot.permissions.length === 2")
+        page.run("document.querySelectorAll('.ask-head')[1].click()")
+        page.run("document.querySelectorAll('.ask-body:not([hidden])').length === 2 || document.querySelectorAll('.ask-head')[0].click()")
+        page.wait("card(1)")
+        # Where the lower button will be once the upper card is gone, the pointer already is. (Scrolled down, the browser
+        # itself keeps what is in view where it is.)
+        page.run("$('platform').scrollTop = 0; scrollTo(0, 0)")
+        place = page.run("middle(1, 'Cho phép lần này')")
+        time.sleep(0.5)
+        before = page.run("card(1).getBoundingClientRect().top")
+        page.run("applyState({ ...snapshot, permissions: snapshot.permissions.slice(1) })")
+        moved = before - page.run("card(0).getBoundingClientRect().top")
+        self.assertGreater(moved, 60, page.run(LIST))
+        place[1] -= moved
+        self.assertEqual(page.run("hit(%f, %f)" % tuple(place)), ["Cho phép lần này", "git push origin main"])
+        page.click_at(*place, held=0.5)  # what counts is when it went down
+        self.assertIn("lần bấm này không tính", page.run("card(0).innerText"))
+        self.assertEqual((first, second), ([], []))
+        time.sleep(0.5)
+        page.click_at(*place)  # now he has seen what is there
+        wait_until(lambda: second)
+        self.assertEqual((first, second), ([], [permissions.hook_output("allow")]))
+        page.run("$('approvals').click()")  # lets the other one go
+        wait_until(lambda: first)
+
     def test_a_worker_is_refused_with_the_keyboard_after_a_reload(self):
         page, shown = self.control_page()
         page.run("$('approvals').click()")
