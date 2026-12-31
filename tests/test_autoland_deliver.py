@@ -384,12 +384,11 @@ class FolderTest(AutoTestCase):
 
         for self.error in helpers.some((KeyError("bug"), OrcError("git_failed", "Lỗi", details="in use"), PermissionError("in use")), 1):
             with self.subTest(error=self.error):
-                if not isinstance(self.error, OrcError):
-                    self.repo = self.linked
-                    os.chdir(self.linked)
-                    self.branch = self.begin()
-                    self.git("config", "branch.%s.orc-dispatch" % self.branch, "12")
-                    self.change_auto({"app.txt": repr(self.error)})
+                self.repo = self.linked  # each begins its own work: the one before has landed
+                os.chdir(self.linked)
+                self.branch = self.begin()
+                self.git("config", "branch.%s.orc-dispatch" % self.branch, "12")
+                self.change_auto({"app.txt": repr(self.error)})
                 result = self.deliver(refuse, "--auto")
                 self.assertEqual((result["folder_removed"], result["issue_closed"], self.remote_log()[0]),
                                  (False, True, "feat: #12 Thêm nút"))
