@@ -940,8 +940,12 @@ Quyết định 25 đến 30. Người dùng đang phải đổi qua đổi lạ
 
 ### 19.1 Nhắn điều phối
 
-Mục **Điều phối** của mỗi dự án có ô "Nhắn điều phối" ở trên cùng. Gõ rồi bấm "Gửi cho Claude" (hoặc Ctrl+Enter, trên Mac là ⌘Enter). Claude ghi trong chat một
+Mục **Điều phối** của mỗi dự án có ô "Nhắn điều phối" ở trên cùng. Gõ rồi nhấn Enter, hoặc bấm "Gửi cho Claude". Claude ghi trong chat một
 dòng "Tin từ trang: …", làm việc đó, và câu trả lời hiện ngay dưới tin.
+
+Phím trong ô này giống các ứng dụng chat: Enter gửi, còn Ctrl+Enter (trên Mac là ⌘Enter) hoặc Shift+Enter xuống dòng tại con trỏ. Enter để chốt một từ của bộ gõ thì
+không gửi. Lúc chưa gửi được (ô trống, file đang tải lên, thẻ chưa bật điều khiển) thì Enter không làm gì và chữ vẫn còn. Các ô nhập khác trên trang không đổi,
+vẫn gửi bằng nút.
 
 - **Trang nói đúng tin đang ở đâu, không hứa hơn:** "Đã gửi, Claude chưa nhận", "Đã tới phiên Claude lúc …, chờ Claude đọc", "Claude đã nhận lúc …", "Claude đã
   trả lời lúc …". Claude nhận tin mà không bao giờ báo là đã xong thì trang ghi "không báo lại là đã xong".
@@ -1041,15 +1045,21 @@ Ngoài ra:
 
 ### 19.7 Đã chạy thử đến đâu
 
-Trên Windows, bộ test máy và bộ test trình duyệt đều đạt, gồm cả việc thay trang của các bản cũ và mở lại file câu hỏi do từng bản cũ ghi ra.
+Trên Windows, bộ test máy và bộ test trình duyệt (chỉ Chrome) đều đạt, gồm cả việc thay trang của các bản cũ và mở lại file câu hỏi do từng bản cũ ghi ra.
+
+Đã thử đạt trên Windows với phiên Claude Code thật, chạy trong terminal hoặc chạy nền:
+
+- Claude nhận tin, trả lời, và làm theo câu nhắc cuối lượt. Tin kèm ảnh tới 10 MB. Tab "Hoạt động".
+- Cho phép và từ chối trên trang: phiên điều phối, subagent, sửa file trong worktree, và một worker của `team start`.
+- Yêu cầu được giữ đủ 25 phút, bấm "No" hoặc "Yes" trong Claude Code lúc trang đang giữ, và "Luôn cho phép…" ghi luật vào đúng file.
 
 Chưa thử:
 
+- Plugin trong app Claude trên máy tính (Desktop).
 - macOS và Linux: toàn bộ. Firefox và Safari.
-- Một phiên Claude Code thật: Claude nhận tin, trả lời, và làm theo câu nhắc cuối lượt; hook do chính Claude Code gọi. Các phần này mới chạy với sự kiện giả.
+- Gửi video trong tin nhắn cho phiên thật.
 - Cập nhật một plugin đã cài khi nhiều phiên đang mở.
-- Duyệt quyền trên trang với Claude Code thật: giữ đủ 25 phút, bấm "No" hoặc "Yes" trong Claude Code lúc trang đang giữ, luật được ghi vào đúng file, subagent xin
-  quyền, hai worker xin cùng lúc, và app Desktop.
+- Hai worker thật xin quyền cùng lúc.
 
 ### 19.8 Duyệt quyền trên trang
 
@@ -1069,7 +1079,8 @@ Quyết định 30. Điều phối và worker hay dừng lại vì một hộp t
   dùng của plugin hoặc `.claude`. Loại cuối nhận ra theo chữ, là lưới chứ không phải tường. Sửa file trong worktree do Claude Code tạo (`.claude/worktrees/<tên>/`) thì
   vẫn duyệt được từng lần, trừ khi chính file đó thuộc một thư mục `.claude`; lệnh shell nhắc tới chỗ đó vẫn chỉ đọc.
 - **Thẻ chỉ đọc và lời nhắc ở lại tới khi phiên đi tiếp,** không tự mất theo giờ: phiên chạy nền không có cửa sổ, mất thẻ là không ai biết nó đang chờ. Trang hỏi
-  Claude Code mỗi phút xem phiên còn chờ không. Với phiên chạy nền, thẻ cho sẵn lệnh `claude attach` để mở ra trả lời.
+  Claude Code mỗi phút xem phiên còn chờ không. Lời nhắc của Claude Code tới muộn, ngay sau khi yêu cầu đã được trả lời, thì được hỏi lại trước khi hiện: phiên
+  không còn chờ thì bỏ. Với phiên chạy nền, thẻ cho sẵn lệnh `claude attach` để mở ra trả lời.
 - **"Luôn cho phép…"** chỉ có khi Claude Code tự gợi ý một luật và luật đó hẹp: một lệnh, nêu ít nhất hai từ, không thuộc loại chạy được mọi thứ (`python`, `bash`,
   `npx`, `docker`…) hay loại nguy hiểm (`rm`, `git push`, `curl`…). Trang cho xem luật, nơi lưu và ai hưởng rồi mới hỏi lại. Trang không tự soạn luật, không ghi file:
   Claude Code ghi vào `.claude/settings.local.json`. Gỡ bằng `/permissions`.

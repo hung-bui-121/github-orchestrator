@@ -133,10 +133,12 @@ class Page:
     def type(self, text):
         self.call("Input.insertText", text=text)
 
-    def key(self, key, ctrl=False):
+    def key(self, key, ctrl=False, meta=False, shift=False, times=1):
+        """`times`: more than once is a key that is held down."""
         code, text = KEYS.get(key) or (ord(key.upper()), key)
-        event = {"key": key, "windowsVirtualKeyCode": code, "modifiers": 2 if ctrl else 0}
-        self.call("Input.dispatchKeyEvent", type="keyDown", text="" if ctrl else text, **event)
+        event = {"key": key, "windowsVirtualKeyCode": code, "modifiers": 2 * ctrl + 4 * meta + 8 * shift}
+        for turn in range(times):
+            self.call("Input.dispatchKeyEvent", type="keyDown", text="" if ctrl or meta else text, autoRepeat=turn > 0, **event)
         self.call("Input.dispatchKeyEvent", type="keyUp", **event)
 
     def click_at(self, x, y, held=0, count=1):

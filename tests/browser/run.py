@@ -1579,7 +1579,7 @@ class PageCase(CommandCase):
         page.run("$('talk-text').focus()")
         page.type(text)
         if send:
-            page.key("Enter", ctrl=True)
+            page.key("Enter")
 
     def to_desk(self, tab, name):
         """Clicks "Điều phối" of a project in the list on the left."""
@@ -1846,11 +1846,11 @@ class PageCase(CommandCase):
                          ["", True, False, True])
         self.assertEqual(page.run("[$('talk-count').textContent, $('talk-note').textContent, $('talk-keys').textContent]"), [
             "0/4000 ký tự", "Claude đọc tin ở bước kế tiếp, trang không ngắt được việc đang chạy. Lệnh bắt đầu bằng / không chạy được từ đây.",
-            "Ctrl+Enter để gửi"])
+            "Enter để gửi, Ctrl+Enter để xuống dòng"])
         first = "Làm tiếp việc 12\n" + SCRIPT
         self.say(page, first, send=False)
         self.assertEqual(page.run("[$('talk-count').textContent, $('talk-send').disabled]"), ["%d/4000 ký tự" % len(first), False])
-        page.key("Enter", ctrl=True)
+        page.key("Enter")
         page.wait(THREAD + ".length === 1")
         self.assertRegex(page.run(THREAD)[0], r"^Làm tiếp việc 12 <img .* \d\d:\d\d Đã gửi, Claude chưa nhận Thu hồi$")
         self.assertEqual(page.run("[$('talk-text').value, document.activeElement.id, $('badge').hidden, document.title]"),
@@ -1954,7 +1954,7 @@ class PageCase(CommandCase):
                                   "$('talk-armed').checkVisibility(), document.querySelector('.talk-state button').disabled]"),
                          ["", "đang viết dở", True, "Thẻ này chưa được bật điều khiển Bật điều khiển", False, True])
         page.run("$('talk-text').focus()")
-        page.key("Enter", ctrl=True)  # nothing goes out, and nothing is lost
+        page.key("Enter")  # nothing goes out, and nothing is lost
         self.assertEqual(page.run(REFUSED), "control_required")
         self.assertEqual(page.run("post('message/withdraw', { project: place.project, id: snapshot.projects[0].messages[0].id })"
                                   ".then(() => 'withdrawn', (reason) => reason.code)"), "control_required")
@@ -1976,7 +1976,7 @@ class PageCase(CommandCase):
                                   "document.querySelector('.talk-state button').disabled]" % json.dumps(key)), [True, False, "đang viết dở", False, False])
         # The button that was pressed is gone: the keyboard goes on in the box, and not at the top of the page.
         self.assertEqual(page.run("[%s, document.activeElement.id]" % SAID), ["Đã bật điều khiển cho thẻ này.", "talk-text"])
-        page.key("Enter", ctrl=True)
+        page.key("Enter")
         page.wait(THREAD + ".length === 2")
         self.assertEqual([item["text"] for item in self.orc("wait")["answers"]], ["Tin đầu", "đang viết dở"])
         self.assertEqual(helper.problems, [])
@@ -2002,6 +2002,60 @@ class PageCase(CommandCase):
         self.assertEqual(page.run("[pageKey, $('talk-text').value, $('talk-send').disabled, %s.length]" % THREAD), ["", "viết dở", True, 1])
         self.assertEqual((len(shown()), [item["text"] for item in self.orc("wait")["answers"]]), (1, ["Trước khi cập nhật"]))
 
+    def test_enter_sends_and_with_another_key_it_breaks_the_line(self):
+        page, shown = self.control_page()
+        box = "[$('talk-text').value, $('talk-text').selectionStart, $('talk-text').selectionEnd]"
+        self.say(page, "một hai ba", send=False)
+        for keys in ({"ctrl": True}, {"meta": True}, {"shift": True}):
+            with self.subTest(keys=keys):
+                page.run("$('talk-text').value = 'một hai ba'; $('talk-text').setSelectionRange(4, 7)")  # "hai" is selected
+                page.key("Enter", **keys)
+                self.assertEqual(page.run(box), ["một \n ba", 5, 5])
+                self.assertEqual(page.run("storage.get(messageDraft(place.project))"), "một \n ba")
+                page.run("document.execCommand('undo')")
+                self.assertEqual(page.run(box), ["một hai ba", 4, 7])
+        page.run("$('talk-text').setSelectionRange(10, 10)")
+        page.key("Enter", ctrl=True, times=30)
+        self.assertEqual(page.run(box), ["một hai ba" + "\n" * 30, 40, 40])
+        self.assertTrue(page.run("(({ scrollTop, scrollHeight, clientHeight }) => scrollHeight > clientHeight && scrollTop + clientHeight >= scrollHeight - 12)"
+                                 "($('talk-text'))"))  # the line of the cursor is seen, all but the padding below it
+        page.run("document.execCommand = () => false")  # a browser without it
+        page.run("$('talk-text').value = 'một hai ba'; $('talk-text').setSelectionRange(4, 7)")
+        page.key("Enter", ctrl=True)
+        self.assertEqual(page.run(box + ".concat(storage.get(messageDraft(place.project)))"), ["một \n ba", 5, 5, "một \n ba"])
+        page.run("$('talk-text').readOnly = true")  # as while the message is on its way
+        page.key("Enter", ctrl=True)
+        page.run("$('talk-text').readOnly = false")
+        self.assertEqual(page.run("[$('talk-text').value, snapshot.projects[0].messages.length]"), ["một \n ba", 0])
+
+        page.key("Enter", times=5)  # held down
+        page.wait(THREAD + ".length === 1 && !$('talk-text').readOnly")
+        page.key("Enter")  # an empty box: as the button, nothing
+        self.assertEqual(page.run(box), ["", 0, 0])
+        self.assertEqual([item["text"] for item in self.orc("wait")["answers"]], ["một \n ba"])
+
+    def test_enter_that_confirms_a_word_or_comes_too_early_sends_nothing(self):
+        page, shown = self.control_page()
+        page.run("post = ((send) => (path, ...rest) => { if (path === 'message') window.sent = (window.sent || 0) + 1; return send(path, ...rest); })(post)")
+        self.say(page, "chào ", send=False)
+        page.call("Input.imeSetComposition", text="ban", selectionStart=3, selectionEnd=3)
+        page.key("Enter")
+        self.assertEqual(page.run("[$('talk-text').value.startsWith('chào ban'), $('talk-text').readOnly, window.sent ?? 0]"), [True, False, 0])
+        page.run("$('talk-text').blur(); $('talk-text').value = 'chào bạn'; $('talk-text').focus()")
+        # Safari ends the composition first; only the code of the key still tells.
+        late = "$('talk-text').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true }))"
+        self.assertEqual(page.run("[%s, window.sent ?? 0]" % late), [True, 0])
+        page.run("real = talkFiles(talk.project).isBusy; talkFiles(talk.project).isBusy = () => true; render()")  # a file is on its way
+        page.key("Enter")
+        self.assertEqual(page.run("[$('talk-text').value, window.sent ?? 0]"), ["chào bạn", 0])
+        page.run("talkFiles(talk.project).isBusy = real; render(); good = post; post = async () => { window.sent = (window.sent || 0) + 1; throw new Error('no'); }")
+        page.key("Enter", times=5)  # held down while the server refuses: one try, and the text stays
+        self.assertEqual(page.run("[$('talk-text').value, window.sent]"), ["chào bạn", 1])
+        page.run("post = good")
+        page.key("Enter")
+        page.wait(THREAD + ".length === 1")
+        self.assertEqual(page.run("window.sent"), 2)
+
     def test_the_address_from_the_chat_never_gets_control(self):
         page = self.open_page()  # this machine opens no browser: the address went through the session
         self.say(page, "Làm đi", send=False)
@@ -2009,7 +2063,7 @@ class PageCase(CommandCase):
                          [True, True, False, ""])
         self.assertEqual(page.run("$('talk-arm-title').textContent"), VIEW_ONLY)
         self.assertIn("Máy này không tự mở được trình duyệt", page.run("$('talk-arm-note').textContent"))
-        page.key("Enter", ctrl=True)
+        page.key("Enter")
         codes = "Promise.all([['message', { project: place.project, text: 'x', window: null }], ['control/open', {}], ['control/lock', {}]]" \
                 ".map(([path, body]) => post(path, body).then(() => 'done', (reason) => reason.code)))"
         self.assertEqual(page.run(codes), ["control_required", "control_unavailable", "control_required"])
@@ -2058,7 +2112,7 @@ class PageCase(CommandCase):
         self.say(new, "Từ thẻ mới")
         old.wait(THREAD + ".length === 1")  # it still sees everything, and answers questions
         old.run("$('talk-text').focus()")
-        old.key("Enter", ctrl=True)
+        old.key("Enter")
         self.assertEqual(old.run(REFUSED), "control_required")
         self.reload(old)
         self.assertEqual(old.run(VIEW_ONLY_LOOK + ".concat($('talk-text').value)"), view_only + ["Làm đi"])
@@ -2262,7 +2316,7 @@ class PageCase(CommandCase):
                     page.run("receive = real; held.forEach(receive)")
                     self.assertEqual(page.run(look), ["", "", True, count, "Đã gửi cho Claude."])
                 elif later == "a second press":
-                    page.key("Enter", ctrl=True)
+                    page.key("Enter")
                     page.wait("!$('talk-text').value")
                     page.wait(arrived)
                     page.run("receive = real; held.forEach(receive)")
@@ -2282,7 +2336,7 @@ class PageCase(CommandCase):
         where = "[$('desk-project').textContent, document.activeElement.id, $('talk-text').value]"
         self.say(page, "nháp shop", send=False)
         question, = self.ask({"text": "Của game?"}, **game)["ids"]
-        page.wait("$('badge').textContent === '1'")  # he is writing: his next key, and Ctrl+Enter, must not go to another orchestrator
+        page.wait("$('badge').textContent === '1'")  # he is writing: his next key, and Enter, must not go to another orchestrator
         self.assertEqual(page.run(where + ".concat($('arrival').innerText)"), ["shop", "talk-text", "nháp shop", "Vừa có thêm việc mới ở game"])
         self.assertNotIn("tin đang soạn", " ".join(page.run(STOPS)))
         self.orc("resolve", str(question), "--outdated", **game)
@@ -2393,7 +2447,7 @@ class PageCase(CommandCase):
         self.assertEqual(page.run("[$('talk-count').textContent, $('talk-send').disabled, $('talk-error').textContent, $('talk-text').getAttribute('aria-invalid')]"),
                          ["4001/4000 ký tự", True, "Tin nhắn không được dài quá 4000 ký tự. Hãy rút gọn rồi gửi.", "true"])
         page.run("$('talk-text').focus()")
-        page.key("Enter", ctrl=True)
+        page.key("Enter")
         self.assertEqual(page.run("post('message', { project: place.project, text: $('talk-text').value, window: null })"
                                   ".then(() => 'sent', (reason) => reason.code)"), "message_invalid")  # the server counts too
         self.assertEqual(page.run("[$('talk-text').value.length, %s.length]" % THREAD), [4001, 1])

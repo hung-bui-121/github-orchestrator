@@ -187,8 +187,8 @@ trên GitHub thật.
 
 ## Nhắn điều phối và xem hoạt động
 
-**Nhắn điều phối.** Trên trang câu hỏi, mục "Điều phối" của mỗi dự án có ô "Nhắn điều phối". Gõ rồi bấm "Gửi cho Claude" (hoặc Ctrl+Enter, trên Mac là
-⌘Enter). Claude coi đó là lời của bạn, như gõ trong terminal, và câu trả lời hiện ngay dưới tin.
+**Nhắn điều phối.** Trên trang câu hỏi, mục "Điều phối" của mỗi dự án có ô "Nhắn điều phối". Gõ rồi nhấn Enter, hoặc bấm "Gửi cho Claude"; muốn xuống dòng
+thì nhấn Ctrl+Enter (trên Mac là ⌘Enter) hoặc Shift+Enter. Claude coi đó là lời của bạn, như gõ trong terminal, và câu trả lời hiện ngay dưới tin.
 
 - Trang ghi rõ tin đang ở đâu: chưa nhận, đã nhận, đã trả lời. Claude chưa nhận thì bạn còn "Thu hồi" được.
 - Cần một phiên Claude Code của dự án đang mở và đang chờ trên trang, ví dụ sau "khởi động orchestrator". Trang báo "phiên chưa chạy lệnh chờ" thì gõ một
@@ -236,8 +236,10 @@ tin đang chờ trong đó phải gửi lại.
 nó, không nhận tin và không gửi hoạt động. Thẻ trang câu hỏi tự nối lại, rồi bấm "Bật điều khiển". Riêng thẻ của bản trước 0.4 thì đóng đi, thẻ mới sẽ được
 mở.
 
-**Đã chạy thử đến đâu.** Trên Windows, bộ test máy và bộ test trình duyệt đều đạt. Chưa được chạy thử: macOS, Linux, và một phiên Claude Code thật nhận
-tin, gửi hoạt động, xin quyền qua trang. Chi tiết: [thiết kế, mục 19](docs/design.md).
+**Đã chạy thử đến đâu.** Trên Windows, bộ test máy và bộ test trình duyệt đều đạt. Với phiên Claude Code thật, chạy trong terminal hoặc
+chạy nền, đã thử đạt: tin nhắn kèm ảnh tới 10 MB, tab "Hoạt động", cho phép và từ chối trên trang (cho phiên điều phối, subagent, việc sửa file trong worktree,
+và worker), và một yêu cầu được giữ đủ 25 phút. Trang mới được thử trên Chrome. Chưa được chạy thử: plugin trong app Claude trên máy tính, macOS, Linux,
+Firefox, Safari, và gửi video trong tin nhắn cho phiên thật. Chi tiết: [thiết kế, mục 19](docs/design.md).
 
 ## Đội worker
 

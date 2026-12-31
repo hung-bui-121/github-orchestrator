@@ -709,7 +709,7 @@ form:has(.option input:checked) .run li::before { border-left-style: solid; }
         <section id="talk" class="talk" aria-labelledby="talk-label">
           <form id="talk-form" class="field" novalidate>
             <label id="talk-label" for="talk-text">Nhắn điều phối</label>
-            <textarea id="talk-text" rows="2" aria-describedby="talk-count talk-note"></textarea>
+            <textarea id="talk-text" rows="2" aria-describedby="talk-count talk-keys talk-note"></textarea>
             <fieldset id="talk-windows" class="talk-windows" hidden></fieldset>
             <div class="talk-row"><button id="talk-send" class="button primary" type="submit" disabled>Gửi cho Claude</button>
               <button id="talk-add" class="button" type="button">Thêm ảnh, video</button><input id="talk-picker" type="file" multiple hidden aria-label="Ảnh, video cho tin nhắn">
@@ -844,7 +844,7 @@ const MAX_FILE_BYTES = 100 * MEGABYTE; // the server decides by content; this on
 const FREE_VIDEO_BYTES = 10 * MEGABYTE;
 const MAX_ATTEMPTS = 3;
 const ACCEPTED = ".png,.jpg,.jpeg,.gif,.webp,.svg,.mp4,.mov,.webm";
-const [COPY_KEYS, PASTE_KEYS, SEND_KEYS] = navigator.platform.startsWith("Mac") ? ["⌘C", "⌘V", "⌘Enter"] : ["Ctrl+C", "Ctrl+V", "Ctrl+Enter"];
+const [COPY_KEYS, PASTE_KEYS, BREAK_KEYS] = navigator.platform.startsWith("Mac") ? ["⌘C", "⌘V", "⌘Enter"] : ["Ctrl+C", "Ctrl+V", "Ctrl+Enter"];
 const SHEET_SIZE = 1600; // longest side; larger images are only scaled down again before Claude sees them
 const SHEET_COLUMNS = 3;
 const SHEET_GAP = 4;
@@ -3451,6 +3451,18 @@ async function sendMessage() {
   render();
 }
 
+/** A new line where the cursor is, in place of what is selected. */
+function breakLine(box) {
+  if (box.readOnly) return;
+  if (!document.execCommand("insertText", false, "\n")) { // the only way that "undo" knows of
+    box.setRangeText("\n", box.selectionStart, box.selectionEnd, "end");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  if (box.scrollHeight <= box.clientHeight) return;
+  box.blur(); // a browser scrolls to the cursor of a box that gets the focus, not to one that a script moved
+  box.focus();
+}
+
 async function withdrawMessage(project, id) {
   const key = project + "/" + id;
   if (talk.pulling.has(key)) return;
@@ -3674,10 +3686,12 @@ $("talk-text").addEventListener("input", () => {
   talk.error = "";
   showTalk(projectOf(talk.project));
 });
+// As in other chats: Enter sends, together with Ctrl, ⌘ or Shift it breaks the line.
 $("talk-text").addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+  if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return; // 229: it only confirms a word of an input method
   event.preventDefault();
-  sendMessage();
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) breakLine($("talk-text"));
+  else if (!event.repeat) sendMessage();
 });
 $("talk-arm-go").addEventListener("click", askForKey);
 $("talk-add").addEventListener("click", () => $("talk-picker").click());
@@ -3778,7 +3792,7 @@ function applyState(state) {
   const first = added.find(isWaiting);
   let moved = "";
   // At rest its box is shown. Every project writes into the same box, so the page never moves under somebody who types:
-  // his next key, and Ctrl+Enter, would go to another orchestrator. Looked at only here, when a state comes in.
+  // his next key, and Enter, would go to another orchestrator. Looked at only here, when a state comes in.
   const isTyping = Boolean($("talk-text").value || storage.get(filesDraft(talk.project))) && Date.now() - talk.editedAt < TYPING_IDLE_MS;
   const isWriting = place && (rowsOf(place.project).some((card) => card.unsent) || isTyping);
   // Nobody is answering: the first question that comes in opens by itself, also in another project.
@@ -4375,7 +4389,7 @@ $("banner-action").addEventListener("click", () => {
 
 showTheme(THEMES.includes(document.documentElement.dataset.theme) ? document.documentElement.dataset.theme : "auto");
 showNotificationState(false);
-$("talk-keys").textContent = SEND_KEYS + " để gửi";
+$("talk-keys").textContent = `Enter để gửi, ${BREAK_KEYS} để xuống dòng`;
 $("talk-picker").accept = ACCEPTED;
 $("talk-paste").textContent = `Dán ảnh chụp màn hình bằng ${PASTE_KEYS === "⌘V" ? "⌘V" : "Ctrl+V (Mac: ⌘V)"}, hoặc kéo thả vào đây. Tối đa ${MAX_MESSAGE_FILES} file; ảnh 10 MB, video 100 MB.`;
 render();
