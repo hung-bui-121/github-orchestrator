@@ -1400,9 +1400,11 @@ Off unless the user switched it on (`approvals` in the settings of the user fold
   not that the command ran.
 - A read-only card, and a reminder, stay until something tells that the session went on: nobody may sit in front of it. No and Esc tell nothing once the hook has left, so the server asks
   `claude agents --json --all`, without a folder because a session in a worktree has left that of the project: 15 s after such a card came, then once a minute, only while there is one and never for a
-  held one. `waiting` or `waitingFor` keeps it, and so does no answer; any other state, or a session that is not listed, takes it away once it is 5 minutes old. Compared is the session id that the
+  held one. `waiting` or `waitingFor` keeps it, and so does no answer; any other state, or a session that is not listed, takes it away once it is 5 minutes old, or as soon as an earlier look saw it wait. Compared is the session id that the
   hook sent, and of other sessions nothing is kept. A start of `claude` gets 10 s there (`ANSWER_SECONDS`), as one in some hundred never comes back. A session with `kind: background` gives the card `background_id`, and the page shows `claude attach <id>`. For a worker see "Question page".
-- While a session has a card, `Notification` adds no reminder.
+- While a session has a card, `Notification` adds no reminder. It comes some seconds after the dialog and does not say about which one, so within 10 s after a card of the session has gone (`LATE_SECONDS`) it may
+  be about that one. Then nothing is shown yet: a second later `claude agents` is asked, and only when it lists this very session as `busy` or `idle` the notification is dropped. In any other case, no answer included,
+  the reminder appears.
 - A key taken away by the alarm: what it allowed is counted in `alarm_decisions`. A decision that went out cannot be called back.
 - Limits of time: 1500 s in the server, 1560 s in `orc-send.py`, 1800 s in `hooks.json`; each one ends before the next.
 - The history gets an entry of kind `permission` in the store of the project: who asked, the tool, the masked beginning of the first part, the decision with its rules or its reason. 100 are kept, apart from

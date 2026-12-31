@@ -17,7 +17,7 @@ from inbox_case import PLUGIN, Clock, HttpCase, wait_until
 from orclib import claudeprogram, teamstate
 from orclib.core import OrcError, write_json
 from orclib.inboxlib import approvals, hub, permissions, proof
-from orclib.inboxlib.approvals import ATTENTION_SECONDS, HOLD_SECONDS, MAX_ASKS, MAX_HELD, UNARMED_SECONDS, Approvals
+from orclib.inboxlib.approvals import ATTENTION_SECONDS, HOLD_SECONDS, LATE_SECONDS, MAX_ASKS, MAX_HELD, UNARMED_SECONDS, Approvals
 from orclib.inboxlib.activity import QUIET_SECONDS
 from orclib.inboxlib.sessions import actor_key
 from test_inbox_activity import WORKER, HookCase
@@ -371,6 +371,7 @@ class HeldTest(HeldCase):
         self.press("deny")
         self.assertPrinted(got, DENY)
         self.assertEqual(self.events(), [(actor_key("a"), "permission_asked", "npm test"), (actor_key("a"), "permission_answered", "Từ chối")])
+        self.clock.now += LATE_SECONDS
         self.hook("Notification", message="Claude needs your permission", cwd="/x/shop")  # of a dialog that no hook tells about
         self.assertEqual((len(self.state()["attention"]), self.state()["projects"][0]["waiting"]), (1, 1))
 
@@ -451,6 +452,130 @@ class HeldTest(HeldCase):
             self.hub.look_at_team()
         self.assertEqual(len(self.state()["attention"]), 1)
         self.assertEqual(look(ATTENTION_SECONDS, [])[0], 0)
+
+    def test_a_session_that_was_seen_to_wait_and_does_not_any_more(self):
+        """No in the dialog of a request that the page only shows: no hook tells, but two looks at Claude Code do."""
+        def look(answer):
+            self.clock.now += 60
+            with mock.patch.object(claudeprogram, "sessions", return_value=answer):
+                self.hub.look_at_team()
+            return len(self.listed())
+        waiting, idle = ({"sessionId": "a", "status": status} for status in ("waiting", "idle"))
+        for answers, left in (([waiting, idle], 0), ([idle, idle], 1), ([waiting, {"sessionId": "a"}], 1), ([waiting, None], 1),
+                              ([waiting, dict(idle, sessionId="b")], 1), ([waiting, dict(waiting, waitingFor="x")], 1)):
+            with self.subTest(answers):
+                self.start_again()
+                self.press_after_asking("release")
+                self.assertEqual([look(answer and [answer]) for answer in answers], [1, left])
+
+    def press_after_asking(self, decision, session="a", pid=10):
+        got = self.ask(session=session, pid=pid)
+        self.press(decision)
+        wait_until(lambda: got)
+
+    def late(self, answer, session="a", pid=10):
+        """The notification of Claude Code comes a second after the card is gone. Returns how many reminders there are at once,
+        and when Claude Code has been asked, which says `answer`."""
+        self.clock.now += 1
+        self.hook("Notification", session, pid, message="Claude needs your permission", cwd="/x/shop")
+        found = [len(self.state()["attention"])]
+        with mock.patch.object(claudeprogram, "sessions", return_value=answer) as asked:
+            self.hub.look_at_team()
+            self.assertFalse(asked.called)  # it may not have noted the answer yet
+            self.clock.now += hub.SETTLE_SECONDS
+            self.hub.look_at_team()
+            self.assertEqual(asked.call_args_list, [mock.call(timeout=10)] if found == [0] else [])
+        return found + [len(self.state()["attention"])]
+
+    def waits_shown(self):
+        return [title for _, kind, title in self.events() if kind == "waiting"]
+
+    def test_a_late_notification_about_a_request_that_was_answered(self):
+        worker = WORKER["id"]
+        for session, pid in (("a", 10), ("new id", 10), (worker, 71)):
+            for decision in ("allow", "always", "deny", "No in Claude Code"):
+                for status in ("busy", "idle"):
+                    with self.subTest((session, decision, status)):
+                        self.start_again()
+                        if session == worker:
+                            self.add_workers()
+                        if decision == "No in Claude Code":
+                            got = self.ask("x", session=session, pid=pid)
+                            self.left.add("x")
+                            self.assertPrinted(got, b"")
+                        else:
+                            self.press_after_asking(decision, session, pid)
+                        self.assertEqual(self.late([{"sessionId": session, "status": status}], session, pid), [0, 0])
+                        self.assertEqual(self.waits_shown(), [])
+                        self.assertNotIn("waiting_permission", [state for state, _ in self.actors().values()])
+
+    def test_a_session_that_really_waits_is_shown_right_after_an_answer(self):
+        """By another dialog, of which no hook told, or perhaps so: every answer that does not deny it for sure."""
+        for answer in ([{"sessionId": "a", "status": "waiting"}], [{"sessionId": "a", "status": "busy", "waitingFor": "permission prompt"}],
+                       None, [], [{"sessionId": "b", "status": "idle"}], [{"sessionId": "a"}], [{"sessionId": "a", "status": "stopped"}],
+                       [{"sessionId": "a", "status": "idle"}, {"sessionId": "a", "status": "waiting"}]):
+            with self.subTest(answer):
+                self.start_again()
+                self.press_after_asking("allow")
+                self.assertEqual(self.late(answer), [0, 1])
+                self.assertEqual((self.state()["attention"][0]["folder"], len(self.waits_shown()), self.actors()["a"][0]), ("shop", 1, "waiting_permission"))
+        # When what it said was not true any more, the next look puts that right.
+        self.start_again()
+        self.press_after_asking("allow")
+        self.assertEqual(self.late([{"sessionId": "a", "status": "waiting"}]), [0, 1])
+        self.clock.now += 15
+        with mock.patch.object(claudeprogram, "sessions", return_value=[{"sessionId": "a", "status": "busy"}]):
+            self.hub.look_at_team()
+        self.assertEqual(self.state()["attention"], [])
+
+    def test_another_request_after_an_answer_is_shown_at_once(self):
+        idle = [{"sessionId": "a", "status": "idle"}]
+        for name, way, more in (("held", None, {}), ("of a subagent", None, {"agent_id": "agent-1", "agent_type": "x"}),
+                                ("let go", "release", {}), ("switched off", "off", {})):
+            with self.subTest(name):
+                self.start_again()
+                self.press_after_asking("allow")
+                if way == "off":
+                    self.board.set_approvals(False)
+                self.ask(tool_input={"command": "ls"}, **more)
+                if way == "release":
+                    self.press("release")
+                self.clock.now += 1
+                self.hook("Notification", message="x")
+                self.clock.now += hub.SETTLE_SECONDS
+                with mock.patch.object(claudeprogram, "sessions", return_value=idle):
+                    self.hub.look_at_team()
+                self.assertEqual((len(self.listed()), self.state()["attention"], self.listed()[0]["offer"]), (1, [], way is None))
+        # It comes when the notification about the first one is still in doubt: the card says that the session waits.
+        self.start_again()
+        self.press_after_asking("allow")
+        self.hook("Notification", message="x")
+        self.ask(tool_input={"command": "ls"})
+        self.clock.now += hub.SETTLE_SECONDS
+        with mock.patch.object(claudeprogram, "sessions", return_value=[{"sessionId": "a", "status": "waiting"}]):
+            self.hub.look_at_team()
+        self.assertEqual((len(self.listed()), self.state()["attention"]), (1, []))
+        # Without a card nothing is in doubt: approvals were never on, or the answer is some time ago.
+        self.start_again()
+        self.board.set_approvals(False)
+        self.assertEqual(self.late(idle), [1, 1])
+        self.start_again()
+        self.press_after_asking("allow")
+        self.clock.now += LATE_SECONDS - 1
+        self.assertEqual(self.late(idle), [1, 1])
+
+    def test_a_late_notification_of_a_session_that_went_on(self):
+        for event in ("Stop", "UserPromptSubmit", "SessionEnd"):
+            with self.subTest(event):
+                self.start_again()
+                self.open(session="b")  # the project stays
+                self.press_after_asking("allow")
+                self.hook("Notification", message="x")
+                self.hook(event)
+                self.clock.now += hub.SETTLE_SECONDS
+                with mock.patch.object(claudeprogram, "sessions", return_value=None):
+                    self.hub.look_at_team()
+                self.assertEqual((self.state()["attention"], self.waits_shown()), ([], []))
 
     def test_the_dialog_was_closed_without_a_yes(self):
         """No and Esc send no event: that the hook goes away is all there is."""

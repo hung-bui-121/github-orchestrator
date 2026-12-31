@@ -17,7 +17,7 @@ PLUGIN_ENV = "ORC_PLUGIN_DIR"  # this plugin was loaded with --plugin-dir from t
 RUNNING_ENV = "CLAUDE_CODE_EXECPATH"  # the program of the session that runs this command
 MIN_VERSION = (2, 1, 234)
 TIMEOUT_SECONDS = 120
-BUSY = "busy"  # the status of a session in the middle of a turn, see `sessions`
+BUSY, IDLE, WAITING = "busy", "idle", "waiting"  # the status of a session: in the middle of a turn, after it, in a dialog; see `sessions`
 DETAILS_CHARS = 2000
 UNIX_FOLDERS = ("/opt/homebrew/bin", "/usr/local/bin")
 

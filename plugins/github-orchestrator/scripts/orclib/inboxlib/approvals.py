@@ -13,6 +13,7 @@ HOLD_SECONDS = 1500           # less than the hook waits, see hooks/orc-send.py
 UNARMED_SECONDS = 60          # so long without an armed page before a held request goes back; as control.KEY_GRACE_SECONDS
 MAX_HELD, MAX_ASKS = 16, 32   # for the whole server: held at once; listed at once, held or not
 ATTENTION_SECONDS = 5 * 60    # from then on the page believes Claude Code that a window does not wait any more, see Hub._ask_about_windows
+LATE_SECONDS = 10             # so long after a request a notification may still be about that one, see `just_left`
 
 ASKED_FIELDS = ("tool", "folder", "mode", "agent", "parts", "described", "fingerprint", "rules")
 WORKER_FIELDS = ("worker_name", "worker_id", "background_id")  # what tells the user where he can answer
@@ -31,6 +32,7 @@ class Approvals:
     def __init__(self, clock, now):
         self.clock, self.now = clock, now
         self.items = []  # in the order in which they came
+        self.left = {}   # session -> when the last request of it left the list
 
     def add(self, session, facts, asked, reason):
         """List a request. `facts`: who asks: "agent_id" (None: the turn itself), "worker_name" and "worker_id" of a worker,
@@ -77,8 +79,20 @@ class Approvals:
             self.give_back(item, RELEASED)
             return None
         item["reply"] = hook_output(decision, message, item["entry"])
-        self.items.remove(item)
+        self._leave(item)
         return {"decision": decision, "item": item, "message": message if decision == DENY else ""}
+
+    def _leave(self, item):
+        self.items.remove(item)
+        self.left = {session: at for session, at in self.left.items() if self.clock() - at < LATE_SECONDS}
+        self.left[item["session"]] = self.clock()
+
+    def just_left(self, session):
+        """Whether a request of this session was on the list until a moment ago. Claude Code tells about a dialog when it has
+        been open for some seconds and does not say about which one, so its notification may arrive when the user has just
+        answered on the page. Or it is about another dialog, of which no hook told. Only Claude Code knows, see
+        Hub._ask_about_windows."""
+        return session in self.left and self.clock() - self.left[session] < LATE_SECONDS
 
     def give_back(self, item, reason):
         """Claude Code decides. The request stays on the page to be read until something tells that the session went on, never
@@ -96,7 +110,7 @@ class Approvals:
         """Take those off the list that `matches`. True when there was one."""
         gone = [item for item in self.items if matches(item)]
         for item in gone:
-            self.items.remove(item)
+            self._leave(item)
             if self.is_held(item):
                 item["reply"] = b""
         return bool(gone)

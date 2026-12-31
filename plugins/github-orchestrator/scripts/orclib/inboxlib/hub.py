@@ -30,6 +30,7 @@ UNVERIFIED_TAIL = 100         # the end of it included
 DESCRIBED = 500               # so much of what Claude says about its own command
 NOTED = (500, 100)            # so much of a permission request goes into the history, so much of it from the end
 ASK_AGAIN_SECONDS = 60        # between two questions to Claude Code whether windows still wait for a permission
+SETTLE_SECONDS = 1             # so long Claude Code has to note that a dialog was answered before it is asked about it
 LOOK_SECONDS = 1              # between two looks whether the hook of a held request is still there
 NO_ROOM = "no_room"           # `refusal` says so when even the list is full: the request is not shown at all
 # What the history and the activity tab say about a decision of the page.
@@ -52,6 +53,13 @@ REPORT_FIELDS = ("id", "text", "context", "fields", "files", "submit")
 ATTENTION_FIELDS = ("id", "folder", "since", "worker_name", "worker_id", "background_id")
 INTERNAL_FIELDS = ("session", "taken_by", "read_by", "delivered_at", "to", "attachments")
 READ_KEYS = {"file_path", "offset", "limit", "pages"}  # of the tool Read: which file, and which part of it
+
+
+def _waits(found):
+    """Whether a session waits in a dialog. `found`: what claudeprogram.sessions says about it. None: that is not known."""
+    if any(entry.get("status") == claudeprogram.WAITING or entry.get("waitingFor") for entry in found):
+        return True
+    return False if found and all(entry.get("status") in (claudeprogram.BUSY, claudeprogram.IDLE) for entry in found) else None
 
 
 def _pick(source, fields):
@@ -121,6 +129,7 @@ class Hub:
         self.hearing = {}
         self.windows = {}       # session -> a small number, to tell several of them apart on the page
         self.attention = []
+        self.late = []          # notifications that may be about a request that was just answered, see Approvals.just_left
         self.next_attention = 1
         self.approvals = Approvals(clock, store.now)
         self.team = TeamView(os.path.dirname(store.path), clock, sessions.probe)
@@ -574,9 +583,9 @@ class Hub:
                 self.publish()
             return {"questions": describe(self.store.questions, session, self.sessions, self.started_at, self._owner)}
 
-    def notify(self, session, folder, claude_session=None):
+    def notify(self, session, folder, claude_session=None, seen_waiting=False):
         """A session waits for a permission. The reminder stays until something tells that it went on. `claude_session`: the
-        id that Claude Code itself knows it by, when that is another one."""
+        id that Claude Code itself knows it by, when that is another one. `seen_waiting`: it said itself that it waits."""
         self.team.look()
         with self.changed:
             self._contact()
@@ -585,15 +594,19 @@ class Hub:
             self.attention.append(dict({"id": self.next_attention, "session": session, "folder": folder,
                                         "since": self.store.now(), "owned": self.sessions.alive(session),
                                         "activity": self.team.activity(of_worker.get("worker_name")),
-                                        "claude_session": claude_session or session, "read_only_at": self.clock()}, **of_worker))
+                                        "claude_session": claude_session or session, "seen_waiting": seen_waiting, "read_only_at": self.clock()}, **of_worker))
             self.next_attention += 1
             self.publish()
 
     def clear(self, session):
         with self.changed:
             self._contact()
+            self._forget_late(session)
             if self._drop_attention(lambda item: item["session"] == session):
                 self.publish()
+
+    def _forget_late(self, session):
+        self.late = [item for item in self.late if item["session"] != session]
 
     def _turn_over(self, session):
         """The turn went on or ended, so nothing of it waits any more. What a subagent asked for does: that can run on."""
@@ -604,6 +617,7 @@ class Hub:
     def session_end(self, session, pid=None):
         with self.files():
             with self.changed:
+                self._forget_late(session)
                 waited = self.approvals.end(lambda item: item["session"] == session)
                 if self._drop_attention(lambda item: item["session"] == session) or waited:
                     self.publish()
@@ -628,6 +642,8 @@ class Hub:
         if stopping or not session or (known is None and len(session) > MAX_SESSION):
             return b""
         reply, claude_session = b"", session
+        cwd = data["cwd"] if event == "Notification" and isinstance(data.get("cwd"), str) else ""
+        folder = hookevents.name(cwd.replace("\\", "/").rstrip("/").rpartition("/")[2], secrets)
         if known is not None:
             session, facts = known
             if event == "PermissionRequest" and self.is_sent_file(session, data.get("tool_name"), data.get("tool_input")):
@@ -638,18 +654,22 @@ class Hub:
                     return b""  # the next server may have read the files already
                 # A request that the page lists already says all that the notification about it would say.
                 listed = event == "Notification" and any(item["session"] == session for item in self.approvals.items)
-                if record is not None and not listed:
+                late = event == "Notification" and not listed and self.approvals.just_left(session)
+                if late:
+                    self._forget_late(session)
+                    self.late.append({"session": session, "claude_session": claude_session, "folder": folder, "actor": facts, "record": record,
+                                      "ask_at": self.clock() + SETTLE_SECONDS})
+                elif record is not None and not listed:
                     self.keep(actor_key(session), facts, record)
                 if event == "Stop" and facts["kind"] == "window" and not dropped:
                     reply = self._nudge(session, data)  # of an event that the hook could not read it says nothing anyway
-                if listed:
+                if listed or late:
                     return b""
             if event == "PermissionRequest":
                 return b"" if dropped else self._ask_permission(session, claude_session, facts, data, secrets, gone, refusal, own)
             self._end_permissions(event, session, data)
         if event == "Notification":
-            cwd = data["cwd"] if isinstance(data.get("cwd"), str) else ""
-            self.notify(session, hookevents.name(cwd.replace("\\", "/").rstrip("/").rpartition("/")[2], secrets), claude_session)
+            self.notify(session, folder, claude_session)
         elif event in ("UserPromptSubmit", "Stop"):
             self.clear(session)
         elif event == "SessionEnd":
@@ -959,11 +979,13 @@ class Hub:
         sessions still wait whose reminders and read-only requests are on the page; what it cannot say stays: one line too
         many has its button, one too few leaves a session waiting that nobody knows of. All sessions of the user are listed,
         because one that went into a worktree is not in the folder of the project any more; only their ids are compared.
-        Called without a lock. Returns whether the page has something new to show."""
+        The same answer settles the notifications in `late`. Called without a lock. Returns whether the page has something
+        new to show."""
         with self.changed:
             now = self.clock()
             shown = [item for item in self.attention + self.approvals.items if item["read_only_at"] is not None and "worker_name" not in item]
-            if not any(item.setdefault("ask_at", item["read_only_at"] + ASK_SECONDS) <= now for item in shown):
+            late = [item for item in self.late if item["ask_at"] <= now]
+            if not late and not any(item.setdefault("ask_at", item["read_only_at"] + ASK_SECONDS) <= now for item in shown):
                 return False
             for item in shown:
                 item["ask_at"] = now + ASK_AGAIN_SECONDS
@@ -971,6 +993,7 @@ class Hub:
             listed = claudeprogram.sessions(timeout=ANSWER_SECONDS)
         except OSError:
             listed = None
+        self._settle_late(late, listed)
         if listed is None:
             return False
         over, changed = [], False
@@ -981,13 +1004,31 @@ class Hub:
                                and SHORT_ID.fullmatch(entry["id"])), None)
                 if attach and item.get("background_id") != attach:
                     item["background_id"], changed = attach, True
-                if now - item["read_only_at"] >= ATTENTION_SECONDS \
-                        and not any(entry.get("status") == "waiting" or entry.get("waitingFor") for entry in found):
+                waits = _waits(found)
+                if waits:
+                    item["seen_waiting"] = True
+                elif now - item["read_only_at"] >= ATTENTION_SECONDS or (waits is False and item.get("seen_waiting")):
                     over.append(item)
 
             def is_over(item):
                 return any(item is other for other in over)
             return changed | self._drop_attention(is_over) | self.approvals.end(is_over)
+
+    def _settle_late(self, late, listed):
+        """Show the reminders of those that may still wait: all but the ones that Claude Code says do not. `listed`: what it
+        said, None when it said nothing."""
+        for item in late:
+            waits = _waits([entry for entry in listed or () if entry.get("sessionId") == item["claude_session"]])
+            with self.changed:
+                if self.stopping or not any(item is other for other in self.late):
+                    continue  # the session went on meanwhile
+                self.late.remove(item)
+                if waits is False or any(other["session"] == item["session"] for other in self.approvals.items):
+                    continue
+                if item["record"] is not None:
+                    self.keep(actor_key(item["session"]), item["actor"], item["record"])
+            with contextlib.suppress(OrcError):  # the page is just being switched off
+                self.notify(item["session"], item["folder"], item["claude_session"], bool(waits))
 
     # --- housekeeping ---
 
